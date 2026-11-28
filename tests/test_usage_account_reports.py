@@ -1,6 +1,7 @@
 import io
 import json
 import shlex
+import shutil
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -366,6 +367,29 @@ def test_codex_account_busy_lock_returns_stale_report(
             capsys, monkeypatch, "subscription", "--json", f"--account={account['id']}", "--refresh"
         )["results"]
     assert (busy["status"], busy["diagnostic"]["code"], busy["stale"]) == ("error", "busy", True)
+
+
+def test_codex_account_with_unwritable_lock_dir_reports_list_failed(
+    capsys,
+    monkeypatch,
+    tmp_path,
+    world,
+    fake_codex,  # noqa: F811
+):
+    account, homes = _codex_account(capsys, monkeypatch, tmp_path, fake_codex)
+    home = state_dir() / "usage" / "codex-homes" / account["id"]
+    (home / "auth.json").write_text("{}")
+    locks = state_dir() / "usage" / "locks"
+    if locks.exists():
+        shutil.rmtree(locks)
+    locks.write_text("")
+    document = _usage(
+        capsys, monkeypatch, "subscription", "--json", f"--account={account['id']}", "--refresh"
+    )
+    [result] = document["results"]
+    assert (result["status"], result["diagnostic"]["code"]) == ("error", "list_failed")
+    assert result["account"]["id"] == account["id"]
+    assert not homes.exists()
 
 
 def test_detected_codex_home_keeps_its_opt_in(capsys, monkeypatch, tmp_path, fake_codex):  # noqa: F811

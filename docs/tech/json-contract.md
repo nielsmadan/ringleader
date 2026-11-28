@@ -705,7 +705,7 @@ Refusal codes (closed list):
 | `credential_store_unavailable` | no credential store here (not macOS, or a file store outside a world) |
 | `credential_store_failed` | the store refused a write or delete, or `security` could not be run; on `remove` the account is already off the list and the next `list` retries the delete |
 | `credential_unreadable` | `add` or `update` could not read the store: the read-back check after a Keychain write failed, or the file store is corrupt |
-| `list_failed` | the account list or a profile folder could not be written |
+| `list_failed` | the account list, a profile folder or a lock file could not be written |
 | `list_unreadable` | the account list is unreadable |
 | `sign_in_unsupported` | `sign-in` on an account that is not a Codex profile (stderr only) |
 | `codex_missing` | `sign-in` with no `codex` on `PATH` (stderr only) |
@@ -772,6 +772,7 @@ Result diagnostic codes (closed list):
 | `credential_store_failed` | `error` | `security` could not be run or timed out while reading the key |
 | `unknown_account` | `error` | the Codex account was removed while its report was being fetched |
 | `list_unreadable` | `error` | the account list became unreadable while a Codex report was being fetched |
+| `list_failed` | `error` | the Codex folder's lock file could not be created (`usage/locks/` unwritable) |
 | `auth_denied` | `error` | the provider rejected the key |
 | `scope_denied` | `error` | the key lacks permission for this report |
 | `rate_limited` | `error` | HTTP 429; `retry_at` says when to retry |

@@ -311,8 +311,11 @@ def _write_list(path: Path, raw: Mapping[str, object]) -> None:
 
 
 def _acquire(path: Path, *, wait: float) -> int:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise AccountError("list_failed", "A usage lock file could not be created.") from exc
     end = time.monotonic() + wait
     while True:
         try:
