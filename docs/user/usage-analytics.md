@@ -7,16 +7,27 @@ In `rl inbox`, press `7` for Usage. Click Local, Subscription or Token, or cycle
 them with `Tab` and `Shift+Tab`. Local shows token totals and captured quota windows.
 Returning to Local restores its completed output. Press `r` to recalculate it.
 
-Subscription and Token open saved reports. Press `r` to fetch and `c` to cancel a run.
-While a refresh runs, each provider and report keeps its last displayed data under
-**Previous report**, with the original fetch time and identity. Cancellation keeps those
+Subscription and Token list every usage account (see `rl usage account list`), each under its
+label, and open their saved reports. Press `r` to fetch and `c` to cancel a run.
+While a refresh runs, each account's reports keep their last displayed data under
+**Previous report**, with the original fetch time. Cancellation keeps those
 snapshots visible. If a refresh returns a diagnostic without data for a report you've
 already seen, the inbox keeps its previous snapshot under **Previous report**.
 
 Token shows up to 30 OpenRouter activity rows in the inbox and indicates when more rows
-are available. Run `rl usage token --report activity --cached` to read the latest saved report.
-If the inbox says the preview could not be saved, run `rl usage token --report activity --refresh`
-to fetch a new full report.
+are available, with the `rl usage token --account=<id> --report activity` command that reads the
+full report.
+
+### Usage accounts
+
+An account is one place usage is read from. Some are detected: Claude Code (from the status-line
+capture, after `rl install statusline`), your default Codex login, and `FACTORY_API_KEY`,
+`OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
+more with `rl usage account add`: a Codex profile (`--provider codex`, then
+`rl usage account sign-in <id>` to log it in), or a Factory, OpenCode Go or OpenRouter key, which
+rl prompts for and keeps in the macOS Keychain. `rl usage account remove <id>` deletes an added
+account and its key, or hides a detected one (`unhide` brings it back). Read one account with
+`rl usage subscription --account=<id>` or `rl usage token --account=<id>`.
 
 The CLI and inbox automatically save and reuse local usage results. Each report still checks
 which session files are present. It rereads new and edited files in range, including old

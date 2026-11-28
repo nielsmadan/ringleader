@@ -85,6 +85,9 @@ def test_bare_rl_opens_the_inbox_on_the_default_registry(tmp_path):
 
 def test_usage_view_switch_and_refresh_in_a_real_terminal(tmp_path):
     fixture, env, _ = _world(tmp_path)
+    capture = Path(env["XDG_DATA_HOME"]) / "ringleader" / "claude-limits.json"
+    capture.parent.mkdir(parents=True, exist_ok=True)
+    capture.write_text('{"captured_at": 1, "rate_limits": {}}')
     result = run_scenario(
         Scenario(
             argv=("inbox", "--registry", str(fixture.registry_path)),
@@ -94,16 +97,14 @@ def test_usage_view_switch_and_refresh_in_a_real_terminal(tmp_path):
                 Send("7"),
                 Expect("exit 0"),
                 Send("\t"),
-                Expect("No saved subscription snapshot."),
+                Expect("Claude Code"),
                 Send("\t"),
-                Expect("No saved OpenRouter snapshot."),
+                Expect("No usage accounts. Add one with rl usage account add."),
                 Send(KEY_SHIFT_TAB),
-                Expect("No saved subscription snapshot."),
+                Expect("Claude Code"),
                 Expect("Saved reports · r to refresh"),
                 Send("r"),
-                Expect("Refresh failed · r to refresh"),
-                Expect("CLAUDE_CODE_OAUTH_TOKEN"),
-                Expect("Enable Codex usage with rl config set usage.codex_auth agent."),
+                Expect("Refresh complete · r to refresh"),
                 Send("1"),
                 Expect("Next:"),
                 Send("q"),
@@ -114,8 +115,8 @@ def test_usage_view_switch_and_refresh_in_a_real_terminal(tmp_path):
 
     assert result.exit_status == 0
     refresh_screen = result.screens[-3]
-    assert "Refresh failed · r to refresh" in refresh_screen
-    assert "CLAUDE_CODE_OAUTH_TOKEN" in refresh_screen
+    assert "Refresh complete · r to refresh" in refresh_screen
+    assert "Claude subscription" in refresh_screen
     assert "Previous report" not in refresh_screen
 
 

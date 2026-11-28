@@ -418,3 +418,32 @@ def test_local_json_carries_version_and_kind(capsys):
     assert main(["usage", "local", "--json", "--since=2026-11-01"]) == 0
     doc = json.loads(capsys.readouterr().out)
     assert (doc["version"], doc["kind"], doc["since"]) == (1, "usage_local", "2026-11-01")
+
+
+def test_inbox_lists_every_visible_account_of_the_view(capsys, monkeypatch, world, http):
+    from ringleader.usage.remote_render import inbox_reports
+
+    _capture(timedelta(seconds=30))
+    team = _add_openrouter(capsys, monkeypatch, {"api_key": KEY})
+    monkeypatch.setenv("FACTORY_API_KEY", "fk-env")
+    hidden = next(
+        a["id"]
+        for a in _usage(capsys, monkeypatch, "account", "list", "--json")["accounts"]
+        if a["provider"] == "droid"
+    )
+    _usage(capsys, monkeypatch, "account", "remove", "--json", "--", hidden)
+    assert main(["usage", "subscription", "--cached", "--_inbox", "--_accounts"]) == 0
+    subscription = inbox_reports(capsys.readouterr().out)
+    assert [(r.result.account.label, r.result.status) for r in subscription] == [
+        ("Claude Code", "ok")
+    ]
+    assert main(["usage", "token", "--cached", "--_inbox", "--_accounts"]) == 0
+    token = inbox_reports(capsys.readouterr().out)
+    assert {r.result.account.id for r in token} == {team["id"]}
+    assert [r.result.scope for r in token] == ["key", "activity", "credits"]
+
+
+def test_inbox_accounts_mode_needs_the_inbox_flag(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["usage", "token", "--cached", "--_accounts"])
+    assert exit_info.value.code == 2

@@ -159,10 +159,11 @@ def _result_lines(
 ) -> Iterator[str]:
     yield f"{_PROVIDER_NAMES[result.provider]} {result.scope}"
     if result.fetched_at is not None:
-        identity = result.identity or "unknown identity"
+        identity = result.identity or ("" if result.account else "unknown identity")
         when = f"fetched {result.fetched_at}"
         if result.cached:
-            when = f"last fetched {identity} at {result.fetched_at} (cached)"
+            who = f" {identity}" if identity else ""
+            when = f"last fetched{who} at {result.fetched_at} (cached)"
         elif result.identity is not None:
             when = f"{identity}, {when}"
         stale = " (stale)" if result.stale else ""
@@ -201,13 +202,33 @@ def inbox_report_text(report: InboxReport, now: datetime, *, previous: bool = Fa
     note = ""
     data, total = result.data, report.activity_total
     if isinstance(data, ActivityData) and total is not None and total > len(data.rows):
+        account = "" if result.account is None else f" --account={result.account.id}"
         hint = (
-            "Run rl usage token --report activity --cached to read the latest saved report."
+            f"Run rl usage token{account} --report activity --cached to read the latest saved report."
             if report.activity_saved
-            else "Run rl usage token --report activity --refresh to fetch a new full report."
+            else f"Run rl usage token{account} --report activity --refresh to fetch a new full report."
         )
         note = f"  Showing {len(data.rows):,} of {total:,} rows. {hint}"
     return "\n".join(_result_lines(result, now, activity_note=note))
+
+
+def inbox_reports_text(
+    reports: Sequence[InboxReport], now: datetime, *, previous: bool = False
+) -> str:
+    """Reports grouped under their account's label, in the order the accounts first appear."""
+    groups: dict[str | None, list[InboxReport]] = {}
+    for report in reports:
+        account = report.result.account
+        groups.setdefault(None if account is None else account.id, []).append(report)
+    blocks = []
+    for members in groups.values():
+        account = members[0].result.account
+        body = "\n\n".join(inbox_report_text(report, now, previous=previous) for report in members)
+        if account is not None:
+            title = account.label
+            body = f"{title}\n{'=' * len(title)}\n{body}"
+        blocks.append(body)
+    return "\n\n".join(blocks)
 
 
 def render_results(

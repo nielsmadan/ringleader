@@ -49,13 +49,18 @@ windows` likewise does not cover droid: those figures exist only behind Factory'
   30 completed UTC days, and user credits. Each report applies to the scope visible to its
   environment key. Local token estimates and remote quota, spend and credit figures have
   their own units and scopes.
+- Usage accounts (`rl usage account`) give each provider login or key its own reports:
+  detected ones (the Claude capture, the default Codex login, keys in the environment) and added
+  ones (Codex profile folders, Factory, OpenCode Go and OpenRouter keys in the Keychain).
+  `--account=<id>` reads one; the circus app shows them as cards.
 - `--cached` shows the last fetched scope offline. A saved snapshot carries its timestamp
   and stale status. `--refresh` requests new data and honors retry times. The CLI may
   return successful reports alongside other scopes' errors.
 - The inbox Usage screen (`7`) starts on Local. Click or cycle with `Tab` and `Shift+Tab`.
-  Local restores its completed output on return. Subscription and Token open saved reports.
-  Press `r` to refresh and `c` to cancel. A previous snapshot stays available for each scope
-  while refreshing, after cancellation, or when that scope fails to refresh. The Token view
+  Local restores its completed output on return. Subscription and Token list every usage
+  account under its label and open its saved reports. Press `r` to refresh and `c` to cancel.
+  A previous snapshot stays available for each account and scope while refreshing, after
+  cancellation, or when that scope fails to refresh. The Token view
   shows up to 30 activity rows. The palette's remote usage commands open cached reports.
 
 ## Archived sessions and across machines

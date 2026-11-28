@@ -17,14 +17,22 @@ from ringleader.tui import runner
 from ringleader.tui.background import CancelToken
 from ringleader.tui.runner import CommandRun
 from ringleader.tui.snapshot import screen_text
+from ringleader.usage.accounts import detected_id
 from ringleader.usage.remote_cache import RemoteCache
 from ringleader.usage.remote_render import inbox_reports_json
-from ringleader.usage.remote_types import CreditsData, Diagnostic, ProviderResult, SubscriptionData
+from ringleader.usage.remote_types import (
+    AccountRef,
+    CreditsData,
+    Diagnostic,
+    ProviderResult,
+    SubscriptionData,
+)
 from textual.widgets import Button, Log
 
 from tui_helpers import drawn_text, until
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
+ENV_ACCOUNT = detected_id("openrouter", "environment")
 
 
 def _reload(path, now_iso):
@@ -230,9 +238,9 @@ async def test_usage_view_navigation_at_narrow_width(tmp_path, monkeypatch, gold
     assert fake.calls == [
         ("usage",),
         ("usage", "windows"),
-        ("usage", "subscription", "--cached", "--_inbox"),
-        ("usage", "token", "--cached", "--_inbox"),
-        ("usage", "subscription", "--cached", "--_inbox"),
+        ("usage", "subscription", "--cached", "--_inbox", "--_accounts"),
+        ("usage", "token", "--cached", "--_inbox", "--_accounts"),
+        ("usage", "subscription", "--cached", "--_inbox", "--_accounts"),
         ("usage",),
         ("usage", "windows"),
     ]
@@ -266,7 +274,7 @@ async def test_refresh_cancel_retains_previous_report_and_waits_for_worker(tmp_p
             assert "Latest remote plan" not in screen
         finally:
             fake.release.set()
-    assert fake.calls.count(("usage", "subscription", "--refresh", "--_inbox")) == 1
+    assert fake.calls.count(("usage", "subscription", "--refresh", "--_inbox", "--_accounts")) == 1
 
 
 async def test_failed_refresh_retains_previous_report_and_shows_latest_diagnostics(
@@ -287,8 +295,8 @@ async def test_failed_refresh_retains_previous_report_and_shows_latest_diagnosti
         assert "Previous report\nOpenRouter credits" in screen
         assert "Balance -$2.0" in screen
     assert fake.calls[-2:] == [
-        ("usage", "token", "--cached", "--_inbox"),
-        ("usage", "token", "--refresh", "--_inbox"),
+        ("usage", "token", "--cached", "--_inbox", "--_accounts"),
+        ("usage", "token", "--refresh", "--_inbox", "--_accounts"),
     ]
 
 
@@ -394,11 +402,11 @@ async def test_real_cli_openrouter_reports_only_fetch_on_explicit_refresh(tmp_pa
         screen = screen_text(app)
         assert "2026-09-15 through 2026-10-14 UTC (inclusive)" in screen
         assert "Balance -$2.0" in screen
-        assert "OPENROUTER_API_KEY" in screen
+        assert "This account has no key for this report." in screen
         await pilot.press("tab", "shift+tab")
         await until(pilot, lambda: "Saved reports" in screen_text(app))
         screen = screen_text(app)
-        assert "last fetched credential:" in screen
+        assert f"last fetched at {NOW_DT.isoformat()} (cached)" in screen
         assert "Balance -$2.0" in screen
     assert requests.read_text().splitlines() == ["activity", "credits"]
 
@@ -523,7 +531,7 @@ async def test_large_activity_keeps_credits_in_inbox_output(
     }
     row_count = 31 if cache_write_fails else 4400
     if cache_write_fails:
-        RemoteCache().path.with_suffix(".lock").mkdir(parents=True)
+        RemoteCache(version=2).path.with_suffix(".lock").mkdir(parents=True)
     run, requests = _openrouter_cli(
         tmp_path,
         monkeypatch,
@@ -548,26 +556,27 @@ async def test_large_activity_keeps_credits_in_inbox_output(
         if cache_write_fails:
             hint = (
                 "  Showing 30 of 31 rows. "
-                "Run rl usage token --report activity --refresh to fetch a new full report."
+                f"Run rl usage token --account={ENV_ACCOUNT} --report activity --refresh "
+                "to fetch a new full report."
             )
             assert hint in lines
             await pilot.press("tab", "shift+tab")
             await until(pilot, lambda: "Saved reports" in screen_text(app))
             retained = screen_text(app)
-            assert "Previous report\nOpenRouter activity" in retained
+            assert "Previous report\nOpenRouter (environment)" in retained
+            assert "OpenRouter activity" in retained
             assert "Usage cache could not be saved." in retained
             assert f"fetched {NOW_DT.isoformat()} (stale)" in retained
             assert hint in app.screen.query_one("#output-log", Log).lines
         else:
             assert (
                 "  Showing 30 of 4,400 rows. "
-                "Run rl usage token --report activity --cached to read the latest saved report."
-                in lines
+                f"Run rl usage token --account={ENV_ACCOUNT} --report activity --cached "
+                "to read the latest saved report." in lines
             )
     assert requests.read_text().splitlines() == ["activity", "credits"]
     if cache_write_fails:
         return
-    monkeypatch.delenv("OPENROUTER_MANAGEMENT_KEY")
     full = await to_thread(
         subprocess.run,
         [
@@ -577,10 +586,10 @@ async def test_large_activity_keeps_credits_in_inbox_output(
             "ringleader",
             "usage",
             "token",
-            "--report",
-            "activity",
-            "--cached",
             "--json",
+            f"--account={ENV_ACCOUNT}",
+            "--report=activity",
+            "--cached",
         ],
         capture_output=True,
         text=True,
@@ -651,3 +660,86 @@ async def test_a_state_change_does_not_rewrite_the_output(tmp_path, monkeypatch)
         await until(pilot, lambda: app.idle)
         lines = app.screen.query_one("#output-log", Log).line_count
         assert (len(cleared), lines) == (before, 201)
+
+
+def _codex_result(account_id, label, plan, status="ok", fetched=NOW_DT):
+    account = AccountRef(account_id, label, "codex", "added")
+    if status != "ok":
+        return ProviderResult(
+            "codex",
+            "subscription",
+            None,
+            "error",
+            None,
+            False,
+            False,
+            None,
+            Diagnostic("busy", "Another rl process is reading this Codex profile."),
+            account,
+        )
+    return ProviderResult(
+        "codex",
+        "subscription",
+        None,
+        "ok",
+        fetched.isoformat(),
+        True,
+        False,
+        SubscriptionData(plan, None, ()),
+        None,
+        account,
+    )
+
+
+async def test_subscription_view_groups_reports_by_account_and_retains_each(tmp_path, monkeypatch):
+    local = FakeRun()
+    first, second = "0123456789abcdef", "fedcba9876543210"
+
+    def run(argv, *, cancelled, columns, stdout_only=False):
+        if "--_accounts" not in argv:
+            return local(argv, cancelled=cancelled, columns=columns)
+        if "--cached" in argv:
+            results = (
+                _codex_result(first, "Work", "Work plan"),
+                _codex_result(second, "Home", "Home plan"),
+            )
+            return CommandRun(tuple(argv), 0, inbox_reports_json(results), 0.1)
+        results = (
+            _codex_result(first, "Work", "Newer work plan", fetched=NOW_DT + timedelta(minutes=1)),
+            _codex_result(second, "Home", "", status="error"),
+        )
+        return CommandRun(tuple(argv), 1, inbox_reports_json(results), 0.1)
+
+    monkeypatch.setattr(runner, "run_rl", run)
+    app = _app(build_fixture(tmp_path, threads=5, now=NOW_DT).registry_path)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await until(pilot, lambda: app.idle)
+        await pilot.press("7", "tab")
+        await until(pilot, lambda: "Saved reports" in screen_text(app))
+        lines = app.screen.query_one("#output-log", Log).lines
+        assert lines[:4] == ["Work", "====", "Codex subscription", lines[3]]
+        assert "Home" in lines and "  Plan Home plan" in lines
+        await pilot.press("r")
+        await until(pilot, lambda: "Refresh failed" in screen_text(app))
+        text = "\n".join(app.screen.query_one("#output-log", Log).lines)
+        latest, _, previous = text.partition("Previous report\n")
+        assert "Plan Newer work plan" in latest and "Another rl process" in latest
+        assert previous.startswith("Home\n====\n") and "Plan Home plan" in previous
+        assert "Work plan" not in previous
+
+
+async def test_no_accounts_says_how_to_add_one(tmp_path, monkeypatch):
+    local = FakeRun()
+
+    def run(argv, *, cancelled, columns, stdout_only=False):
+        if "--_accounts" in argv:
+            return CommandRun(tuple(argv), 0, "[]", 0.1)
+        return local(argv, cancelled=cancelled, columns=columns)
+
+    monkeypatch.setattr(runner, "run_rl", run)
+    app = _app(build_fixture(tmp_path, threads=5, now=NOW_DT).registry_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(pilot, lambda: app.idle)
+        await pilot.press("7", "tab")
+        await until(pilot, lambda: "Saved reports" in screen_text(app))
+        assert "No usage accounts. Add one with rl usage account add." in screen_text(app)

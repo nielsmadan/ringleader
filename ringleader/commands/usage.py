@@ -322,6 +322,25 @@ def _account_report(args: argparse.Namespace, kind: ReportKind) -> int:
     return remote_exit_code(document.results, cached=False, explicit=True)
 
 
+def _inbox_accounts(args: argparse.Namespace, kind: ReportKind) -> int:
+    from ..usage.account_reports import Request, all_accounts  # noqa: PLC0415
+    from ..usage.remote_cache import MAX_ACTIVITY_DAYS, utc_now  # noqa: PLC0415
+    from ..usage.remote_render import inbox_reports_json  # noqa: PLC0415
+
+    days = getattr(args, "days", None)
+    request = Request(
+        kind,
+        args.mode,
+        getattr(args, "report", "all"),
+        days if days is not None else MAX_ACTIVITY_DAYS,
+    )
+    results = [
+        result for document in all_accounts(request, clock=utc_now) for result in document.results
+    ]
+    print(inbox_reports_json(results))
+    return 1 if any(result.status == "error" for result in results) else 0
+
+
 def _remote_options(parser: argparse.ArgumentParser) -> None:
     from ..usage.remote_types import ReportMode  # noqa: PLC0415
 
@@ -344,6 +363,7 @@ def _remote_options(parser: argparse.ArgumentParser) -> None:
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
     output.add_argument("--_inbox", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--_accounts", action="store_true", help=argparse.SUPPRESS)
 
 
 def _cmd_subscription(argv: list[str], prog: str) -> int:
@@ -360,6 +380,10 @@ def _cmd_subscription(argv: list[str], prog: str) -> int:
     parser.add_argument("--account", metavar="ID", help="report one usage account")
     _remote_options(parser)
     args = parser.parse_args(argv)
+    if args._accounts:
+        if not args._inbox or args.source or args.account:
+            parser.error("--_accounts needs --_inbox")
+        return _inbox_accounts(args, "subscription")
     if args.account is not None:
         if args.source or args._inbox:
             parser.error("--account cannot be combined with --source")
@@ -399,6 +423,10 @@ def _cmd_token(argv: list[str], prog: str) -> int:
     args = parser.parse_args(argv)
     if args.days is not None and args.report in ("key", "credits"):
         parser.error("--days applies only to the activity report")
+    if args._accounts:
+        if not args._inbox or args.source or args.account:
+            parser.error("--_accounts needs --_inbox")
+        return _inbox_accounts(args, "token")
     if args.account is not None:
         if args.source or args._inbox:
             parser.error("--account cannot be combined with --source")

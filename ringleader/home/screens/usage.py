@@ -11,12 +11,14 @@ from textual.widgets import Button, Footer, Header, Log, Static
 
 from ...tui.background import CancelToken, Done, Failed
 from ...tui.runner import CommandRun
-from ...usage.remote_render import InboxReport, inbox_report_text, inbox_reports
+from ...usage.remote_render import InboxReport, inbox_reports, inbox_reports_text
 from ...usage.remote_types import InvalidPayload, Provider, Scope
 from ..base import InboxScreen
 from .output import MIN_COLUMNS, joined_output, run_commands, status_line
 
 USAGE_ARGVS = (("usage",), ("usage", "windows"))
+NO_ACCOUNTS = "No usage accounts. Add one with rl usage account add."
+ReportKey = tuple[str | None, Provider, Scope]
 
 
 class UsageView(StrEnum):
@@ -73,7 +75,7 @@ class UsageScreen(InboxScreen):
         self._generation = 0
         self._token: CancelToken | None = None
         self._local: tuple[str, str] | None = None
-        self._reports: dict[tuple[Provider, Scope], InboxReport] = {}
+        self._reports: dict[ReportKey, InboxReport] = {}
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -101,7 +103,7 @@ class UsageScreen(InboxScreen):
             message = "running rl usage, then rl usage windows…"
         else:
             flag = "--refresh" if refresh else "--cached"
-            argvs = (("usage", self.view.value, flag, "--_inbox"),)
+            argvs = (("usage", self.view.value, flag, "--_inbox", "--_accounts"),)
             status = "Refreshing… c to cancel" if refresh else "Reading saved reports… c to cancel"
             message = ""
         self.query_one("#output-log", Log).focus()
@@ -158,8 +160,10 @@ class UsageScreen(InboxScreen):
 
         code = runs[0].returncode if len(runs) == 1 else None
         try:
-            reports = inbox_reports(runs[0].output) if code in (0, 1) else ()
-            if not reports or any(not self._in_view(report) for report in reports):
+            if code not in (0, 1):
+                raise InvalidPayload
+            reports = inbox_reports(runs[0].output)
+            if any(not self._in_view(report) for report in reports):
                 raise InvalidPayload
         except (ValueError, RecursionError):
             self._show(
@@ -172,7 +176,7 @@ class UsageScreen(InboxScreen):
         covered = set()
         for report in reports:
             result = report.result
-            key = (result.provider, result.scope)
+            key = _key(report)
             retained = self._reports.get(key)
             if (
                 result.data is not None
@@ -181,7 +185,7 @@ class UsageScreen(InboxScreen):
             ):
                 covered.add(key)
                 self._reports[key] = report
-        output = "\n\n".join(inbox_report_text(report, now) for report in reports)
+        output = inbox_reports_text(reports, now) if reports else NO_ACCOUNTS
         status = (
             f"{operation} failed"
             if code == 1
@@ -192,12 +196,13 @@ class UsageScreen(InboxScreen):
     def _in_view(self, report: InboxReport) -> bool:
         return (report.result.scope == "subscription") == (self.view is UsageView.SUBSCRIPTION)
 
-    def _previous(self, now: datetime, covered: set[tuple[Provider, Scope]] | None = None) -> str:
-        return "\n\n".join(
-            inbox_report_text(report, now, previous=True)
+    def _previous(self, now: datetime, covered: set[ReportKey] | None = None) -> str:
+        retained = [
+            report
             for key, report in self._reports.items()
             if self._in_view(report) and (covered is None or key not in covered)
-        )
+        ]
+        return inbox_reports_text(retained, now, previous=True)
 
     def _show(self, status: str, output: str, *, previous: str = "") -> None:
         self.query_one("#output-status", Static).update(status)
@@ -257,3 +262,8 @@ class UsageScreen(InboxScreen):
 
     def on_unmount(self) -> None:
         self._discard_job()
+
+
+def _key(report: InboxReport) -> ReportKey:
+    result = report.result
+    return (None if result.account is None else result.account.id, result.provider, result.scope)

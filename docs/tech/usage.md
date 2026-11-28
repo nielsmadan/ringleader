@@ -332,11 +332,15 @@ what is and is not verified.
 
 `home/screens/usage.py` uses the same cancellable CLI runner as the command palette.
 Local runs the two offline reports in sequence, restores completed output on return to the
-view, and reruns them on `r`. Subscription and Token request cache-only results on activation.
+view, and reruns them on `r`. Subscription and Token list every visible usage account of their
+scope: they run `rl usage <view> --cached --_inbox --_accounts` on activation, which answers
+each account's report in account order (`account_reports.all_accounts`), and the screen renders
+them grouped under the account label (`remote_render.inbox_reports_text`). With no accounts the
+view says how to add one; adding accounts stays with the CLI and the circus app.
 `r` starts a remote refresh, `c` cancels, and switching views invalidates the previous job's
 generation. The private `--_inbox` flag returns a bounded, structured subprocess reply and is
-mutually exclusive with public `--json`. The screen retains the last displayed data by provider
-and scope. Retained snapshots keep their original identity and fetch time under **Previous report**
+mutually exclusive with public `--json`. The screen retains the last displayed data by account,
+provider and scope, so two accounts of one provider keep separate previous reports. Retained snapshots keep their original identity and fetch time under **Previous report**
 while loading or after cancellation. They also appear when completion does not supply a snapshot
 at least as recent as the retained one. The inbox displays at most 30 activity rows and reports the
 full row count. It offers the cache-only command for the latest saved report or an explicit fetch
