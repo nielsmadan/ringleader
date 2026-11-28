@@ -703,7 +703,7 @@ Refusal codes (closed list):
 | `not_updatable` | `update` on a detected or Codex account |
 | `busy` | another rl process holds the account list or the Codex folder's lock |
 | `credential_store_unavailable` | no credential store here (not macOS, or a file store outside a world) |
-| `credential_store_failed` | the store refused a write or delete |
+| `credential_store_failed` | the store refused a write or delete; on `remove` the account is already off the list and the next `list` retries the delete |
 | `list_failed` | the account list or a profile folder could not be written |
 | `list_unreadable` | the account list is unreadable |
 | `sign_in_unsupported` | `sign-in` on an account that is not a Codex profile (stderr only) |
@@ -713,7 +713,8 @@ A secret never appears in argv, stdout, stderr, the account list, the report cac
 exception message; `tests/test_usage_accounts.py` pushes a canary secret through every refusal
 path. Writes take the list lock (2 s, else `busy`) with SIGTERM deferred: `add` records an intent,
 stores the keys, then writes the account; a failed list write deletes the keys again, and `list`
-deletes the keys and folders of any intent left by a crash.
+deletes the keys and folders of any intent left by a crash, including a key an interrupted
+`update` added to a listed account.
 
 ### Per-account reports
 

@@ -447,3 +447,15 @@ def test_inbox_accounts_mode_needs_the_inbox_flag(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["usage", "token", "--cached", "--_accounts"])
     assert exit_info.value.code == 2
+
+
+def test_environment_key_with_surrounding_space_is_cached_under_one_fingerprint(
+    capsys, monkeypatch, http, clock
+):
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY + "\n")
+    account = _usage(capsys, monkeypatch, "account", "list", "--json")["accounts"][0]["id"]
+    _usage(capsys, monkeypatch, "token", "--json", f"--account={account}", "--report=key")
+    [cached] = _usage(
+        capsys, monkeypatch, "token", "--json", f"--account={account}", "--report=key", "--cached"
+    )["results"]
+    assert (cached["status"], cached["cached"]) == ("ok", True)

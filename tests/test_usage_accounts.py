@@ -475,3 +475,92 @@ def test_text_mode_exit_codes(capsys, monkeypatch, world):
     assert code == 1 and "label" in err
     code, out, _ = _run(capsys, monkeypatch, "list")
     assert code == 0 and "droid" in out and "T  (added)" in out
+
+
+def _openrouter(capsys, monkeypatch, secrets):
+    return _doc(
+        capsys,
+        monkeypatch,
+        "add",
+        "--provider=openrouter",
+        "--label=Keys",
+        stdin=json.dumps(secrets).encode(),
+    )["account"]
+
+
+def test_an_interrupted_update_leaves_no_unlisted_key(capsys, monkeypatch, world):
+    account = _openrouter(capsys, monkeypatch, {"api_key": "sk-or-1"})
+    real_put = FileStore.put
+
+    def interrupted(self, account_id, field, secret):
+        real_put(self, account_id, field, secret)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(FileStore, "put", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run(
+            capsys,
+            monkeypatch,
+            "update",
+            "--json",
+            "--",
+            account["id"],
+            stdin=b'{"management_key":"sk-or-m"}',
+        )
+    monkeypatch.setattr(FileStore, "put", real_put)
+    _doc(capsys, monkeypatch, "list")
+    assert _secrets(world) == {f"{account['id']}.api_key": "sk-or-1"}
+    assert _list_file()["intents"] == []
+
+
+def test_a_failed_update_write_deletes_the_new_key(capsys, monkeypatch, world):
+    account = _openrouter(capsys, monkeypatch, {"api_key": "sk-or-1"})
+    real = accounts._write_list
+    calls = []
+
+    def flaky(path, raw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise AccountError("list_failed", "The account list could not be saved.")
+        real(path, raw)
+
+    monkeypatch.setattr(accounts, "_write_list", flaky)
+    doc = _doc(
+        capsys, monkeypatch, "update", "--", account["id"], stdin=b'{"management_key":"sk-or-m"}'
+    )
+    assert doc["code"] == "list_failed"
+    assert f"{account['id']}.management_key" not in _secrets(world)
+
+
+def test_remove_reports_a_key_it_could_not_delete_and_list_retries(capsys, monkeypatch, world):
+    account = _add_droid(capsys, monkeypatch)["account"]
+    real_delete = FileStore.delete
+
+    def refused_delete(self, account_id, field):
+        raise SecretStoreError("credential_store_failed")
+
+    monkeypatch.setattr(FileStore, "delete", refused_delete)
+    doc = _doc(capsys, monkeypatch, "remove", "--", account["id"])
+    assert (doc["status"], doc["code"]) == ("refused", "credential_store_failed")
+    assert _list_file()["accounts"] == [] and _secrets(world)
+    monkeypatch.setattr(FileStore, "delete", real_delete)
+    assert _doc(capsys, monkeypatch, "list")["accounts"] == []
+    assert _secrets(world) == {} and _list_file()["intents"] == []
+
+
+def test_a_profile_folder_intent_is_reconciled_without_a_store(capsys, monkeypatch):
+    context = accounts.default_context()
+    home = context.codex_homes / "feedfacefeedface"
+    home.mkdir(parents=True)
+    context.store_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [],
+                "hidden": [],
+                "intents": [{"id": "feedfacefeedface", "fields": [], "home": str(home)}],
+            }
+        )
+    )
+    assert accounts.list_accounts(context, None, include_hidden=True) == []
+    assert not home.exists()

@@ -197,6 +197,11 @@ def _sign_in(argv: list[str], prog: str) -> int:
         if executable is None:
             raise AccountError("codex_missing", "Codex CLI is not installed.")
         fd = accounts.acquire_home_lock(context, account.home)
+        try:
+            accounts.find_account(context, args.id)
+        except AccountError:
+            os.close(fd)
+            raise
     except AccountError as exc:
         print(f"{prog} sign-in: {exc.message}", file=sys.stderr)
         return 1

@@ -232,8 +232,13 @@ def _codex(run: _Run) -> ProviderResult:
         return _with_account(run, snapshot)
     try:
         with accounts.home_lock(run.context, home):
+            accounts.find_account(run.context, account.id)
             return _codex_fetch(run, home, snapshot)
-    except AccountError:
+    except AccountError as exc:
+        if exc.code != "busy":
+            return _result(
+                run, "subscription", "error", diagnostic=Diagnostic(exc.code, exc.message)
+            )
         return _stale(_result(run, "subscription", "error", diagnostic=BUSY), snapshot)
 
 
@@ -270,7 +275,7 @@ class _Credential:
 def _known_fingerprint(account: Account, name: str, environment: Mapping[str, str]) -> str | None:
     if account.credential == "environment":
         variable = account.environment.get(name)
-        value = environment.get(variable, "") if variable else ""
+        value = environment.get(variable, "").strip() if variable else ""
         return accounts.environment_fingerprint(variable, value) if variable and value else None
     return account.fingerprints.get(name)
 

@@ -386,7 +386,7 @@ def _cmd_subscription(argv: list[str], prog: str) -> int:
         return _inbox_accounts(args, "subscription")
     if args.account is not None:
         if args.source or args._inbox:
-            parser.error("--account cannot be combined with --source")
+            parser.error("--account cannot be combined with --source or --_inbox")
         return _account_report(args, "subscription")
     results = subscription_results(args.source or (), mode=args.mode, now=utc_now(), clock=utc_now)
     if args._inbox:
@@ -429,7 +429,7 @@ def _cmd_token(argv: list[str], prog: str) -> int:
         return _inbox_accounts(args, "token")
     if args.account is not None:
         if args.source or args._inbox:
-            parser.error("--account cannot be combined with --source")
+            parser.error("--account cannot be combined with --source or --_inbox")
         return _account_report(args, "token")
     results = token_results(
         args.report,

@@ -442,7 +442,7 @@ def list_accounts(
     context: Context, store: SecretStore | None, *, include_hidden: bool
 ) -> list[Account]:
     raw = load_list(context.store_path)
-    if raw["intents"] and store is not None:
+    if raw["intents"]:
         try:
             with list_lock(context), sigterm_deferred():
                 raw = load_list(context.store_path)
@@ -496,15 +496,30 @@ def _discard(context: Context, store: SecretStore | None, intent: Mapping[str, o
         shutil.rmtree(managed)
 
 
+def _orphaned(
+    intent: Mapping[str, object], entry: Mapping[str, object] | None
+) -> dict[str, object]:
+    """What an interrupted add, update or remove left behind that no list entry covers."""
+    if entry is None:
+        return dict(intent)
+    kept = set(_strings(entry["fields"]))
+    return {
+        "id": intent["id"],
+        "fields": [name for name in _strings(intent["fields"]) if name not in kept],
+        "home": None,
+    }
+
+
 def _reconcile(raw: dict[str, object], context: Context, store: SecretStore | None) -> None:
-    listed = {cast(str, entry["id"]) for entry in cast(list[dict[str, object]], raw["accounts"])}
+    listed = {
+        cast(str, entry["id"]): entry for entry in cast(list[dict[str, object]], raw["accounts"])
+    }
     remaining = []
     for intent in cast(list[dict[str, object]], raw["intents"]):
-        if cast(str, intent["id"]) not in listed:
-            try:
-                _discard(context, store, intent)
-            except (SecretStoreError, OSError):
-                remaining.append(intent)
+        try:
+            _discard(context, store, _orphaned(intent, listed.get(cast(str, intent["id"]))))
+        except (SecretStoreError, OSError):
+            remaining.append(intent)
     raw["intents"] = remaining
     _write_list(context.store_path, raw)
 
@@ -676,7 +691,13 @@ def update_account(
         }
         if intent in intents:
             intents.remove(intent)
-        _write_list(context.store_path, raw)
+        try:
+            _write_list(context.store_path, raw)
+        except AccountError:
+            if new_fields:
+                for name in new_fields:
+                    store.delete(account_id, name)
+            raise
     return _added(entry, context)
 
 
@@ -719,18 +740,27 @@ def _remove_added(context: Context, store: SecretStore | None, account: Account)
         _write_list(context.store_path, raw)
         try:
             _discard(context, store, intent)
+            intents.remove(intent)
+            _write_list(context.store_path, raw)
         except (SecretStoreError, OSError):
-            return
-        intents.remove(intent)
-        _write_list(context.store_path, raw)
-    _purge_reports(account)
+            failed = True
+        else:
+            failed = False
+    _purge_reports(context, account)
+    if failed:
+        raise AccountError(
+            "credential_store_failed",
+            "The account is removed; its key or folder could not be deleted yet, "
+            "and the next account list retries.",
+        )
 
 
-def _purge_reports(account: Account) -> None:
+def _purge_reports(context: Context, account: Account) -> None:
     from .remote_cache import CacheError, RemoteCache  # noqa: PLC0415
 
+    cache = RemoteCache(context.store_path.parent / "remote-v2.json", version=2)
     try:
-        RemoteCache(version=2).purge_account(account.id, tuple(account.fingerprints.values()))
+        cache.purge_account(account.id, tuple(account.fingerprints.values()))
     except (CacheError, OSError, ValueError):
         return
 
