@@ -79,6 +79,10 @@ def _record_chunks(o: dict[str, Any]) -> list[str]:
     return []
 
 
+def record_chunks(record: dict[str, Any]) -> list[str]:
+    return _record_chunks(record)
+
+
 TAIL_CHUNK_BYTES = 262_144
 
 

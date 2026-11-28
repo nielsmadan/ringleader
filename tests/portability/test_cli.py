@@ -950,3 +950,36 @@ def test_conversion_retry_ignores_execution_roots_and_retains_original_roots(
     assert retained["nativeRoots"] == initial_roots
     assert invoke(path, "data", "transaction", "list", "--json") == 0
     assert [operation["id"] for operation in output(capsys)] == [initial["operation_id"]]
+
+
+@pytest.mark.parametrize("command", ["convert", "fork"])
+def test_a_compacted_archived_source_is_refused_naming_its_digest(environment, capsys, command):
+    path, reg = seed(environment)
+    row = reg["threads"].pop()
+    slug = environment / "data" / "ringleader" / "archive" / "proj"
+    slug.mkdir(parents=True)
+    archived = slug / "s.jsonl"
+    Path(row["file"]).rename(archived)
+    digest = slug / "s.compact.md"
+    digest.write_text("digest")
+    reg["archived"].append(
+        {
+            "sessionId": row["sessionId"],
+            "source": "pi",
+            "archivePath": str(archived),
+            "originalPath": row["file"],
+            "thread": row,
+            "compactedAt": "2026-11-01T00:00:00+00:00",
+        }
+    )
+    path.write_text(json.dumps(reg))
+    before = tree(environment)
+
+    assert invoke(path, "session", command, row["sessionId"], "--to", "pi", "--json") == 1
+
+    printed = capsys.readouterr()
+    assert (
+        f"pi:{row['sessionId']} was compacted on 2026-11-01; its history is now the digest {digest}"
+        in printed.out + printed.err
+    )
+    assert tree(environment) == before

@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, cast
 
+from . import paths
 from .agents import display_agent, source_of
 
 LIVE_STATUSES = ("active", "unfinished", "blocked")
@@ -501,7 +503,21 @@ def render_rollup(
     return "\n".join(lines)
 
 
-def render_archived(reg: dict[str, Any], selector: str | None = None) -> str:
+def _compaction_line(ts: dict[str, Any], archive_root: Path) -> str:
+    from .compaction.apply import archived_digest  # noqa: PLC0415 -- apply imports this module
+
+    digest = archived_digest(ts, archive_root)
+    state = f"compacted {str(ts['compactedAt'])[:10]}"
+    if ts.get("originalsRemovedAt"):
+        state += f", transcript removed {str(ts['originalsRemovedAt'])[:10]}"
+    return f"    digest: {digest or '(missing)'} ({state})"
+
+
+def render_archived(
+    reg: dict[str, Any], selector: str | None = None, *, archive_root: Path | None = None
+) -> str:
+    if archive_root is None:
+        archive_root = paths.archive_root()
     rows = list(reg.get("archived", []))
     if selector:
         sel = selector.lower()
@@ -521,6 +537,8 @@ def render_archived(reg: dict[str, Any], selector: str | None = None) -> str:
         lines.append(f"{date}  {proj}  {ts['sessionId']}")
         lines.append(f"    {ts.get('summary') or '(no summary)'}")
         lines.append(f"    archive: {ts.get('archivePath')}")
+        if ts.get("compactedAt"):
+            lines.append(_compaction_line(ts, archive_root))
         if ts.get("harvestPath"):
             lines.append(f"    harvested into: {ts['harvestPath']}")
     lines.append("")

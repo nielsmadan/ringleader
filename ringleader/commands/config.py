@@ -6,7 +6,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import namefilter, registry
+from ..compaction.camlock_port import camlock_client, connection_settings
+from ..compaction.engine import EFFORTS
 from ..config import (
+    DEFAULT_COMPACT_EFFORT,
+    DEFAULT_COMPACT_MODEL,
     USAGE_DEFAULTS,
     Config,
     check_order,
@@ -29,6 +33,7 @@ _ARCHIVE_DURATIONS = {
     "archive.compact_after": "archive_compact_after",
     "archive.delete_after": "archive_delete_after",
 }
+_COMPACT_KEYS = ("compact.model", "compact.effort")
 _REPLACED_KEYS = {"archive.retention_days": "archive.compact_after and archive.delete_after"}
 
 
@@ -54,6 +59,9 @@ def _show() -> int:
     print(f"llm.provider: {cfg.llm_provider}")
     print(f"archive.compact_after: {cfg.archive_compact_after}")
     print(f"archive.delete_after: {cfg.archive_delete_after}")
+    print(f"compact.model: {cfg.compact_model}")
+    print(f"compact.effort: {cfg.compact_effort}")
+    _show_connection(cfg)
     print(f"memory.recovery_retention_days: {cfg.memory_recovery_retention_days}")
     for label, field in _MEMORY_PATHS.items():
         print(f"{label}: {getattr(cfg, field) or 'default'}")
@@ -70,6 +78,69 @@ def _show() -> int:
         print(
             f"{task} model: {describe(model) if model else 'none — no model configured/available'}"
         )
+    return 0
+
+
+def _show_connection(cfg: Config) -> None:
+    try:
+        settings = connection_settings(cfg)
+    except ValueError as error:
+        print(f"connection: invalid ({error})")
+        return
+    if settings is None:
+        print("connection: not configured")
+        return
+    source = "environment" if settings.credential_source.value == "environment" else "app_key"
+    print(f"connection: {settings.provider.value} via {source}")
+    import camlock  # noqa: PLC0415 -- lazy: camlock stays off the startup path
+
+    try:
+        available = camlock_client().status(settings).key_available
+    except camlock.CamlockError as error:
+        print(f"key: unavailable ({error.code})")
+        return
+    print(f"key: {'available' if available else 'missing'}")
+
+
+def _compact_model(value: str) -> str:
+    if value == "default":
+        return DEFAULT_COMPACT_MODEL
+    if not value or any(c.isspace() for c in value):
+        raise ValueError("compact.model must be a model level or id without whitespace")
+    import camlock  # noqa: PLC0415 -- lazy: camlock stays off the startup path
+
+    levels = {level.value for level in camlock.ModelLevel}
+    if value not in levels and value.lower() in levels:
+        raise ValueError(f"compact.model levels are lowercase: use '{value.lower()}'")
+    return value
+
+
+def _compact_effort(value: str) -> str:
+    if value == "default":
+        return DEFAULT_COMPACT_EFFORT
+    if value not in EFFORTS:
+        raise ValueError(f"compact.effort must be one of {', '.join(EFFORTS)}")
+    return value
+
+
+def _connect() -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("rl config connect: needs an interactive terminal", file=sys.stderr)
+        return 2
+    import camlock  # noqa: PLC0415 -- lazy: camlock stays off the startup path
+
+    try:
+        selected = camlock.configure_cli(camlock_client())
+    except camlock.CamlockError as error:
+        print(f"rl config connect: {error.code}: {error}", file=sys.stderr)
+        return 1
+    if selected is None:
+        print("canceled")
+        return 0
+    cfg = load_config()
+    cfg.ai_connection = selected.to_mapping()
+    save_config(cfg)
+    print(f"connected: {selected.provider.value} via {selected.credential_source.value}")
     return 0
 
 
@@ -112,7 +183,11 @@ def _memory_path(value: str) -> str | None:
 
 
 def _set_storage(cfg: Config, key: str, value: str) -> None:
-    if key in _MEMORY_PATHS:
+    if key == "compact.model":
+        cfg.compact_model = _compact_model(value)
+    elif key == "compact.effort":
+        cfg.compact_effort = _compact_effort(value)
+    elif key in _MEMORY_PATHS:
         setattr(cfg, _MEMORY_PATHS[key], _memory_path(value))
     elif key in _ARCHIVE_DURATIONS:
         _archive_duration(cfg, key, value)
@@ -131,6 +206,14 @@ def _set_preference(cfg: Config, key: str, value: str) -> None:
         except ValueError:
             raise ValueError("usage.cache_seconds must be an integer from 0 to 3600") from None
     setattr(cfg, key.replace(".", "_"), usage_preference(key, parsed))
+
+
+def _pinned(key: str, value: str) -> list[str]:
+    if key in _ARCHIVE_DURATIONS:
+        return [_ARCHIVE_DURATIONS[key]]
+    if key in _COMPACT_KEYS and value != "default":
+        return [key.replace(".", "_")]
+    return []
 
 
 def _set(args: list[str]) -> int:
@@ -167,7 +250,10 @@ def _set(args: list[str]) -> int:
         print(f"rl config set: {key} was replaced by {_REPLACED_KEYS[key]}", file=sys.stderr)
         return 2
     elif (
-        key in _ARCHIVE_DURATIONS or key in _MEMORY_PATHS or key == "memory.recovery_retention_days"
+        key in _ARCHIVE_DURATIONS
+        or key in _MEMORY_PATHS
+        or key in _COMPACT_KEYS
+        or key == "memory.recovery_retention_days"
     ):
         try:
             _set_storage(cfg, key, value)
@@ -183,7 +269,7 @@ def _set(args: list[str]) -> int:
     else:
         print(f"rl config set: unknown key '{key}'", file=sys.stderr)
         return 2
-    save_config(cfg, pinned=[_ARCHIVE_DURATIONS[key]] if key in _ARCHIVE_DURATIONS else [])
+    save_config(cfg, pinned=_pinned(key, value))
     return 0
 
 
@@ -241,5 +327,6 @@ _ACTIONS: dict[str, Callable[[list[str]], int]] = {
     "show": lambda rest: _show(),
     "set": _set,
     "filter": _filter,
+    "connect": lambda rest: _connect(),
 }
 SUBCOMMANDS: tuple[str, ...] = tuple(_ACTIONS)

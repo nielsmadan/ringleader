@@ -1179,6 +1179,47 @@ def purge_archived_session(
     return reg
 
 
+def _archived_row(
+    reg: dict[str, Any], session_id: str, index: SessionIndex | None
+) -> dict[str, Any]:
+    record = _index_for(reg, session_id, index).find(session_id, bucket="archived")
+    if record is None:
+        raise KeyError(session_id)
+    return record
+
+
+def mark_compacted(
+    reg: dict[str, Any],
+    session_id: str,
+    *,
+    compacted_at: str,
+    stats: dict[str, Any],
+    index: SessionIndex | None = None,
+) -> dict[str, Any]:
+    record = _archived_row(reg, session_id, index)
+    if not record.get("compactedAt"):
+        record["compactedAt"] = compacted_at
+        record["compaction"] = dict(stats)
+    return reg
+
+
+def mark_originals_removed(
+    reg: dict[str, Any], session_id: str, removed_at: str, *, index: SessionIndex | None = None
+) -> dict[str, Any]:
+    record = _archived_row(reg, session_id, index)
+    record.setdefault("originalsRemovedAt", removed_at)
+    return reg
+
+
+def clear_compaction(
+    reg: dict[str, Any], session_id: str, *, index: SessionIndex | None = None
+) -> dict[str, Any]:
+    record = _archived_row(reg, session_id, index)
+    for field in ("compactedAt", "compaction", "originalsRemovedAt"):
+        record.pop(field, None)
+    return reg
+
+
 def reconcile_native_memory(
     reg: dict[str, Any], scanned: MemoryScan, started_at: str
 ) -> dict[str, Any]:

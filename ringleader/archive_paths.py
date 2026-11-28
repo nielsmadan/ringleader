@@ -30,17 +30,20 @@ def archive_file(record: dict[str, Any], archive_root: Path) -> Path | None:
             found := _existing(archive_root / path.parent.name / path.name, archive_root)
         ):
             return found
-    session_id = record.get("sessionId")
-    if not isinstance(session_id, str) or not session_id:
-        return None
-    pattern = f"{glob.escape(str(archive_root))}/*/{glob.escape(session_id)}.jsonl*"
-    matches = [
-        Path(m) for m in glob.glob(pattern) if is_transcript(m) and _under(Path(m), archive_root)
-    ]
-    distinct = {uncompressed_path(m) for m in matches}
-    if len(distinct) != 1:
+    matches = session_transcripts(record, archive_root)
+    if len({uncompressed_path(m) for m in matches}) != 1:
         return None
     return prefer_plain(matches)[0]
+
+
+def session_transcripts(record: dict[str, Any], archive_root: Path) -> list[Path]:
+    session_id = record.get("sessionId")
+    if not isinstance(session_id, str) or not session_id:
+        return []
+    pattern = f"{glob.escape(str(archive_root))}/*/{glob.escape(session_id)}.jsonl*"
+    return [
+        Path(m) for m in glob.glob(pattern) if is_transcript(m) and _under(Path(m), archive_root)
+    ]
 
 
 def repair_archive_paths(reg: dict[str, Any], archive_root: Path) -> int:

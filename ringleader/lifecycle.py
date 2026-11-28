@@ -9,6 +9,7 @@ from typing import Any
 from . import registry, scanner
 from .agents import source_of
 from .archive_paths import archive_file
+from .compaction.apply import archived_digest, digest_path
 from .compressed import other_form
 from .paths import archive_root
 from .sources.base import IndexUpdate
@@ -123,6 +124,13 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
 
     Returns (restored path, picker outcome). Raises RuntimeError if it can't move."""
     session_id = ts["sessionId"]
+    root = archive_root()
+    if ts.get("compactedAt") and ts.get("originalsRemovedAt"):
+        seed = archived_digest(ts, root) or "its digest (missing from the archive)"
+        raise RuntimeError(
+            f"{session_id} was compacted on {str(ts['compactedAt'])[:10]}; the transcript is "
+            f"gone — read {seed}, or `rl resume {session_id}` starts a new session from it"
+        )
     original = ts.get("originalPath")
     if not original:
         raise RuntimeError(
@@ -135,7 +143,8 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
         "file": original,
     }
     scanner.filesystem_path(thread, "unarchive")
-    src = archive_file(ts, archive_root()) or Path(ts["archivePath"])
+    src = archive_file(ts, root) or Path(ts["archivePath"])
+    digest = digest_path(src) if ts.get("compactedAt") else None
     dest = Path(original)
     if taken := next((p for p in (dest, other_form(dest)) if p and p.exists()), None):
         raise RuntimeError(f"{taken} already exists — not overwriting")
@@ -160,6 +169,9 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
     if project:
         scanner.rebind_workspace(thread, str(dest), project)
 
+    if digest is not None:
+        registry.clear_compaction(reg, registry.qualified_id(ts))
+        digest.unlink(missing_ok=True)
     registry.restore_session(reg, registry.qualified_id(ts), str(dest))
     if ts.get("thread"):
         # belt and braces: `archive_session` strips the finish mark before storing, but

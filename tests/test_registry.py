@@ -838,3 +838,63 @@ def test_a_load_parses_once_and_a_write_does_not_reparse_what_it_wrote(tmp_path,
 
     assert (loaded, mutated) == (1, 3)
     assert result.baseline["threads"][0]["title"] == "named"
+
+
+def _compactable():
+    return {
+        "version": 2,
+        "threads": [],
+        "archived": [{"sessionId": "a", "source": "claude-code", "archivedAt": "2026-01-01"}],
+        "deleted": [],
+    }
+
+
+def test_mark_compacted_records_the_stats_once():
+    reg = _compactable()
+    stats = {"model": "m", "digestSha256": "abc"}
+
+    registry.mark_compacted(reg, "a", compacted_at="2026-11-28T10:00:00+00:00", stats=stats)
+    registry.mark_compacted(reg, "a", compacted_at="2026-12-01T00:00:00+00:00", stats={"x": 1})
+
+    row = reg["archived"][0]
+    assert row["compactedAt"] == "2026-11-28T10:00:00+00:00"
+    assert row["compaction"] == {"model": "m", "digestSha256": "abc"}
+
+
+def test_mark_originals_removed_keeps_the_first_timestamp():
+    reg = _compactable()
+
+    registry.mark_originals_removed(reg, "claude-code:a", "2026-12-05T10:00:00+00:00")
+    registry.mark_originals_removed(reg, "a", "2026-12-06T10:00:00+00:00")
+
+    assert reg["archived"][0]["originalsRemovedAt"] == "2026-12-05T10:00:00+00:00"
+
+
+def test_clear_compaction_drops_every_compaction_field():
+    reg = _compactable()
+    registry.mark_compacted(reg, "a", compacted_at="t", stats={"model": "m"})
+    registry.mark_originals_removed(reg, "a", "t2")
+
+    registry.clear_compaction(reg, "a")
+
+    assert reg["archived"][0] == {
+        "sessionId": "a",
+        "source": "claude-code",
+        "archivedAt": "2026-01-01",
+    }
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        lambda reg: registry.mark_compacted(reg, "zz", compacted_at="t", stats={}),
+        lambda reg: registry.mark_originals_removed(reg, "zz", "t"),
+        lambda reg: registry.clear_compaction(reg, "zz"),
+    ],
+)
+def test_compaction_helpers_need_an_archived_row(helper):
+    reg = _compactable()
+    reg["threads"].append({"sessionId": "zz", "source": "claude-code"})
+
+    with pytest.raises(KeyError):
+        helper(reg)

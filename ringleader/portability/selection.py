@@ -6,6 +6,8 @@ from typing import Any
 
 from .. import overview, registry
 from ..agents import canonical_agent
+from ..compaction.apply import archived_digest
+from ..paths import archive_root
 from ..presence import SETUP_COMMAND, PresenceClient
 from .capabilities import AdapterRegistry, NativeRoots, SourceRequest
 from .model import Identity, PreservationError
@@ -140,9 +142,21 @@ def source_ref(adapters: AdapterRegistry, selected: SelectedSession, roots: Nati
     return resolver.source_ref(roots, selected.source_ref)
 
 
+def refuse_compacted(selected: SelectedSession) -> None:
+    compacted_at = selected.record.get("compactedAt")
+    if selected.lifecycle != "archived" or not compacted_at:
+        return
+    digest = archived_digest(selected.record, archive_root()) or "its digest (missing)"
+    raise PreservationError(
+        f"{selected.identity.agent}:{selected.identity.native_id} was compacted on "
+        f"{str(compacted_at)[:10]}; its history is now the digest {digest}"
+    )
+
+
 def source_request(
     adapters: AdapterRegistry, selected: SelectedSession, *, strict: bool = False
 ) -> SourceRequest:
+    refuse_compacted(selected)
     roots = native_roots(adapters, selected)
     return SourceRequest(
         selected.identity, roots, source_ref(adapters, selected, roots), strict=strict

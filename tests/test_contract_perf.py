@@ -7,6 +7,7 @@ from ringleader import cli, contract, registry
 from tests.test_json_commands import gui_world, subprocess_env
 
 FORBIDDEN = {
+    "camlock",
     "textual",
     "ringleader.portability",
     "ringleader.commands.conversion",

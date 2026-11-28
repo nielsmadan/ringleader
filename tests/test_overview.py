@@ -455,3 +455,37 @@ def test_render_archived_empty_and_populated():
     assert "2026-06-01" in out and "did a thing" in out and "/arc/z.jsonl" in out
     # selector filters
     assert "no archived" in render_archived(reg, selector="other").lower()
+
+
+def test_render_archived_points_at_the_digest_of_a_compacted_row(tmp_path):
+    root = tmp_path / "archive"
+    (root / "repo").mkdir(parents=True)
+    (root / "repo" / "z.jsonl").write_text("{}\n")
+    (root / "repo" / "z.compact.md").write_text("digest")
+    (root / "repo" / "y.compact.md").write_text("digest")
+    base = {"archivedAt": "2026-06-01T12:00:00+00:00", "project": "/p"}
+    reg = {
+        "archived": [
+            {
+                **base,
+                "sessionId": "z",
+                "archivePath": str(root / "repo" / "z.jsonl"),
+                "compactedAt": "2026-11-01T00:00:00+00:00",
+            },
+            {
+                **base,
+                "sessionId": "y",
+                "archivePath": "/gone/archive/repo/y.jsonl",
+                "compactedAt": "2026-11-01T00:00:00+00:00",
+                "originalsRemovedAt": "2026-11-08T00:00:00+00:00",
+            },
+        ]
+    }
+
+    lines = render_archived(reg, archive_root=root).splitlines()
+
+    assert f"    digest: {root / 'repo' / 'z.compact.md'} (compacted 2026-11-01)" in lines
+    assert (
+        f"    digest: {root / 'repo' / 'y.compact.md'} "
+        "(compacted 2026-11-01, transcript removed 2026-11-08)"
+    ) in lines

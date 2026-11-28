@@ -72,6 +72,7 @@ def test_config_set_and_show_roundtrip(tmp_path):
         "analyze_model": None,
         "llm_provider": "openai",
         "roundup_stale_hours": 8,
+        "ai_connection": None,
         "memory_recovery_retention_days": 30,
         "memory_codex_sqlite_home": None,
         "memory_claude_trust_file": None,

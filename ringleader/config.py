@@ -15,6 +15,8 @@ KEY_PRESETS: Final[tuple[KeyPreset, ...]] = get_args(KeyPreset.__value__)
 MAX_USAGE_CACHE_SECONDS = 3600
 DEFAULT_COMPACT_AFTER: Final = "4mo"
 DEFAULT_DELETE_AFTER: Final = "12mo"
+DEFAULT_COMPACT_MODEL: Final = "standard"
+DEFAULT_COMPACT_EFFORT: Final = "low"
 DELETE_NOTICE_KEY: Final = "archive_delete_default_notice_shown"
 
 
@@ -29,6 +31,9 @@ class Config:
     roundup_stale_hours: int = 8
     archive_compact_after: str = DEFAULT_COMPACT_AFTER
     archive_delete_after: str = DEFAULT_DELETE_AFTER
+    compact_model: str = DEFAULT_COMPACT_MODEL
+    compact_effort: str = DEFAULT_COMPACT_EFFORT
+    ai_connection: dict[str, str] | None = None
     memory_recovery_retention_days: int = 30
     memory_codex_sqlite_home: str | None = None
     memory_claude_trust_file: str | None = None
@@ -114,6 +119,9 @@ def load_config(path: Path | None = None) -> Config:
         roundup_stale_hours=data.get("roundup_stale_hours", 8),
         archive_compact_after=_compact_after(data, delete_after),
         archive_delete_after=delete_after,
+        compact_model=data.get("compact_model", DEFAULT_COMPACT_MODEL),
+        compact_effort=data.get("compact_effort", DEFAULT_COMPACT_EFFORT),
+        ai_connection=data.get("ai_connection"),
         memory_recovery_retention_days=data.get("memory_recovery_retention_days", 30),
         memory_codex_sqlite_home=data.get("memory_codex_sqlite_home"),
         memory_claude_trust_file=data.get("memory_claude_trust_file"),
@@ -133,6 +141,12 @@ def _read_object(p: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+_COMPACT_DEFAULTS = {
+    "compact_model": DEFAULT_COMPACT_MODEL,
+    "compact_effort": DEFAULT_COMPACT_EFFORT,
+}
+
+
 def save_config(cfg: Config, path: Path | None = None, *, pinned: Iterable[str] = ()) -> None:
     p = Path(path) if path is not None else config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -145,9 +159,13 @@ def save_config(cfg: Config, path: Path | None = None, *, pinned: Iterable[str] 
     fields = {
         k: v
         for k, v in asdict(cfg).items()
-        if k not in derived or k in existing or k in pinned or v != derived[k]
+        if (k not in derived or k in existing or k in pinned or v != derived[k])
+        and (k not in _COMPACT_DEFAULTS or k in pinned or v != _COMPACT_DEFAULTS[k])
     }
     merged = {**existing, **fields}
+    for key, default in _COMPACT_DEFAULTS.items():
+        if key not in pinned and getattr(cfg, key) == default:
+            merged.pop(key, None)
     atomic_write_text(p, json.dumps(merged, indent=2) + "\n")
 
 

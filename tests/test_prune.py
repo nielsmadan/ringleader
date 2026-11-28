@@ -525,3 +525,47 @@ def test_handoff_candidates_follow_a_month_duration(tmp_path):
 
     assert handoff_purge_candidates(d, time.time(), delete_after=Duration(1, "mo")) == [old]
     assert handoff_purge_candidates(d, time.time(), delete_after=Duration(2, "mo")) == []
+
+
+def test_purging_a_compacted_row_removes_its_digest_and_staged_temps(tmp_path):
+    root = tmp_path / "archive"
+    slug = root / "repo"
+    slug.mkdir(parents=True)
+    for name in ("a.jsonl", "a.compact.md", "a.compact.0f3a.tmp", ".a.compact.0f3a.tmp.x1.tmp"):
+        (slug / name).write_text("x")
+    row = {**_archived_ts("a", OLD, archive_path=str(slug / "a.jsonl")), "compactedAt": OLD}
+
+    assert purge_archived(_reg_ts([row]), [row], NOW, archive_root_path=str(root)) == 1
+
+    assert not slug.exists()
+
+
+def test_purging_a_legacy_row_whose_originals_were_removed_finds_the_digest(tmp_path):
+    root = tmp_path / "archive"
+    slug = root / "repo"
+    slug.mkdir(parents=True)
+    (slug / "a.compact.md").write_text("digest")
+    (slug / "a.md").write_text("summary")
+    row = {**_legacy_row("a"), "compactedAt": OLD, "originalsRemovedAt": OLD}
+
+    assert purge_archived(_reg_ts([row]), [row], NOW, archive_root_path=str(root)) == 1
+
+    assert row["reason"] == "purged"
+    assert not slug.exists()
+
+
+def test_purging_finds_a_digest_by_session_id_when_the_recorded_slug_is_gone(tmp_path):
+    root = tmp_path / "archive"
+    slug = root / "repo"
+    slug.mkdir(parents=True)
+    (slug / "a.compact.md").write_text("digest")
+    (slug / "b.jsonl").write_text("x")
+    row = {
+        **_archived_ts("a", OLD, archive_path="/gone/archive/elsewhere/a.jsonl"),
+        "compactedAt": OLD,
+        "originalsRemovedAt": OLD,
+    }
+
+    assert purge_archived(_reg_ts([row]), [row], NOW, archive_root_path=str(root)) == 1
+
+    assert sorted(p.name for p in slug.iterdir()) == ["b.jsonl"]

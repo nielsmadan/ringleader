@@ -13,6 +13,7 @@ from . import overview, registry, revalidate, scanner
 from .agents import source_of
 from .archive_paths import archive_file
 from .batch import Txn, apply_batch, no_presence, run_batch
+from .compaction.apply import archived_digest, digest_path, staged_temps
 from .compressed import is_transcript
 from .durations import Duration, cutoff, is_past
 from .progress import CancelCheck, never_cancelled
@@ -207,7 +208,9 @@ def purge_archived(
                 report(f"skipped archived {ts['sessionId']}: {error}")
                 continue
             located = archive_file(ts, root)
-            rp = (located if located is not None else Path(archive_path)).resolve()
+            digest = archived_digest(ts, root) if located is None else None
+            fallback = digest.parent / Path(archive_path).name if digest else Path(archive_path)
+            rp = (located if located is not None else fallback).resolve()
             # Never delete outside the archive tree: registry.json is hand-editable,
             # and these deletes are irreversible last-copy data.
             if not rp.is_relative_to(root) or not is_transcript(rp):
@@ -218,7 +221,8 @@ def purge_archived(
                 continue
             companions = scanner.companion_paths(lifecycle_thread.get("source"), rp)
             # Best-effort per artifact so one undeletable file can't strand the tombstone.
-            for target in (rp, *companions, rp.with_suffix(".md")):
+            compacted = (digest_path(rp), *staged_temps(rp))
+            for target in (rp, *companions, rp.with_suffix(".md"), *compacted):
                 with contextlib.suppress(OSError):
                     if target.is_dir() and not target.is_symlink():
                         shutil.rmtree(target, ignore_errors=True)  # <id>/ sidecar dir
