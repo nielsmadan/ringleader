@@ -5,7 +5,7 @@ import os
 import signal
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 from .paths import ensure_state_dir
@@ -32,8 +32,8 @@ def sigterm_deferred() -> Iterator[None]:
 
 
 @contextmanager
-def roundup_lock() -> Iterator[bool]:
-    lock_path = ensure_state_dir() / "roundup.lock"
+def _try_lock(name: str) -> Iterator[bool]:
+    lock_path = ensure_state_dir() / name
     with lock_path.open("a+b") as handle:
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -44,6 +44,14 @@ def roundup_lock() -> Iterator[bool]:
             yield True
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def roundup_lock() -> AbstractContextManager[bool]:
+    return _try_lock("roundup.lock")
+
+
+def retention_lock() -> AbstractContextManager[bool]:
+    return _try_lock("retention.lock")
 
 
 @contextmanager

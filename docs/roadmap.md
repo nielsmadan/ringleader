@@ -62,6 +62,19 @@ It refuses destination merges and does not provide a general transaction journal
 The broader design remains unimplemented: per-session native history moves for every supported agent, structured-field-only rewrites, staged publication with checksummed rollback, crash recovery, cross-filesystem manifest verification, and Hooklinesinker liveness gating.
 Any future work must preserve the current rule that historical prompts, commands, tool arguments, and tool results are never search-and-replaced.
 
+## Archive retention
+
+`rl retention` is implemented (see [pruning and retention](features/pruning-and-retention.md)).
+These directions were left out of it.
+
+- **Scheduling.** The command is run by hand. A scheduled run (launchd or cron, always with
+  `--yes --max-cost`) would keep the archive bounded without a reminder. It needs a decision on
+  who sees the failure when a key expires.
+- **camlock for all LLM-provider auth.** Compaction is the only caller of camlock. Moving the
+  OpenRouter key behind `rl usage token`, the `llm` engine and the agent-CLI engines to camlock
+  would leave one credential path. Tabled, not decided; see
+  [ADR 0018](decisions/0018-inference-credentials-through-camlock.md).
+
 ## Session analysis
 
 `rl analyze` is implemented (see [analysis](features/analysis.md)). These directions were left out

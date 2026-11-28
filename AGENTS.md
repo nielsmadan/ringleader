@@ -13,10 +13,19 @@ pruning them before the GC clock deletes them.
 - **`rl session archive` takes the session out of the resume picker.** The transcript moves out of
   `~/.claude/projects/` into `archive/`, so `claude --resume` genuinely cannot see it —
   treat archiving as ending the thread. `rl session unarchive <id>` puts it back, and nothing is deleted
-  (until `archive.retention_days` elapses — default 0/off): a human can move the files back
-  by hand (README → "Restoring an archived session"), at the cost of the thread's registry
-  record. Once the retention cutoff passes, `rl prune`/`rl roundup` purges the archived files
-  for good.
+  (until `archive.delete_after` elapses — default `12mo`; `rl retention --apply` first replaces
+  the transcript with a digest after `archive.compact_after`, default `4mo`, and a 7-day grace):
+  a human can move the files back by hand (docs/user/archives-and-retention.md → "Restoring an archived session by hand"), at the cost
+  of the thread's registry record. Once the delete cutoff passes,
+  `rl prune`/`rl roundup`/`rl retention` purges the archived files for good.
+- **`rl retention` previews by default; `--apply` sends transcripts to OpenRouter and deletes.** It
+  renders old archived sessions, redacts them and has a model write a digest through camlock
+  (`rl config connect`; the key lives in the environment or the OS keychain and rl never reads
+  it). The originals are removed by a later `--apply` after a 7-day grace, and sessions past
+  `archive.delete_after` are deleted. Never add `--apply` to a command run to "see what it does".
+  `rl roundup`, `rl prune` and the TUI purge but never compact; compacted sessions leave
+  `rl usage --archived` and `rl analyze`. Tests inject a fake `CompletionPort` and never touch the
+  real keychain or network. See `docs/tech/compaction.md` and ADRs 0017 and 0018.
 - **`rl session finish` does not archive anything on its own.** It marks the session;
   `rl session sweep` archives it once the transcript is quiet, because moving a live
   transcript is undone by the agent's next write.
@@ -38,8 +47,8 @@ pruning them before the GC clock deletes them.
   **native conversion** first — a fresh session in the target agent that genuinely continues the
   source, via `rl session convert`/`fork` under the hood — and only on refusal asks before
   falling back to the old **seeded handoff** (a Markdown export of the old session, written under
-  `~/.local/share/ringleader/handoffs/` — only aged out by `rl prune --delete`/`rl roundup` once
-  `archive.retention_days` > 0, default off — and the target starts a NEW session that has only
+  `~/.local/share/ringleader/handoffs/` — aged out by `rl prune --delete`/`rl roundup`/`rl retention --apply` once
+  `archive.delete_after` passes (default `12mo`) — and the target starts a NEW session that has only
   read it). `--markdown` skips the native attempt and goes straight to
   the seeded handoff. Either way the source session is never modified. A target agent whose
   installed version was never self-verified on this machine triggers a one-time
@@ -225,6 +234,7 @@ rl roundup [--enrich all|recent|none] [--preview] [--yes] # refresh + prune (del
 rl overview [<selector>] [--json]   # the view; project rollup by default
 rl triage [--json]                  # sessions awaiting a decision
 rl prune [--delete]                 # delete tiny + stale sessions
+rl retention [--apply]              # delete + compact old archived sessions; preview unless --apply
 rl usage [--breakdown] [--by X]     # token usage across claude/codex/droid/opencode/pi
 rl usage session <id>               # where one session's tokens went
 rl usage windows                    # 5h/weekly limits: codex from disk, claude if captured
@@ -245,7 +255,7 @@ rl session complete <id>            # harvest, then archive (no-op archive if ha
 rl mem <sub>                        # native memory review, guarded removal and recovery
 rl data <sub>                       # export, tokens, migrate, presence
 rl data presence status [--json]    # is live-session presence wired up (install/uninstall too)
-rl config                           # select the AI engine for enrich (ai=claude/codex/llm; stores no secrets)
+rl config                           # select the AI engine for enrich (ai=claude/codex/llm); `connect` picks the compaction connection
 rl config filter add '<glob>'       # hide sessions whose name matches (list/remove too)
 rl config set analyze.model <name>  # label model for rl analyze (default haiku on claude; `default` resets)
 just test                           # tests; pytest config lives in pyproject.toml now

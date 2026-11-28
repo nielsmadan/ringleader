@@ -1,6 +1,7 @@
 import os
 import signal
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -188,12 +189,25 @@ def _readers():
     return sum(1 for thread in threading.enumerate() if thread.name == "rl-run-reader")
 
 
+def _zombie(pid_file):
+    text = pid_file.read_text().strip() if pid_file.exists() else ""
+    if not text:
+        return False
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", text], capture_output=True, text=True, check=False
+    ).stdout
+    return state.strip().startswith("Z")
+
+
 def test_cancelling_a_child_that_already_exited_still_reaps_it(tmp_path):
     pid = tmp_path / "pid"
     python = _script(tmp_path, f"echo $$ > {pid}\nsleep 0.2\n")
 
     def cancelled():
-        time.sleep(0.5)
+        deadline = time.monotonic() + 10
+        while not _zombie(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _zombie(pid)
         return True
 
     run = run_rl(["x"], cancelled=cancelled, columns=80, python=python)

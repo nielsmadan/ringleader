@@ -21,6 +21,7 @@ from ..portability.selection import (
     SelectedSession,
     native_roots,
     open_sessions,
+    refuse_compacted,
     resolve,
     running_selectors,
     sessions,
@@ -264,6 +265,7 @@ def _fork(argv: list[str], *, handoff: bool) -> int:
     try:
         worker = service(args)
         selected = resolve(sessions(registry.load_registry(args.registry)), args.id)
+        refuse_compacted(selected)
         target = worker.adapters.get(args.to or selected.identity.agent).agent
         roots = worker.adapters.roots(target, selected.cwd)
         launcher = ExecLauncher()

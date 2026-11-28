@@ -118,21 +118,34 @@ class NotesCache(Protocol):
 
 
 class TransientError(Exception):
-    def __init__(self, message: str = "", *, retry_after: float | None = None) -> None:
+    def __init__(
+        self, message: str = "", *, retry_after: float | None = None, code: str = "transient"
+    ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        self.code = code
 
 
 class FatalError(Exception): ...
 
 
-class SessionError(Exception): ...
+class SessionError(Exception):
+    def __init__(self, message: str = "", *, code: str = "session") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class Truncated(SessionError):
     def __init__(self, message: str = "", *, reply: Reply | None = None) -> None:
-        super().__init__(message)
+        super().__init__(message, code="truncated")
         self.reply = reply
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    prompt_chars: int
+    max_output_tokens: int
+    reply: Reply | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,11 +177,14 @@ def validate_digest(markdown: str, target_words: int) -> None:
     found = (wanted.get(h.rstrip(" :.").lower()) for h in _HEADING.findall(markdown))
     headings = [h for h in found if h is not None]
     if tuple(headings) != SECTIONS:
-        raise SessionError(f"digest headings {headings} are not the sections {list(SECTIONS)}")
+        raise SessionError(
+            f"digest headings {headings} are not the sections {list(SECTIONS)}",
+            code="digest_invalid",
+        )
     minimum = min(150, target_words // 3)
     words = len(markdown.split())
     if words < minimum:
-        raise SessionError(f"digest has {words} words, fewer than {minimum}")
+        raise SessionError(f"digest has {words} words, fewer than {minimum}", code="digest_invalid")
 
 
 def notes_key(chunk: str, model: str, effort: Effort) -> str:
@@ -244,43 +260,50 @@ class _Run:
     effort: Effort
     sleep: Callable[[float], None]
     jitter: Callable[[], float]
+    on_attempt: Callable[[Attempt], None]
     replies: list[Reply] = field(default_factory=list)
 
     def call(self, system: str, user: str, cap: int) -> str:
         prompts = [Prompt("system", system), Prompt("user", redact(user)[0])]
-        reply = _with_retries(self.port, prompts, cap, self.sleep, self.jitter, self.replies)
+        reply = _with_retries(self, prompts, cap)
         self.replies.append(reply)
         return _unfence(reply.text)
 
 
-def _with_retries(
-    port: CompletionPort,
-    prompts: Sequence[Prompt],
-    cap: int,
-    sleep: Callable[[float], None],
-    jitter: Callable[[], float],
-    spent: list[Reply],
-) -> Reply:
+def _with_retries(run: _Run, prompts: Sequence[Prompt], cap: int) -> Reply:
+    chars = sum(len(prompt.content) for prompt in prompts)
     transient = 0
     truncated = False
     while True:
         try:
-            return port(prompts, max_output_tokens=cap)
+            reply = run.port(prompts, max_output_tokens=cap)
         except Truncated as error:
+            run.on_attempt(Attempt(chars, cap, error.reply))
             if error.reply is not None:
-                spent.append(error.reply)
+                run.replies.append(error.reply)
             if truncated:
                 raise
             truncated = True
             cap *= 2
         except TransientError as error:
+            run.on_attempt(Attempt(chars, cap, None))
             if transient >= MAX_TRANSIENT_RETRIES:
                 raise
-            sleep(_backoff(transient, error.retry_after, jitter()))
+            run.sleep(backoff_seconds(transient, error.retry_after, run.jitter()))
             transient += 1
+        except SessionError:
+            run.on_attempt(Attempt(chars, cap, None))
+            raise
+        else:
+            run.on_attempt(Attempt(chars, cap, reply))
+            return reply
 
 
-def _backoff(attempt: int, retry_after: float | None, jitter: float) -> float:
+def _ignore(_attempt: Attempt) -> None:
+    return None
+
+
+def backoff_seconds(attempt: int, retry_after: float | None, jitter: float) -> float:
     if retry_after is not None:
         return min(MAX_RETRY_AFTER_SECONDS, max(0.0, retry_after))
     return BACKOFF_BASE_SECONDS * 2.0**attempt * (1 + jitter)
@@ -303,7 +326,7 @@ def _data(text: str) -> str:
 
 def _check_notes(notes: str) -> None:
     if not _NOTES_HEADING.search(notes):
-        raise SessionError("notes for a part have no ### headings")
+        raise SessionError("notes for a part have no ### headings", code="notes_invalid")
 
 
 def _label(notes: _Notes, total: int) -> str:
@@ -321,7 +344,10 @@ def _groups(level: Sequence[_Notes], window: int, total: int) -> list[list[_Note
     current: list[_Notes] = []
     for notes in level:
         if len(_label(notes, total)) > window:
-            raise SessionError(f"notes for parts {notes.first}-{notes.last} exceed the window")
+            raise SessionError(
+                f"notes for parts {notes.first}-{notes.last} exceed the window",
+                code="notes_too_long",
+            )
         if current and len(_join([*current, notes], total)) > window:
             groups.append(current)
             current = []
@@ -365,11 +391,13 @@ def _reduce(
     while len(joined) > window:
         groups = _groups(level, window, total)
         if len(run.replies) + len(groups) + 1 > max_calls:
-            raise SessionError(f"reducing the notes needs more than {max_calls} calls")
+            raise SessionError(
+                f"reducing the notes needs more than {max_calls} calls", code="too_many_calls"
+            )
         merged = [_merge(run, group, total) for group in groups]
         shrunk = _join(merged, total)
         if len(shrunk) >= len(joined):
-            raise SessionError("merging the notes did not shrink them")
+            raise SessionError("merging the notes did not shrink them", code="merge_stalled")
         level, joined = merged, shrunk
     user = (
         "Ordered notes on consecutive parts of one session follow. Merge them in order into the "
@@ -401,22 +429,28 @@ def compact_text(  # noqa: PLR0913 -- injection points the suite drives
     context_tokens: int | None = None,
     sleep: Callable[[float], None] = time.sleep,
     jitter: Callable[[], float] = random.random,
+    on_attempt: Callable[[Attempt], None] | None = None,
 ) -> Digest:
     if not text.strip():
-        raise SessionError("nothing to compact")
+        raise SessionError("nothing to compact", code="empty")
     text = redact(text)[0]
     target = target_words(len(text))
     window = chunk_chars(context_tokens)
-    run = _Run(port, effort, sleep, jitter)
+    run = _Run(port, effort, sleep, jitter, on_attempt or _ignore)
     if len(text) <= window:
         if max_calls < 1:
-            raise SessionError(f"compaction needs 1 call, more than {max_calls}")
+            raise SessionError(
+                f"compaction needs 1 call, more than {max_calls}", code="too_many_calls"
+            )
         user = f"The session transcript:\n<transcript>\n{_data(text)}\n</transcript>"
         markdown = run.call(digest_system_prompt(target), user, output_cap(target, effort))
     else:
         chunks = split_chunks(text, window)
         if len(chunks) + 1 > max_calls:
-            raise SessionError(f"compaction needs {len(chunks) + 1} calls, more than {max_calls}")
+            raise SessionError(
+                f"compaction needs {len(chunks) + 1} calls, more than {max_calls}",
+                code="too_many_calls",
+            )
         level = _map(
             run,
             chunks,

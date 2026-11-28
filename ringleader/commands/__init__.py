@@ -127,6 +127,7 @@ TABLE: dict[str, CommandFn | dict[str, Any]] = {
     "triage": Lazy("triage", "cmd_triage"),
     "prune": Lazy("prune", "cmd_prune"),
     "roundup": Lazy("roundup", "cmd_roundup"),
+    "retention": Lazy("retention", "cmd_retention"),
     "usage": Lazy("usage", "cmd_usage"),
     "analyze": Lazy("analyze", "cmd_analyze"),
     "doctor": Lazy("doctor", "cmd_doctor"),

@@ -9,15 +9,20 @@ from typing import Any, cast
 
 from .. import overview, projects, prune, registry, scanner
 from ..config import (
-    acknowledge_delete_default_notice,
+    announce_delete_gate,
     delete_after_or_never,
     delete_default_notice,
+    delete_gate,
     load_config,
 )
-from ..durations import NEVER, Duration
+from ..durations import Duration
 from ..paths import archive_root, handoffs_dir
 from ..sources.base import NormalizedSession
 from . import default_registry
+
+
+def _warn(message: str) -> None:
+    print(message, file=sys.stderr)
 
 
 def _now() -> str:
@@ -133,18 +138,6 @@ def _report_handoffs(handoffs: list[Path], retention: Duration) -> None:
     print(f"\n{len(handoffs)} handoff export(s) past retention (archive.delete_after={retention})")
 
 
-def _after_notice(retention: Duration, *, deleting: bool) -> Duration:
-    notice = delete_default_notice()
-    if notice is None:
-        return retention
-    print(notice)
-    if not deleting:
-        acknowledge_delete_default_notice()
-        return retention
-    print("skipping the archive purge until a preview has shown it", file=sys.stderr)
-    return NEVER
-
-
 def cmd_prune(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="rl prune")
     ap.add_argument("--registry", default=str(default_registry()))
@@ -183,8 +176,11 @@ def cmd_prune(argv: list[str]) -> int:
         cands = projects.filter_by_projects(cands, args.project)
 
     cfg = load_config()
-    retention = delete_after_or_never(cfg, lambda message: print(message, file=sys.stderr))
-    retention = _after_notice(retention, deleting=args.delete)
+    gate = delete_gate(
+        delete_after_or_never(cfg, _warn), delete_default_notice(), deleting=args.delete
+    )
+    announce_delete_gate(gate, print, _warn)
+    retention = gate.delete_after
     arch = prune.archive_purge_candidates(reg, now, delete_after=retention)
     if args.project:
         arch = projects.filter_by_projects(arch, args.project)

@@ -3,10 +3,20 @@ from __future__ import annotations
 import re
 from typing import Final
 
-_KEY_NAME: Final = (
-    r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_.-]*"
+_SECRET_KEY: Final = (
+    r"(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:api[_-]?key|secret|password|passwd))"
+    r"[A-Za-z0-9_.-]*+"
 )
-_VALUE: Final = r"(?!\[REDACTED)(?![$%<{])[^\s\"'`,;\\]{12,}"
+_TOKEN_KEY: Final = r"(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?token)[A-Za-z0-9_.-]*+"
+_ASSIGN: Final = r"\\?[\"']?[ \t]*[=:][ \t]*\\?[\"']?"
+_PLAIN: Final = r"(?!\[REDACTED)(?![$%<{])[^\s\"'`,;\\]{6,}"
+_VALUE: Final = rf"(?![0-9.]{{1,11}}(?![^\s\"'`,;\\])){_PLAIN}"
+_FLAG_VALUE: Final = rf"(?!-){_PLAIN}"
+_QUOTE: Final = r"\\?[\"']?"
+_UNQUOTED: Final = r"(?:[^\s\"'\\]|\\(?![\"']))"
+_COMMAND_GAP: Final = r"(?:[ \t]+\S+){0,12}?[ \t]+"
+_LINE_SPACE: Final = r"(?:[ \t]|\\\r?\n)+"
+_CURL_GAP: Final = rf"(?:{_LINE_SPACE}(?!\S*curl\b)\S+)*?{_LINE_SPACE}"
 
 _TOKEN_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
@@ -25,10 +35,21 @@ _TOKEN_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("slack_token", re.compile(r"\bxox[abp]-[A-Za-z0-9-]{10,}")),
     ("aws_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+    ("stripe_key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}")),
+    ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}")),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
+    ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}")),
 )
 
 _PREFIXED_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
-    ("bearer", re.compile(r"(?i)(\bBearer[ \t]+)(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{12,}")),
+    (
+        "bearer",
+        re.compile(
+            r"(?i)(\bBearer[ \t]+)(?:(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{12,}"
+            r"|[A-Za-z0-9._~+/=-]{20,})"
+        ),
+    ),
     (
         "basic_auth",
         re.compile(r"(?i)(\bAuthorization[ \t]*:[ \t]*Basic[ \t]+)[A-Za-z0-9+/=]{8,}"),
@@ -39,7 +60,36 @@ _PREFIXED_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ),
     (
         "secret_value",
-        re.compile(rf"(?i)({_KEY_NAME}\\?[\"']?[ \t]*[=:][ \t]*\\?[\"']?){_VALUE}"),
+        re.compile(rf"(?i)({_SECRET_KEY}{_ASSIGN}){_PLAIN}"),
+    ),
+    (
+        "secret_value",
+        re.compile(rf"(?i)({_TOKEN_KEY}{_ASSIGN}){_VALUE}"),
+    ),
+    (
+        "secret_flag",
+        re.compile(
+            r"(?i)((?<![\w-])--(?:[a-z0-9]+-)*(?:token|password|passwd|secret|api[-_]?key)"
+            rf"(?:[ \t]+|=){_QUOTE}){_FLAG_VALUE}"
+        ),
+    ),
+    (
+        "curl_credentials",
+        re.compile(
+            rf"(\bcurl{_CURL_GAP}(?:-u|--user(?![\w-]))(?:[ \t]*|=){_QUOTE}[^\s:\"'\\]+:)"
+            rf"(?!\[REDACTED){_UNQUOTED}+"
+        ),
+    ),
+    (
+        "mysql_password",
+        re.compile(
+            rf"(\b(?:mysql|mariadb|mysqldump|mysqladmin){_COMMAND_GAP}-p[ \t]*{_QUOTE})"
+            r"(?!-)(?!\[REDACTED)(?:[^\s\"'`;|&\\]|\\(?![\"']))+"
+        ),
+    ),
+    (
+        "docker_auth",
+        re.compile(r"(\\?\"auth\\?\"[ \t]*:[ \t]*\\?\")[A-Za-z0-9+/=]{12,}(?=\\?\")"),
     ),
 )
 

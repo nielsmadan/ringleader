@@ -53,6 +53,7 @@ class RenderedSession:
     text: str
     raw_bytes: int
     turns: int
+    lines: int
     skipped_lines: int
     redactions: int
     transcript_stat: tuple[int, int]
@@ -63,6 +64,7 @@ class _Out:
     parts: list[str] = field(default_factory=list)
     role: str | None = None
     turns: int = 0
+    lines: int = 0
     skipped: int = 0
     redactions: int = 0
     tool_names: dict[str, str] = field(default_factory=dict)
@@ -141,6 +143,7 @@ def _parsed(lines: Iterable[str]) -> Iterator[dict[str, Any] | None]:
 
 def _feed(lines: Iterable[str], handle: Callable[[dict[str, Any], _Out], None], out: _Out) -> None:
     for record in _parsed(lines):
+        out.lines += 1
         if record is None:
             out.skipped += 1
         else:
@@ -320,6 +323,7 @@ def _render_subagents(transcript: Path, out: _Out) -> None:
         section = _Out()
         with open_text(path, errors="replace") as fh:
             _feed(fh, _subagent, section)
+        out.lines += section.lines
         out.skipped += section.skipped
         out.redactions += section.redactions
         if section.parts:
@@ -342,7 +346,7 @@ def _tree_bytes(path: Path) -> int:
     )
 
 
-def _raw_bytes(source: str, transcript: Path, size: int) -> int:
+def on_disk_bytes(source: str, transcript: Path, size: int) -> int:
     return size + sum(_tree_bytes(p) for p in scanner.companion_paths(source, transcript))
 
 
@@ -357,8 +361,9 @@ def render_for_compaction(record: dict[str, Any], transcript: Path) -> RenderedS
         _render_subagents(transcript, out)
     return RenderedSession(
         text="\n".join(out.parts),
-        raw_bytes=_raw_bytes(source, transcript, stat.st_size),
+        raw_bytes=on_disk_bytes(source, transcript, stat.st_size),
         turns=out.turns,
+        lines=out.lines,
         skipped_lines=out.skipped,
         redactions=out.redactions,
         transcript_stat=(stat.st_size, stat.st_mtime_ns),

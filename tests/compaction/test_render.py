@@ -9,6 +9,7 @@ from ringleader.compaction.render import (
     TOOL_ARGS_CHARS,
     render_for_compaction,
 )
+from tests.compaction.test_redact import COMMAND_SECRETS
 
 from zstd_helpers import compress_like_codex
 
@@ -254,6 +255,16 @@ def test_redactions_are_counted_across_every_path(tmp_path):
     assert rendered.redactions == 4
     assert "Ab3Ab3" not in rendered.text
     assert "Zx9" not in rendered.text
+
+
+@pytest.mark.parametrize(("kind", "command", "secret"), COMMAND_SECRETS)
+def test_command_credentials_in_a_claude_tool_call_are_redacted(tmp_path, kind, command, secret):
+    tool_use = {"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": command}}
+    transcript = _write(tmp_path / "s.jsonl", [_user("run it"), _assistant(tool_use)])
+    rendered = render_for_compaction({"source": "claude-code"}, transcript)
+    assert secret not in rendered.text
+    assert f"[REDACTED:{kind}]" in rendered.text
+    assert rendered.redactions == 1
 
 
 def test_codex_arguments_outputs_and_subagent_messages_are_redacted(tmp_path):

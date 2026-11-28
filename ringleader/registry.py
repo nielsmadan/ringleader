@@ -1200,6 +1200,21 @@ def mark_compacted(
     if not record.get("compactedAt"):
         record["compactedAt"] = compacted_at
         record["compaction"] = dict(stats)
+        record.pop("compactionSkipped", None)
+    return reg
+
+
+def mark_compaction_skipped(
+    reg: dict[str, Any],
+    session_id: str,
+    *,
+    reason: str,
+    render_version: int,
+    at: str,
+    index: SessionIndex | None = None,
+) -> dict[str, Any]:
+    record = _archived_row(reg, session_id, index)
+    record["compactionSkipped"] = {"reason": reason, "renderVersion": render_version, "at": at}
     return reg
 
 

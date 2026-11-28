@@ -4,7 +4,8 @@ from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ringleader import decisions, registry, stateio
+from ringleader import decisions, paths, registry, stateio
+from ringleader.config import acknowledge_delete_default_notice, delete_default_notice
 from ringleader.decisions import KeepOp, RoundupPhasesOp
 from ringleader.devtools.tui_fixture import build_fixture
 from ringleader.home.app import InboxApp
@@ -331,6 +332,7 @@ async def test_read_only_plan_without_a_model_says_none_is_configured(tmp_path):
 
 async def test_golden_roundup_plan(tmp_path, golden):
     fixture = build_fixture(tmp_path, threads=40, now=NOW_DT)
+    acknowledge_delete_default_notice()
     app = _app(fixture.registry_path)
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_plan(app, pilot)
@@ -341,6 +343,7 @@ async def test_golden_roundup_plan(tmp_path, golden):
 
 async def test_golden_roundup_warning(tmp_path, golden):
     path = _write(tmp_path / "registry.json", old=27)
+    acknowledge_delete_default_notice()
     app = _app(path, model=FakeModel())
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_plan(app, pilot)
@@ -614,3 +617,63 @@ def test_the_planned_purge_stage_names_the_handoff_exports():
 
 def test_the_roundup_confirmation_without_handoffs_counts_only_sessions():
     assert "purges 2, archives" in confirm_text(_handoff_plan(0), "none")
+
+
+ARCHIVED = "old-archived"
+
+
+def _write_with_archived(path):
+    _write(path, old=3)
+    transcript = paths.archive_root() / "-w-x" / f"{ARCHIVED}.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text('{"type":"user","message":{"content":"long ago"}}\n')
+    reg = registry.load_registry(path)
+    reg["archived"] = [
+        {
+            "sessionId": ARCHIVED,
+            "source": "claude-code",
+            "project": "/w/x",
+            "archivedAt": _iso(400),
+            "archivePath": str(transcript),
+        }
+    ]
+    registry.save_registry(path, reg)
+    return transcript
+
+
+async def _run_confirmed(app, pilot):
+    await pilot.press("enter")
+    await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+    await pilot.press("y")
+    await until(pilot, lambda: app.roundup is not None and app.roundup.stage == "done")
+    await until(pilot, lambda: app.idle)
+
+
+async def test_the_first_inbox_roundup_under_the_new_default_shows_the_notice_and_purges_nothing(
+    tmp_path,
+):
+    path = tmp_path / "registry.json"
+    transcript = _write_with_archived(path)
+    app = _app(path, model=FakeModel())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _open_plan(app, pilot)
+        assert app.screen.plan.purge_ids == ()
+        text = screen_text(app)
+        assert "archived sessions are now purged 12mo after archiving" in text
+        assert "skipping the archive purge until a preview has shown it" in text
+        await _run_confirmed(app, pilot)
+    assert transcript.exists()
+    assert delete_default_notice() is not None
+
+
+async def test_an_acknowledged_notice_lets_the_inbox_roundup_purge(tmp_path):
+    path = tmp_path / "registry.json"
+    transcript = _write_with_archived(path)
+    acknowledge_delete_default_notice()
+    app = _app(path, model=FakeModel())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _open_plan(app, pilot)
+        assert app.screen.plan.purge_ids == (("claude-code", ARCHIVED),)
+        assert "purge 1 archived session past retention" in screen_text(app)
+        await _run_confirmed(app, pilot)
+    assert not transcript.exists()

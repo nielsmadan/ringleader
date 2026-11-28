@@ -22,7 +22,7 @@ with [Agent setup](agent-setup.md).
 - [Finishing a session](finishing-a-session.md) — harvesting from inside a live session, and why
   finishing doesn't archive immediately.
 - [Archives and retention](archives-and-retention.md) — what archiving does, how to undo it by
-  hand, and the retention cutoff after which you can't.
+  hand, compacting old archives into digests, and the cutoff after which you can't.
 - [Usage analytics](usage-analytics.md) — where your tokens went, subscription windows, and
   combining several machines.
 

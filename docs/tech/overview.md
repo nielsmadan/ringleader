@@ -24,6 +24,8 @@ go deeper, per subsystem.
 - [analysis.md](analysis.md) — `analysis/`, `commands/analyze.py`: the SQLite analysis index,
   signal detection, health, rollups, issues, labels and reports, with the
   [calibration](analysis.md#calibration) record for its thresholds.
+- [compaction.md](compaction.md) — `compaction/`, `durations.py`, `commands/retention.py`: the archive
+  clocks, rendering and redaction, the digest pipeline through camlock, grace and removal.
 - [models.md](models.md) — `models/`: the `Model` seam and `active_model()` resolution.
 - [memory.md](memory.md) — native discovery, approval, transactional removal and recovery.
 - [publish.md](publish.md) — `harvests.py`, `publish_state.py`, `publish_git.py`: the harvest

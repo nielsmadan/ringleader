@@ -10,10 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from . import overview, registry, revalidate, scanner
-from .agents import source_of
-from .archive_paths import archive_file
+from .archive_paths import archive_file, lifecycle_thread
 from .batch import Txn, apply_batch, no_presence, run_batch
-from .compaction.apply import archived_digest, digest_path, staged_temps
+from .compaction.apply import (
+    archived_digest,
+    digest_path,
+    recorded_digest,
+    staged_temps,
+    transcript_beside_digest,
+)
 from .compressed import is_transcript
 from .durations import Duration, cutoff, is_past
 from .progress import CancelCheck, never_cancelled
@@ -197,19 +202,17 @@ def purge_archived(
     for ts in candidates:
         archive_path = ts.get("archivePath")
         if archive_path:
-            lifecycle_thread = ts.get("thread") or {
-                "sessionId": ts.get("sessionId"),
-                "source": source_of(ts),
-                "file": ts.get("originalPath") or archive_path,
-            }
+            thread = lifecycle_thread(ts)
             try:
-                scanner.filesystem_path(lifecycle_thread, "purge")
+                scanner.filesystem_path(thread, "purge")
             except RuntimeError as error:
                 report(f"skipped archived {ts['sessionId']}: {error}")
                 continue
-            located = archive_file(ts, root)
-            digest = archived_digest(ts, root) if located is None else None
-            fallback = digest.parent / Path(archive_path).name if digest else Path(archive_path)
+            digest = recorded_digest(ts, root) if ts.get("originalsRemovedAt") else None
+            located = archive_file(ts, root) if digest is None else None
+            if located is None and digest is None:
+                digest = archived_digest(ts, root)
+            fallback = transcript_beside_digest(ts, digest) if digest else Path(archive_path)
             rp = (located if located is not None else fallback).resolve()
             # Never delete outside the archive tree: registry.json is hand-editable,
             # and these deletes are irreversible last-copy data.
@@ -219,7 +222,7 @@ def purge_archived(
                     f"archive-root .jsonl transcript"
                 )
                 continue
-            companions = scanner.companion_paths(lifecycle_thread.get("source"), rp)
+            companions = scanner.companion_paths(thread.get("source"), rp)
             # Best-effort per artifact so one undeletable file can't strand the tombstone.
             compacted = (digest_path(rp), *staged_temps(rp))
             for target in (rp, *companions, rp.with_suffix(".md"), *compacted):

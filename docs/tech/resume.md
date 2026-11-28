@@ -358,11 +358,15 @@ chdirs or prompts the test process.
   fallback for a `Choice` that carries no list, not the answer.
 - **`--dry-run` writes nothing**, including the handoff transcript. It still renders, so render
   failures are still reported, and prints the path as `would write:`.
-- **`handoffs/` shares the archive retention clock.** With `archive.retention_days` above 0, an
-  unscoped `rl prune --delete` and `rl roundup` remove `handoffs/*.md` older than that; at the
-  default 0 nothing removes them. Files are
+- **`handoffs/` shares the archive retention clock.** An unscoped `rl prune --delete`,
+  `rl roundup` and `rl retention --apply` remove `handoffs/*.md` older than `archive.delete_after`
+  (default `12mo`); at `0` nothing removes them. Files are
   written `0o600` and the directory is created `0o700`, because they are full conversations and
   its listing alone names which sessions were handed off and when.
+- **A compacted session resumes from its digest, not its transcript.** Once its originals are
+  removed, `_digest_pick` finds the digest, refuses `--fork`, `--worktree` and `--markdown`, and
+  `_digest_plan` launches the agent fresh with a prompt to read the file; no conversion or
+  handoff is written. See [compaction.md](compaction.md).
 - **Self-verification only runs interactively.** `--to <agent>` on an unverified target version
   calls out to `rl doctor`'s harness machinery (`allow_verify=_interactive()`); a non-interactive
   or `--dry-run` invocation reports `would-verify` instead of running it, so a script never blocks

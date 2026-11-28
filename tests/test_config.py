@@ -225,14 +225,30 @@ def test_saving_an_unrelated_key_does_not_pin_the_derived_archive_defaults(tmp_p
     assert delete_default_notice(p) is not None
 
 
-def test_setting_delete_after_on_a_migrated_legacy_config_keeps_the_compact_default(tmp_path):
+def test_setting_delete_after_on_a_migrated_legacy_config_keeps_compaction_off(tmp_path):
     from ringleader.config import load_config, save_config
 
     p = tmp_path / "config.json"
-    p.write_text(json.dumps({"archive_retention_days": 60}))
+    _write(p, {"archive_retention_days": 30})
     cfg = load_config(p)
-    assert cfg.archive_compact_after == "0"
+    assert (cfg.archive_compact_after, cfg.archive_delete_after) == ("0", "30d")
     cfg.archive_delete_after = "12mo"
-    save_config(cfg, p)
+    save_config(cfg, p, pinned=["archive_delete_after"])
 
-    assert load_config(p).archive_compact_after == "4mo"
+    saved = json.loads(p.read_text())
+    assert (saved["archive_compact_after"], saved["archive_delete_after"]) == ("0", "12mo")
+    got = load_config(p)
+    assert (got.archive_compact_after, got.archive_delete_after) == ("0", "12mo")
+
+
+@pytest.mark.parametrize(("days", "compact_after"), [(120, "0"), (121, "4mo")])
+def test_legacy_retention_at_the_compaction_boundary(tmp_path, days, compact_after):
+    from ringleader.config import load_config, retention_policy
+
+    p = tmp_path / "config.json"
+    _write(p, {"archive_retention_days": days})
+
+    got = load_config(p)
+
+    assert got.archive_compact_after == compact_after
+    assert str(retention_policy(got).delete_after) == f"{days}d"

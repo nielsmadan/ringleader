@@ -13,6 +13,7 @@ from ringleader.compaction.apply import (
     document_sha256,
     grace_expired,
     publish_digest,
+    record_title,
     remove_originals,
     stage_digest,
 )
@@ -115,6 +116,29 @@ def test_a_legacy_row_is_eligible_through_its_slug_under_the_root(tmp_path):
     assert eligible == [row] and skipped == []
 
 
+def test_a_renderer_change_makes_a_refused_row_eligible_again(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    row = _row(
+        "odd",
+        AT_COMPACT_CUTOFF,
+        root,
+        compactionSkipped={"reason": "too_large", "renderVersion": 1, "at": NOW.isoformat()},
+    )
+    _transcript(root, "odd.jsonl")
+    monkeypatch.setattr("ringleader.compaction.apply.RENDER_VERSION", 1)
+
+    eligible, skipped = compaction_candidates({"archived": [row]}, NOW, POLICY, root)
+
+    assert (eligible, [reason for _, reason in skipped]) == (
+        [],
+        ["refused when rendered on 2026-11-28 (too_large); retried after a renderer change"],
+    )
+
+    monkeypatch.setattr("ringleader.compaction.apply.RENDER_VERSION", 2)
+
+    assert compaction_candidates({"archived": [row]}, NOW, POLICY, root) == ([row], [])
+
+
 def test_every_excluded_row_past_compact_after_gets_a_reason(tmp_path):
     root = tmp_path / "archive"
     missing = _row("missing", AT_COMPACT_CUTOFF, root)
@@ -168,6 +192,17 @@ def test_header_tolerates_a_row_without_thread():
     assert "(1.1% of raw, 9.8% of readable)" in header
     assert "- Redactions: 2" in header
     assert body.strip() == "## Summary\nBody text."
+
+
+def test_an_untitled_row_is_listed_by_short_id_and_headed_by_its_full_id():
+    sid = "0123456789abcdef-session"
+    row = {"sessionId": sid, "archivedAt": AT_COMPACT_CUTOFF}
+    digest = Digest("## Summary\nx", "m", 1, None, None, None)
+
+    header = digest_document(row, digest, _stats(), "t").split("\n---\n", 1)[0]
+
+    assert record_title(row) == "01234567"
+    assert header.splitlines()[0] == f"# {sid}"
 
 
 def test_header_names_the_thread_title_and_original_path():
@@ -253,6 +288,20 @@ def test_remove_originals_refuses_a_digest_whose_hash_does_not_match(tmp_path):
     row = _row("a", AT_COMPACT_CUTOFF, root)
     digest = _compact(row, transcript)
     digest.write_text("tampered")
+    messages: list[str] = []
+
+    assert remove_originals(row, root, messages.append) is None
+
+    assert transcript.exists()
+    assert messages == [f"kept originals of a: digest {digest} does not match its recorded hash"]
+
+
+def test_remove_originals_refuses_a_row_with_no_recorded_hash(tmp_path):
+    root = tmp_path / "archive"
+    transcript = _transcript(root, "a.jsonl")
+    row = _row("a", AT_COMPACT_CUTOFF, root)
+    digest = _compact(row, transcript)
+    del row["compaction"]["digestSha256"]
     messages: list[str] = []
 
     assert remove_originals(row, root, messages.append) is None

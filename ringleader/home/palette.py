@@ -43,6 +43,7 @@ PALETTE_VERBS: tuple[VerbCommand, ...] = (
 PALETTE_EXCLUDED: dict[str, str] = {
     "prune": "use the Prune screen",
     "roundup": "deletes — use the Roundup screen",
+    "retention": "deletes and spends on a paid model — run it from a shell",
     "resume": "interactive — use the Resume screen",
     "start": "launches an interactive agent — run it from a shell",
     "inbox": "this app",

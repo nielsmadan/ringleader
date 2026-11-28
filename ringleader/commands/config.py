@@ -90,8 +90,7 @@ def _show_connection(cfg: Config) -> None:
     if settings is None:
         print("connection: not configured")
         return
-    source = "environment" if settings.credential_source.value == "environment" else "app_key"
-    print(f"connection: {settings.provider.value} via {source}")
+    print(f"connection: {settings.provider.value} via {settings.credential_source.value}")
     import camlock  # noqa: PLC0415 -- lazy: camlock stays off the startup path
 
     try:

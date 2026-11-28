@@ -2218,3 +2218,203 @@ def test_a_fork_here_that_cannot_launch_names_the_fork_it_kept(tmp_path, here, c
     err = capsys.readouterr().err
     assert "rl-resume: 1 skipped record" in err
     assert "claude vanished; fork retained: claude:fff999. Resume with: rl resume" in err
+
+
+# --- starting fresh from a compacted session's digest --------------------------
+
+
+def _compacted(tmp_path: Path, sid: str = "zzz999", **fields) -> tuple[dict, Path]:
+    from ringleader.compaction.apply import DIGEST_SUFFIX
+
+    project = tmp_path / "work" / "api"
+    project.mkdir(parents=True, exist_ok=True)
+    folder = paths.archive_root() / "proj"
+    folder.mkdir(parents=True, exist_ok=True)
+    digest = folder / f"{sid}{DIGEST_SUFFIX}"
+    digest.write_text("# digest\n", encoding="utf-8")
+    record = {
+        "sessionId": sid,
+        "source": "claude-code",
+        "thread": {"sessionId": sid, "source": "claude-code", "project": str(project)},
+        "archivePath": str(folder / f"{sid}.jsonl"),
+        "compactedAt": "2026-09-01T00:00:00+00:00",
+        "originalsRemovedAt": "2026-09-08T00:00:00+00:00",
+    }
+    record.update(fields)
+    return record, digest
+
+
+def test_a_dry_run_of_a_compacted_session_prints_the_digest_seeded_argv(tmp_path, capsys):
+    record, digest = _compacted(tmp_path)
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--dry-run", "--registry", reg], runner=runner) == 0
+    out = capsys.readouterr().out
+    assert f"directory: {tmp_path / 'work' / 'api'}" in out
+    assert "argv: claude" in out
+    assert f"Read {digest}" in out
+    assert "would write" not in out
+    assert runner.calls == []
+
+
+def test_a_compacted_session_launches_a_fresh_agent_in_its_directory(tmp_path):
+    record, digest = _compacted(tmp_path)
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 0
+    assert runner.argv[0] == "claude"
+    assert "--resume" not in runner.argv
+    assert f"Read {digest}" in runner.argv[-1]
+    assert runner.cwd == str(tmp_path / "work" / "api")
+    assert _handoffs() == []
+
+
+def test_to_picks_the_agent_that_starts_from_the_digest(tmp_path):
+    record, digest = _compacted(tmp_path)
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--to", "codex", "--registry", reg], runner=runner) == 0
+    assert runner.argv[0] == "codex"
+    assert f"Read {digest}" in runner.argv[-1]
+
+
+def test_a_compacted_session_without_a_thread_starts_in_the_current_directory(
+    tmp_path, monkeypatch, capsys
+):
+    record, _ = _compacted(tmp_path)
+    del record["thread"]
+    reg = _registry(tmp_path, archived=[record])
+    monkeypatch.chdir(tmp_path)
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 0
+    assert runner.cwd == str(tmp_path)
+    assert "(unrecorded)" in capsys.readouterr().err
+
+
+def test_a_compacted_session_whose_directory_is_gone_falls_back_with_a_notice(
+    tmp_path, monkeypatch, capsys
+):
+    record, _ = _compacted(tmp_path)
+    record["thread"]["project"] = str(tmp_path / "gone")
+    reg = _registry(tmp_path, archived=[record])
+    monkeypatch.chdir(tmp_path)
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 0
+    assert runner.cwd == str(tmp_path)
+    err = capsys.readouterr().err
+    assert f"{tmp_path / 'gone'} is not available" in err
+
+
+def test_a_target_that_rl_cannot_launch_is_refused_for_a_digest(tmp_path, capsys):
+    record, _ = _compacted(tmp_path, source="mystery")
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 1
+    err = capsys.readouterr().err
+    assert "mystery" in err
+    assert "--to <agent>" in err
+    assert runner.calls == []
+
+
+def test_a_compacted_session_still_in_grace_keeps_the_unarchive_abort(tmp_path, capsys):
+    record, _ = _compacted(tmp_path)
+    del record["originalsRemovedAt"]
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 1
+    assert "rl session unarchive zzz999" in capsys.readouterr().err
+    assert runner.calls == []
+
+
+def test_an_uncompacted_archived_session_keeps_the_unarchive_abort(tmp_path, capsys):
+    record, _ = _compacted(tmp_path)
+    del record["compactedAt"], record["originalsRemovedAt"]
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 1
+    assert "rl session unarchive zzz999" in capsys.readouterr().err
+    assert runner.calls == []
+
+
+def test_a_digest_launch_never_opens_the_archive_path(tmp_path, monkeypatch):
+    import builtins
+
+    record, _ = _compacted(tmp_path)
+    Path(record["archivePath"]).write_text("{}\n", encoding="utf-8")
+    reg = _registry(tmp_path, archived=[record])
+    target = str(Path(record["archivePath"]).resolve())
+    opened: list[str] = []
+    real_builtin, real_path = builtins.open, Path.open
+
+    def spy_builtin(file, *args, **kwargs):
+        opened.append(str(Path(str(file)).resolve()))
+        return real_builtin(file, *args, **kwargs)
+
+    def spy_path(self, *args, **kwargs):
+        opened.append(str(self.resolve()))
+        return real_path(self, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", spy_builtin)
+    monkeypatch.setattr(Path, "open", spy_path)
+
+    assert _run(["zzz999", "--registry", reg]) == 0
+    assert opened
+    assert target not in opened
+
+
+def test_an_active_session_wins_over_a_compacted_archived_prefix(tmp_path):
+    record, _ = _compacted(tmp_path, sid="zzz999-old")
+    reg = _registry(tmp_path, _session(tmp_path, "zzz999"), archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 0
+    assert runner.argv[-1] == "zzz999"
+    assert "--resume" in runner.argv
+
+
+def test_fork_and_worktree_are_refused_for_a_compacted_session(tmp_path, capsys):
+    record, _ = _compacted(tmp_path)
+    reg = _registry(tmp_path, archived=[record])
+    for flag in ("--fork", "--worktree"):
+        runner = Runner()
+        assert _run(["zzz999", flag, "--registry", reg], runner=runner) == 1
+        assert "starts fresh from its digest" in capsys.readouterr().err
+        assert runner.calls == []
+
+
+def test_markdown_is_refused_for_a_compacted_session(tmp_path, capsys):
+    record, _ = _compacted(tmp_path)
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--markdown", "--registry", reg], runner=runner) == 1
+    assert "no transcript to render" in capsys.readouterr().err
+    assert runner.calls == []
+
+
+def test_a_compacted_session_whose_digest_is_missing_aborts(tmp_path, capsys):
+    record, digest = _compacted(tmp_path)
+    digest.unlink()
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 1
+    assert "digest cannot be found" in capsys.readouterr().err
+    assert runner.calls == []
+
+
+def test_a_qualified_and_a_prefix_query_reach_the_digest(tmp_path):
+    record, digest = _compacted(tmp_path)
+    reg = _registry(tmp_path, archived=[record])
+    for query in ("claude-code:zzz999", "zzz9"):
+        runner = Runner()
+        assert _run([query, "--registry", reg], runner=runner) == 0
+        assert f"Read {digest}: a digest of an earlier" in runner.argv[-1]

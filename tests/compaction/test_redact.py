@@ -20,6 +20,13 @@ SECRETS = [
     ("slack_token", "xoxb-1234-" + FILLER),
     ("aws_key", "AKIA" + "ABCDEFGH23456789"),
     ("jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0." + FILLER),
+    ("stripe_key", "sk_live_" + FILLER),
+    ("stripe_key", "sk_test_" + FILLER),
+    ("stripe_key", "rk_live_" + FILLER),
+    ("google_api_key", "AIza" + "Sy" + "B" * 33),
+    ("gitlab_token", "glpat-" + FILLER),
+    ("huggingface_token", "hf_" + FILLER),
+    ("npm_token", "npm_" + FILLER),
 ]
 
 
@@ -78,6 +85,78 @@ def test_more_secret_forms_are_replaced(line, expected):
     assert redact(line) == (expected, 1)
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("PGPASSWORD=s3cretpw psql", "PGPASSWORD=[REDACTED:secret_value] psql"),
+        ('{"passwd": "hunter2"}', '{"passwd": "[REDACTED:secret_value]"}'),
+        ("SECRET=abc123", "SECRET=[REDACTED:secret_value]"),
+        ("export GH_TOKEN=gh1234", "export GH_TOKEN=[REDACTED:secret_value]"),
+        ("api_key: k9x8y7", "api_key: [REDACTED:secret_value]"),
+        (
+            "curl -u admin:hunter2hunter2 https://x.test",
+            "curl -u admin:[REDACTED:curl_credentials] https://x.test",
+        ),
+        (
+            "curl -s -X POST --user deploy:pa55word https://x.test",
+            "curl -s -X POST --user deploy:[REDACTED:curl_credentials] https://x.test",
+        ),
+        ("mysql -u root -pSecret db", "mysql -u root -p[REDACTED:mysql_password] db"),
+        ("mariadb -h db -p Secret", "mariadb -h db -p [REDACTED:mysql_password]"),
+        ("app --token abcdef123", "app --token [REDACTED:secret_flag]"),
+        ("cli --password 'hunter22'", "cli --password '[REDACTED:secret_flag]'"),
+        ("cli --api-key=k9x8y7z6", "cli --api-key=[REDACTED:secret_value]"),
+        ("cli --api-key k9x8y7z6", "cli --api-key [REDACTED:secret_flag]"),
+        ("gh --github-token qwertyui", "gh --github-token [REDACTED:secret_flag]"),
+        (
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+            "Authorization: Bearer [REDACTED:bearer]",
+        ),
+        (
+            '{"auths": {"r.test": {"auth": "dXNlcjpwYXNzd29yZA=="}}}',
+            '{"auths": {"r.test": {"auth": "[REDACTED:docker_auth]"}}}',
+        ),
+    ],
+)
+def test_short_and_command_line_credentials_are_replaced(line, expected):
+    assert redact(line) == (expected, 1)
+
+
+COMMAND_SECRETS = [
+    ("secret_flag", 'cli --password "hunter22"', "hunter22"),
+    ("secret_flag", "app --token 'abcdef123'", "abcdef123"),
+    ("secret_flag", "app --api-key k9x8y7z6", "k9x8y7z6"),
+    ("curl_credentials", 'curl -u "admin:s3cretpass" https://x.test', "s3cretpass"),
+    ("curl_credentials", "curl -u me@example.com:s3cretpass https://x.test", "s3cretpass"),
+    (
+        "curl_credentials",
+        "curl " + " ".join(f"-H h{i}" for i in range(20)) + " -u admin:s3cretpass https://x",
+        "s3cretpass",
+    ),
+    ("curl_credentials", "curl -s \\\n  -X POST \\\n  --user admin:s3cretpass x", "s3cretpass"),
+    ("mysql_password", 'mysql -u root -p"Secret123" db', "Secret123"),
+    ("mysql_password", "mysql -u root -p'Secret123' db", "Secret123"),
+    ("mysql_password", "mysqldump -pSecret123 db", "Secret123"),
+    (
+        "docker_auth",
+        """echo '{"auths":{"r":{"auth":"dXNlcjpwYXNzd29yZA=="}}}' > ~/.docker/config.json""",
+        "dXNlcjpwYXNzd29yZA==",
+    ),
+    ("secret_value", "PGPASSWORD=12345678 psql", "12345678"),
+    ("secret_value", 'export DB_PASSWORD="123456"', "123456"),
+    ("secret_value", "secret: 1234567890", "1234567890"),
+]
+
+
+@pytest.mark.parametrize(("kind", "command", "secret"), COMMAND_SECRETS)
+@pytest.mark.parametrize("encode", [str, lambda c: json.dumps({"command": c})])
+def test_command_credentials_are_removed_plain_and_json_encoded(kind, command, secret, encode):
+    text, count = redact(encode(command))
+    assert secret not in text
+    assert text.count(f"[REDACTED:{kind}]") == 1
+    assert count == 1
+
+
 def test_pgp_private_key_block_is_redacted():
     block = (
         "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOY"
@@ -101,6 +180,37 @@ def test_long_hyphenated_run_redacts_in_linear_time():
     assert time.monotonic() - started < 2
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "curl " * 50_000,
+        "curl -u " * 50_000,
+        "mysql -p" * 50_000,
+        "mysql " + "a " * 100_000,
+        "--token " * 50_000,
+        "Bearer " + "a" * 200_000,
+        "password=" * 50_000,
+        "x_token: " + "9" * 200_000,
+        "password: " + "9" * 200_000,
+        "secret" * 40_000,
+        "token" * 40_000,
+        "curl" + " -H x" * 100_000,
+        "curl" + " -u aaaa" * 50_000,
+        "curl \\\n" * 50_000,
+        '"curl ' * 50_000,
+        "curl " + "xcurl " * 50_000,
+        "curl -u a:" + "\\" * 200_000,
+        "mysql -p" + "\\" * 200_000,
+        '\\"auth\\":\\"' * 50_000,
+        '--token \\"' * 50_000,
+    ],
+)
+def test_command_and_flag_patterns_redact_in_linear_time(text):
+    started = time.monotonic()
+    redact(text)
+    assert time.monotonic() - started < 2
+
+
 def test_count_sums_every_replacement():
     text = " ".join(secret for _kind, secret in SECRETS)
     redacted, count = redact(text)
@@ -117,6 +227,14 @@ def test_count_sums_every_replacement():
         "GOOGLE_CLIENT_SECRET=\nNEXT_PUBLIC_SITE_URL_VALUE",
         "Use Bearer authentication for the dashboard endpoints.",
         "the task-scheduler-with-long-name runs nightly",
+        "Raise max_tokens: 160000 and pass --max-tokens 4000 to the cli.",
+        "Set max_output_tokens=128000 and token_budget: 250000.",
+        "Read the token from --token-file instead of passing it inline.",
+        "mysql -u root -P 3306 --protocol=tcp",
+        "curl -u admin https://x.test prompts for the password",
+        "git push -u origin main",
+        "Bearer tokens are short-lived here.",
+        "The hf_hub_download helper and npm_config_cache are unrelated.",
     ],
 )
 def test_prose_and_references_are_left_alone(prose):

@@ -429,3 +429,19 @@ def test_invalid_usage_config_does_not_break_offline_local_and_show_is_safe(tmp_
     local = _run("usage", "local", "--json", env=env)
     assert local.returncode == 0
     assert json.loads(local.stdout)["total_tokens"] == 0
+
+
+def test_config_set_delete_after_keeps_compaction_off_for_a_legacy_short_retention(tmp_path):
+    env = _env(tmp_path)
+    cfg_path = tmp_path / "ringleader" / "config.json"
+    cfg_path.parent.mkdir(parents=True)
+    cfg_path.write_text(json.dumps({"archive_retention_days": 30}), encoding="utf-8")
+
+    r = _run("config", "set", "archive.delete_after", "12mo", env=env)
+    assert r.returncode == 0, r.stderr
+
+    r = _run("config", "show", env=env)
+    assert "archive.compact_after: 0" in r.stdout
+    assert "archive.delete_after: 12mo" in r.stdout
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert (data["archive_compact_after"], data["archive_delete_after"]) == ("0", "12mo")

@@ -12,7 +12,7 @@ history. Current behavior remains canonical in `docs/features/` and `docs/tech/`
 - [0006: Refuse to finish a session that was never harvested](0006-harvest-before-finish.md)
 - [0007: Ship agent-neutral skills, not a Claude-only plugin](0007-agent-neutral-skill-packaging.md)
 - [0008: Separate marking a session finished from archiving it](0008-sweep-archives-only-quiet-transcripts.md)
-- [0009: Reuse the agent CLI's auth; store no secrets](0009-reuse-agent-cli-auth-and-store-no-secrets.md)
+- [0009: Reuse the agent CLI's auth; store no secrets](0009-reuse-agent-cli-auth-and-store-no-secrets.md) — superseded in part by 0018
 - [0010: Keep machine-local state outside the repo](0010-keep-machine-local-state-outside-the-repo.md)
 - [0011: Hand off to another agent by seeding it, not by converting the session](0011-seeded-handoff-over-native-conversion.md) — superseded by 0013
 - [0012: Preserve native session semantics during conversion](0012-preserve-native-session-semantics.md)
@@ -20,6 +20,8 @@ history. Current behavior remains canonical in `docs/features/` and `docs/tech/`
 - [0014: Make `rl inbox` the daily home, built on one writer](0014-rl-inbox-as-the-daily-home.md)
 - [0015: Keep session analysis in a derivable SQLite index](0015-sqlite-analysis-index.md)
 - [0016: Keep local and provider usage scopes separate](0016-keep-local-and-provider-usage-scopes-separate.md)
+- [0017: Compact old archived sessions into LLM digests](0017-digest-compaction-of-archived-sessions.md)
+- [0018: Send inference credentials through camlock](0018-inference-credentials-through-camlock.md)
 
 The initial decisions were harvested from the original `SPEC.md` and the design docs under the former
 `docs/specs/`, which have been retired in favor of this tree.

@@ -17,8 +17,10 @@ the picker scans the directory, a moved file is genuinely invisible to `claude -
 cooperation from the agent required.
 
 `rl session unarchive` moves it back and drops the tombstone. Nothing is deleted until
-`archive.retention_days` elapses (default `0` = keep forever), at which point
-`rl prune` / `rl roundup` purges it.
+`archive.delete_after` elapses (default `12mo`, `0` = keep forever), at which point
+`rl prune` / `rl roundup` / `rl retention` purges it. Past `archive.compact_after` (default `4mo`)
+`rl retention` replaces the transcript with a digest first
+([0017](0017-digest-compaction-of-archived-sessions.md)).
 
 ## Consequences
 

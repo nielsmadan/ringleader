@@ -56,7 +56,7 @@ def _cursor_chunks(o: dict[str, Any]) -> list[str]:
     return [c for c in (_turn("assistant", text_blocks(msg).strip()), _tool_note(msg)) if c]
 
 
-def _record_chunks(o: dict[str, Any]) -> list[str]:
+def record_chunks(o: dict[str, Any]) -> list[str]:
     t = o.get("type")
     if t == "user":
         return [c for c in (_turn("user", text_blocks(o.get("message", {})).strip()),) if c]
@@ -79,10 +79,6 @@ def _record_chunks(o: dict[str, Any]) -> list[str]:
     return []
 
 
-def record_chunks(record: dict[str, Any]) -> list[str]:
-    return _record_chunks(record)
-
-
 TAIL_CHUNK_BYTES = 262_144
 
 
@@ -102,7 +98,7 @@ def _chunks(lines: Iterable[str]) -> Iterator[str]:
         chunk
         for line in lines
         if (record := _parse_line(line)) is not None
-        for chunk in _record_chunks(record)
+        for chunk in record_chunks(record)
     )
 
 

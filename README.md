@@ -79,6 +79,11 @@ rl install             # skills, session-end hook, statusline capture
 - **Archive, don't delete** — for file-backed sources, archiving *moves* the transcript out of the agent's store, so
   `claude --resume` can't see it, and `rl session unarchive` puts it back.
   → [Archives and retention](docs/user/archives-and-retention.md)
+- **Compact, then delete** — `rl retention` replaces archives older than 4 months with an
+  LLM-written Markdown digest (a 7-day grace, then the originals go) and deletes archives older
+  than 12 months. It previews by default, and applying it sends session text to OpenRouter.
+  The default model is `anthropic/claude-haiku-5.5` at `low` effort
+  ([benchmark](docs/tests/compaction/README.md)).
 - **Start** — `rl start <agent>` opens a fresh conversation in the current directory.
   Add `--worktree` for a separate checkout: native agent worktrees where supported,
   or a persistent Git checkout for Pi.
@@ -149,6 +154,8 @@ rl roundup [--enrich all|recent|none] [--preview] [--yes] # refresh + sweep + pr
 rl overview [<selector>] [--json]   # the view; project rollup by default
 rl triage [--json]                  # sessions awaiting a decision
 rl prune [--delete]                 # delete tiny + stale sessions
+rl retention [--apply]              # delete old archives, compact mid-age ones into digests (previews)
+rl config connect                   # choose the OpenRouter connection compaction uses
 rl usage [--breakdown] [--by X]     # token usage across claude/codex/droid/opencode/pi
 rl usage local windows             # captured subscription windows from disk
 rl usage subscription [--cached]   # Claude and Codex quota windows
@@ -167,7 +174,7 @@ rl data <sub>                       # export, tokens, migrate, presence
 rl data presence status [--json]    # is live-session presence wired up
 rl workspace move <old> <new>       # move a checkout without stranding its sessions
 rl shell init zsh                   # the rl shell function: lets rl resume cd your shell
-rl config show | set <key> <value>  # the AI engine, retention, label model (stores no secrets)
+rl config show | set <key> <value>  # the AI engine, retention, label model
 ```
 
 A `<selector>` is a git-project label (`ringleader`) or a cwd path — **not** a session id.
@@ -271,7 +278,7 @@ That directory must contain all three of the tool's release binaries and `SHA256
 
 ## The AI engine
 
-`rl session enrich`, `rl session harvest` and `rl analyze` labels need a model. Ringleader **stores no secrets** — it
+`rl session enrich`, `rl session harvest` and `rl analyze` labels need a model. Ringleader's config **stores no secrets** — it
 drives an already-installed agent CLI one-shot (`claude`, then `codex`), reusing that CLI's own
 auth. `rl config set ai <claude|codex|llm>` pins a choice; the `llm` engine calls a provider API
 directly with your own key and is not a dependency. With nothing available, both verbs are clean
@@ -280,6 +287,10 @@ no-ops and classifying stays a manual step in the triage skill. Enrich defaults 
 `rl analyze` labels default to `haiku` the same way; `rl config set analyze.model <name>` changes
 them. If that CLI gets its
 credentials from a shell wrapper, `rl config set ai.command_prefix sops-exec` launches it through one.
+
+Compaction (`rl retention`) is the exception: it calls OpenRouter through camlock, with a key from
+`OPENROUTER_API_KEY` or the OS keychain that `rl config connect` selects. Ringleader never reads or
+stores that key ([ADR 0018](docs/decisions/0018-inference-credentials-through-camlock.md)).
 
 ## Documentation
 

@@ -10,6 +10,11 @@ recurring issues. All three use a
 `Model` protocol with three implementations, and all **no-op cleanly** when none is available
 ([0009](../decisions/0009-reuse-agent-cli-auth-and-store-no-secrets.md)).
 
+Compaction does not use this seam. It calls OpenRouter through camlock with a key from the
+environment or the OS keychain, which ringleader never reads
+([0018](../decisions/0018-inference-credentials-through-camlock.md),
+[compaction.md](compaction.md)).
+
 ## How it works
 
 ### The protocol

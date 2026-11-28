@@ -31,10 +31,15 @@ Flat commands:
   — the inbox of sessions awaiting a decision.
 - `rl prune [--project X] [--older-than N] [--max-turns N] [--delete]`
   — deletes tiny, stale sessions. Previews by default; only `--delete` actually deletes.
+- `rl retention [--project X] [--limit N] [--max-cost USD] [--no-delete] [--apply] [--yes]`
+  — deletes archived sessions past `archive.delete_after` and replaces those past
+  `archive.compact_after` with an LLM-written digest (paid OpenRouter calls through
+  `rl config connect`). Previews by default; only `--apply` acts. Never run `--apply`
+  without the user's go-ahead on the preview, including its cost estimate.
 - `rl doctor [--settings PATH]` — checks each installed harness's session-retention
   setting so live sessions aren't garbage-collected before you get to them.
 - `rl config show` / `rl config set …` — select the LLM backend used by
-  `rl session enrich` and `rl session harvest`. Stores no secrets.
+  `rl session enrich` and `rl session harvest`. Stores no secrets of its own.
 - `rl config connect` — choose the OpenRouter connection used for compaction (interactive terminal only).
 - `rl config filter list|add|remove` — hide sessions whose name matches an anchored glob.
   A match is stamped `filteredBy` at scan time and drops the session out of `rl overview`,

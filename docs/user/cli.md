@@ -16,6 +16,7 @@ rl
 ├── overview [<selector>]       the view: project rollup, or a deep-dive
 ├── triage                      sessions awaiting a decision
 ├── prune                       delete tiny + stale sessions (preview by default)
+├── retention                   delete and compact old archived sessions (preview unless --apply)
 ├── usage                       token usage across claude/codex/droid/opencode/pi
 │   ├── local [session|windows|export] explicit local accounting and nested aliases
 │   ├── subscription            Claude and Codex quota windows
@@ -30,7 +31,7 @@ rl
 ├── harvests                    inbox of knowledge harvested out of sessions
 ├── doctor                      what's linked, registered, how retention is set
 ├── install | update | uninstall  <skills|statusline|hooks|all>
-├── config                      show | set <key> <value>
+├── config                      show | set <key> <value> | connect
 ├── session <sub>               session plumbing (see below)
 ├── mem <sub>                   native memory review and recovery (see below)
 ├── data <sub>                  export | tokens | migrate | presence
@@ -46,11 +47,12 @@ rl
 | `rl start <agent>` | Start a fresh conversation in the current directory. Choose `claude` (or `claude-code`), `codex`, `cursor`, `droid`, `opencode`, or `pi`. Bare `rl start` prints help. See [Starting a fresh session](#starting-a-fresh-session) for worktree behavior. | `--worktree`, `--dry-run` |
 | `rl resume [<query>]` | Textual picker over every agent's sessions, most recent first, filtered as you type: an exact name first, then a name prefix, a name substring, a fuzzy name/project-label/session-id-prefix match, and last a session whose summary or prompt contains every typed word. `ctrl+j`/`ctrl+k` move, `ctrl+t` widens to this tree, `ctrl+r`/`F5` refresh, `ctrl+a` to everywhere, `enter` picks, `escape` or `ctrl+c` quits. A `<query>` that is an unambiguous session-id prefix, or a qualified `<source>:<sessionId>`, skips the picker; any other text pre-fills the filter. Then resume the existing session (default), fork a new session in its own agent (`--fork` picks that without asking; `--worktree` forks into a worktree; Claude Code and Pi forks are named `<name>-fork-N`, which the picker lets you edit), or hand it to another — `--to` tries a native conversion first and asks before falling back to a Markdown handoff; `--markdown` skips straight to the handoff. A session from another directory first asks where: open it there, cd there (needs `rl shell init`), move it here, or fork it here — see [Sessions from another directory](../features/resuming-sessions.md#sessions-from-another-directory). | `--last`, `--fork`, `--worktree`, `--to claude\|codex\|cursor\|droid\|opencode\|pi`, `--markdown`, `--strict`, `--dry-run`, `--all`, `--recursive`, `--registry`, `--operations`, `--verified` |
 | `rl inbox` | The daily home TUI; bare `rl` in a terminal opens it. Home shows what's waiting and the next step. `1`-`8` jump to Home, Projects, Resume, Roundup, Prune, Harvests, Usage, Memories; `escape`/`ctrl+c` back, `q` quit (also `ctrl+c` on Home), `u` undo, `ctrl+r` rescan, `ctrl+p` palette. In triage: `a` archive, `h` harvest, `g` keep going, `s` snooze, `K` keep, `d` delete (undo within 10 s), `space`/`*` mark, `enter` detail, `r` resume, `t` triage with an agent. These are the default `vim` keys; `rl config set inbox.keys circus` switches to the circus app's (see [the triage workflow](triage-workflow.md#triage-in-the-inbox)). | `--read-only`, `--registry`, `--json` (print the inbox as one JSON document and exit), `--scan` (with `--json`, rescan first) |
-| `rl roundup` | Scan, print the plan, then archive finished sessions, prune (**deletes**), purge expired archives and enrich. Each session is rechecked before it is touched; Ctrl-C stops at the next boundary and exits 130. Over 25 pending sessions it asks which to enrich on a terminal, else enriches the last 7 days'. | `--enrich all\|recent\|none`, `--preview`, `--yes`, `--registry` |
+| `rl roundup` | Scan, print the plan, then archive finished sessions, prune (**deletes**), purge archives past `archive.delete_after` (never compacts) and enrich. Each session is rechecked before it is touched; Ctrl-C stops at the next boundary and exits 130. Over 25 pending sessions it asks which to enrich on a terminal, else enriches the last 7 days'. | `--enrich all\|recent\|none`, `--preview`, `--yes`, `--registry` |
 | `rl overview [<selector>]` | Project rollup by default; `<selector>` deep-dives one repo. | `-s/--sessions`, `--status`, `--archived`, `--snoozed`, `--kept`, `--checkouts`, `--cwd`, `--source`, `--recent`, `--no-scan`, `--json` |
 | `rl triage` | Sessions not yet reviewed/harvested/parked. | `-u/--unclassified`, `--project`, `--source`, `--recent`, `--no-scan`, `--json` |
 | `rl prune` | Delete tiny + stale sessions. **Previews unless `--delete`.** | `--delete`, `--older-than` (7), `--max-turns` (12), `--project` |
-| `rl usage` | Token usage from local transcript files and agent databases. | `--by day\|model\|project\|session\|source`, `--breakdown`, `--source`, `--days`/`--since`/`--until` (`YYYY-MM-DD`), `--all`, `--archived`, `--limit`, `--merge`, `--json` |
+| `rl retention` | Delete archived sessions past `archive.delete_after` and compact those past `archive.compact_after` into digests. **Previews unless `--apply`.** See [`rl retention`](#rl-retention). | `--apply`, `--yes`, `--project`, `--limit`, `--max-cost`, `--no-delete`, `--registry` |
+| `rl usage` | Token usage from local transcript files and agent databases. | `--by day\|model\|project\|session\|source`, `--breakdown`, `--source`, `--days`/`--since`/`--until` (`YYYY-MM-DD`), `--all`, `--archived` (compacted sessions are not counted), `--limit`, `--merge`, `--json` |
 | `rl usage local` | Explicit local accounting; same output and flags as bare `rl usage`. Nested `local session`, `local windows` and `local export` accept their root aliases' arguments. | Same flags as `rl usage` |
 | `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--cached\|--refresh`, `--json` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
@@ -334,13 +336,48 @@ Later native activity can generate new memory.
 
 Recovery payloads expire 30 days after source removal by default. Set
 `memory.recovery_retention_days` to `0` for immediate expiry on completion.
-For session archives, `archive.retention_days=0` disables expiry instead.
 An already approved removal keeps its journaled policy on retry, even if the
 setting changed. It also keeps the approved Markdown. The inbox and interactive
 CLI display the effective policy before removal. For a saved queue entry, interactive
 completion binds the approval to the exact Markdown and token shown. Preview expired payloads with
 `rl mem recovery prune` and apply with `--delete`. Queue and publication evidence
 survive recovery expiry. A successful restore does not change published docs.
+
+## `rl retention`
+
+Applies the archive clocks: deletes archived sessions past `archive.delete_after` and replaces
+those past `archive.compact_after` with an LLM-written digest. **Previews unless `--apply`.**
+`--apply` sends session text to OpenRouter and the provider serving the model, and removes the
+original transcripts 7 days after compaction; do not add it to see what a command does.
+
+| Flag | Does |
+|---|---|
+| `--apply` | act on the plan; asks to confirm on a terminal |
+| `--yes` | do not ask (required with `--apply` when stdin is not a terminal) |
+| `--project X` | limit to a repo or directory selector; repeatable. Handoff exports are skipped when set |
+| `--limit N` | compact at most N sessions, oldest first; `--limit 0` compacts none |
+| `--max-cost USD` | stop compacting before spending over this (a finite amount, 0 or more); exits 2 when the model's price is unknown |
+| `--no-delete` | compact only; deletes nothing (no archive purge, originals past grace stay) |
+| `--registry PATH` | registry file |
+
+The preview lists each deletion, each removal of originals past grace, and each compaction with
+its size, then a token and cost estimate for the configured model and effort. `--apply` runs
+deletion, removal of originals past grace, then compaction. It needs a connection from
+`rl config connect` only when something is to be compacted; otherwise it prints how to connect or
+to delete only (`--limit 0`, or `rl config set archive.compact_after 0`) and exits 2. Sessions it
+cannot compact (an unsupported agent, a missing archive file, a render that is empty, mostly
+unreadable or too large) are skipped with the reason. A render refusal is recorded on the row, so
+later runs list it as skipped without rendering it again or counting it against `--limit`, until a
+renderer change makes it eligible again. It exits 1 if another retention or roundup run holds the lock. Repeated failures of the same kind stop the run (exit 1);
+Ctrl-C finishes the current session and exits 130. Rerunning continues where it stopped.
+
+`rl roundup` and `rl prune` purge past `archive.delete_after` and never compact.
+`rl resume <id>` on a compacted session starts a fresh session from its digest;
+`rl session unarchive <id>` restores it only within the 7-day grace.
+
+The default compaction model is `anthropic/claude-haiku-5.5` at `low` effort, picked by the
+[compaction benchmark](../tests/compaction/README.md): it kept the most facts at about 10% of the
+readable transcript for roughly a cent per session.
 
 ## `rl data`
 
@@ -390,7 +427,10 @@ to the explicit presence command or onboarding skill.
 | `enrich.model` | model for `enrich`; `default` clears it (claude engine then uses `haiku`) |
 | `analyze.model` | model for `rl analyze` labels; `default` clears it (claude engine then uses `haiku`) |
 | `llm.provider` | provider for the `llm` engine |
-| `archive.retention_days` | non-negative int; `0` = keep archives and handoff exports forever. Above `0`, `prune --delete` and `roundup` also remove `handoffs/*.md` exports older than this many days (an unscoped `prune` only) |
+| `archive.compact_after` | duration, default `4mo`: `0` (never) or `<n>d\|w\|mo\|y`. Archived sessions older than this (from `archivedAt`) are replaced by a digest by `rl retention --apply`. Must be shorter than `archive.delete_after` unless either is `0`. |
+| `archive.delete_after` | duration, default `12mo`; `0` keeps archives and handoff exports forever. Past it, `prune --delete`, `roundup` and `retention --apply` purge archived sessions, and an unscoped run also removes `handoffs/*.md` exports. The first deleting run after the default newly applies only prints a notice. `archive.retention_days` is gone: an existing value migrates to `archive.delete_after` in days, and `rl config set archive.retention_days` errors naming the two replacements. |
+| `compact.model` | `small`, `standard` or `large` (camlock levels), or an OpenRouter model id; `default` restores the shipped value. |
+| `compact.effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; `default` restores the shipped value. A model that rejects the effort stops `rl retention` with a message naming this key. |
 | `memory.recovery_retention_days` | nonnegative integer, default `30`. `0` expires the payload immediately after completed removal. |
 | `memory.codex_sqlite_home` | absolute path to the effective Codex SQLite home. `default` uses native configuration. |
 | `memory.claude_trust_file` | absolute path to the native trust document for a custom Claude configuration. `default` uses the native default when applicable. |
@@ -404,7 +444,16 @@ See the [usage guide](usage-analytics.md#on-demand-subscription-quotas) for cred
 `roundup_stale_hours` (default 8) is read from the same file but **cannot be set with
 `rl config set`** — edit `config.json` under the state dir to change it.
 
-Stores no secrets — the `claude`/`codex` engines reuse that CLI's own auth.
+`rl config connect` chooses the OpenRouter connection compaction uses, from an interactive
+terminal only: the `OPENROUTER_API_KEY` environment variable or an app key kept in the OS keychain
+by camlock. Ringleader's config stores which of the two, never the key; `rl config show` prints the
+connection and whether a key is available. The `claude`/`codex` engines reuse that CLI's own auth
+and `rl usage` credentials are set as before
+([ADR 0018](../decisions/0018-inference-credentials-through-camlock.md)).
+
+The default compaction model is `anthropic/claude-haiku-5.5` at `low` effort, picked by the
+[compaction benchmark](../tests/compaction/README.md): it kept the most facts at about 10% of the
+readable transcript for roughly a cent per session.
 
 ### `rl config filter`
 
@@ -430,8 +479,8 @@ it alone.
 - **`overview` and `triage` scan the disk first** unless you pass `--no-scan`.
 - **`session search` never scans.** It reads the registry as it stands, so run
   `rl session refresh` first if a session created minutes ago is missing.
-- **`prune` and `mem recovery prune` preview by default.** Use `--delete` to apply. `rl roundup`
-  runs prune *with* deletion.
+- **`prune`, `mem recovery prune` and `retention` preview by default.** Use `--delete` to apply
+  the first two and `--apply` for `retention`. `rl roundup` runs prune *with* deletion.
 - State lives in `~/.local/share/ringleader/` (`$XDG_DATA_HOME/ringleader` if set), not the repo.
 
 ## Known rough edges

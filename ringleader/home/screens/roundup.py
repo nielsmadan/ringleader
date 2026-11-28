@@ -10,7 +10,13 @@ from textual.containers import VerticalScroll
 from textual.widgets import Footer, Header, ProgressBar, Static
 
 from ... import roundup
-from ...config import delete_after_or_never, load_config
+from ...config import (
+    SKIP_PURGE_WARNING,
+    delete_after_or_never,
+    delete_default_notice,
+    delete_gate,
+    load_config,
+)
 from ...roundup import EnrichScope, PhasesResult, RoundupPhase, RoundupPlan, duration
 from ...tui.background import CancelToken, Done, Failed
 from ...tui.modals import ChoiceModal, ChoiceOption, ConfirmModal
@@ -29,6 +35,7 @@ ERRORS_SHOWN = 5
 PLAN_HINT = "enter run · escape back"
 RUN_HINT = "c stop after the current session · escape back — it keeps running"
 DONE_HINT = "enter plan again · escape back"
+NOTICE_HINT = "run `rl roundup --preview` once to acknowledge it and purge on later runs"
 
 
 def run_scope(plan: RoundupPlan) -> EnrichScope:
@@ -72,6 +79,12 @@ def scope_options(plan: RoundupPlan) -> list[ChoiceOption[ScopeChoice]]:
         ChoiceOption("Run, skip enrich", "none"),
         ChoiceOption("Cancel", CANCEL),
     ]
+
+
+def notice_lines(notice: str | None) -> list[str]:
+    if notice is None:
+        return []
+    return [notice, f"{SKIP_PURGE_WARNING} — {NOTICE_HINT}", ""]
 
 
 def purged_text(phases: PhasesResult) -> str:
@@ -223,6 +236,7 @@ class RoundupScreen(InboxScreen):
         super().__init__()
         self._plan: RoundupPlan | None = None
         self._plan_error: str | None = None
+        self._notice: str | None = None
         self._planning = False
         self._requested = False
         self._dismissed: RoundupRun | None = None
@@ -288,7 +302,7 @@ class RoundupScreen(InboxScreen):
         if self._plan_error is not None:
             self._show([f"couldn't plan the roundup: {self._plan_error}"], "escape back")
         elif self._plan is not None:
-            self._show(roundup.describe_plan(self._plan), PLAN_HINT)
+            self._show([*notice_lines(self._notice), *roundup.describe_plan(self._plan)], PLAN_HINT)
         elif self._requested and not self._planning and not scans.running:
             self._show(["the scan did not finish — ctrl+r to scan again"], "escape back")
         else:
@@ -314,10 +328,16 @@ class RoundupScreen(InboxScreen):
         model_for = inbox.model_for
         configured_model = inbox.configured_model
         read_only = inbox.read_only
-        delete_after = delete_after_or_never(
-            load_config(),
-            lambda message: self.notify(message, severity="warning", markup=False),
+        gate = delete_gate(
+            delete_after_or_never(
+                load_config(),
+                lambda message: self.notify(message, severity="warning", markup=False),
+            ),
+            delete_default_notice(),
+            deleting=True,
         )
+        self._notice = gate.notice
+        delete_after = gate.delete_after
 
         def job(_token: CancelToken, _progress: Callable[[None], None]) -> RoundupPlan:
             return roundup.plan_roundup(

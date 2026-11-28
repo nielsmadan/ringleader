@@ -1,3 +1,4 @@
+import glob
 import os
 import time
 from pathlib import Path
@@ -504,7 +505,8 @@ def test_purging_skips_a_path_outside_the_archive_root(tmp_path):
         _reg_ts([row]), [row], NOW, archive_root_path=str(root), report=messages.append
     )
 
-    assert n == 0 and outside.exists() and len(messages) == 1
+    assert n == 0 and outside.exists()
+    assert messages == [f"skipped archived a: {outside} is not an archive-root .jsonl transcript"]
 
 
 def test_archive_purge_uses_calendar_months():
@@ -551,6 +553,32 @@ def test_purging_a_legacy_row_whose_originals_were_removed_finds_the_digest(tmp_
     assert purge_archived(_reg_ts([row]), [row], NOW, archive_root_path=str(root)) == 1
 
     assert row["reason"] == "purged"
+    assert not slug.exists()
+
+
+def test_purging_a_row_whose_originals_were_removed_reads_its_recorded_digest_without_a_glob(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "archive"
+    slug = root / "repo"
+    slug.mkdir(parents=True)
+    (slug / "a.compact.md").write_text("digest")
+    row = {
+        **_archived_ts("a", OLD, archive_path=str(slug / "a.jsonl")),
+        "compactedAt": OLD,
+        "originalsRemovedAt": OLD,
+    }
+
+    real_glob = glob.glob
+
+    def no_archive_glob(pattern: str) -> list[str]:
+        assert "/*/" not in pattern, "purge globbed the whole archive"
+        return real_glob(pattern)
+
+    monkeypatch.setattr(glob, "glob", no_archive_glob)
+
+    assert purge_archived(_reg_ts([row]), [row], NOW, archive_root_path=str(root)) == 1
+
     assert not slug.exists()
 
 

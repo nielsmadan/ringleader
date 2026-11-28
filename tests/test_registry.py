@@ -861,6 +861,26 @@ def test_mark_compacted_records_the_stats_once():
     assert row["compaction"] == {"model": "m", "digestSha256": "abc"}
 
 
+def test_a_recorded_render_refusal_is_dropped_once_the_row_is_compacted():
+    reg = _compactable()
+    registry.mark_compaction_skipped(reg, "a", reason="too_large", render_version=1, at="t1")
+    assert reg["archived"][0]["compactionSkipped"] == {
+        "reason": "too_large",
+        "renderVersion": 1,
+        "at": "t1",
+    }
+
+    registry.mark_compacted(reg, "a", compacted_at="t2", stats={"model": "m"})
+
+    assert set(reg["archived"][0]) == {
+        "sessionId",
+        "source",
+        "archivedAt",
+        "compactedAt",
+        "compaction",
+    }
+
+
 def test_mark_originals_removed_keeps_the_first_timestamp():
     reg = _compactable()
 
@@ -890,6 +910,9 @@ def test_clear_compaction_drops_every_compaction_field():
         lambda reg: registry.mark_compacted(reg, "zz", compacted_at="t", stats={}),
         lambda reg: registry.mark_originals_removed(reg, "zz", "t"),
         lambda reg: registry.clear_compaction(reg, "zz"),
+        lambda reg: registry.mark_compaction_skipped(
+            reg, "zz", reason="no_turns", render_version=1, at="t"
+        ),
     ],
 )
 def test_compaction_helpers_need_an_archived_row(helper):

@@ -78,11 +78,13 @@ Two ways to take a session out of the queue without ending it:
 Archiving **moves** files and edits the registry; it deletes nothing
 ([0005](../decisions/0005-archive-by-moving-not-deleting.md)). `rl session unarchive <id>` puts
 the transcript back and drops the tombstone, and a human can move the files by hand at the cost
-of the registry record (README → "Restoring an archived session").
+of the registry record ([archives and retention → "Restoring an archived session by hand"](../user/archives-and-retention.md#restoring-an-archived-session-by-hand)).
 
-That holds until `archive.retention_days` elapses (default `0` = keep forever), after which
-`rl prune` / `rl roundup` purges the archived files permanently. Handoff exports share the same
-setting.
+That holds until `archive.compact_after` (default `4mo`) when `rl retention --apply` replaces the
+transcript with a digest, and until `archive.delete_after` (default `12mo`, `0` = keep forever),
+after which `rl prune` / `rl roundup` / `rl retention` purges the archived files permanently.
+Unarchive works until `rl retention --apply` removes the originals, which it does once 7 days have passed since compaction. Handoff exports
+share `delete_after`.
 
 ## Key entry points
 

@@ -15,9 +15,10 @@ KEY_PRESETS: Final[tuple[KeyPreset, ...]] = get_args(KeyPreset.__value__)
 MAX_USAGE_CACHE_SECONDS = 3600
 DEFAULT_COMPACT_AFTER: Final = "4mo"
 DEFAULT_DELETE_AFTER: Final = "12mo"
-DEFAULT_COMPACT_MODEL: Final = "standard"
+DEFAULT_COMPACT_MODEL: Final = "anthropic/claude-haiku-5.5"
 DEFAULT_COMPACT_EFFORT: Final = "low"
 DELETE_NOTICE_KEY: Final = "archive_delete_default_notice_shown"
+SKIP_PURGE_WARNING: Final = "skipping the archive purge until a preview has shown it"
 
 
 @dataclass
@@ -147,26 +148,33 @@ _COMPACT_DEFAULTS = {
 }
 
 
-def save_config(cfg: Config, path: Path | None = None, *, pinned: Iterable[str] = ()) -> None:
-    p = Path(path) if path is not None else config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    existing = _read_object(p)
+def _config_document(
+    cfg: Config, existing: dict[str, Any], pinned: frozenset[str]
+) -> dict[str, Any]:
     delete_after = _delete_after(existing)
     derived = {
         "archive_delete_after": delete_after,
         "archive_compact_after": _compact_after(existing, delete_after),
     }
+    sticky = {key for key in derived if key in existing or key in pinned}
+    if derived["archive_compact_after"] == str(NEVER):
+        sticky.add("archive_compact_after")
     fields = {
-        k: v
-        for k, v in asdict(cfg).items()
-        if (k not in derived or k in existing or k in pinned or v != derived[k])
-        and (k not in _COMPACT_DEFAULTS or k in pinned or v != _COMPACT_DEFAULTS[k])
+        k: v for k, v in asdict(cfg).items() if k not in derived or k in sticky or v != derived[k]
     }
-    merged = {**existing, **fields}
-    for key, default in _COMPACT_DEFAULTS.items():
-        if key not in pinned and getattr(cfg, key) == default:
-            merged.pop(key, None)
-    atomic_write_text(p, json.dumps(merged, indent=2) + "\n")
+    unpinned_defaults = {
+        key
+        for key, default in _COMPACT_DEFAULTS.items()
+        if key not in pinned and getattr(cfg, key) == default
+    }
+    return {k: v for k, v in {**existing, **fields}.items() if k not in unpinned_defaults}
+
+
+def save_config(cfg: Config, path: Path | None = None, *, pinned: Iterable[str] = ()) -> None:
+    p = Path(path) if path is not None else config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    document = _config_document(cfg, _read_object(p), frozenset(pinned))
+    atomic_write_text(p, json.dumps(document, indent=2) + "\n")
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,3 +234,34 @@ def acknowledge_delete_default_notice(path: Path | None = None) -> None:
     p = Path(path) if path is not None else config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(p, json.dumps({**_read_object(p), DELETE_NOTICE_KEY: True}, indent=2) + "\n")
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteGate:
+    delete_after: Duration
+    notice: str | None
+    acknowledge: bool
+
+    @property
+    def skipped(self) -> bool:
+        return self.notice is not None and not self.acknowledge
+
+
+def delete_gate(delete_after: Duration, notice: str | None, *, deleting: bool) -> DeleteGate:
+    if notice is None:
+        return DeleteGate(delete_after, None, acknowledge=False)
+    if deleting:
+        return DeleteGate(NEVER, notice, acknowledge=False)
+    return DeleteGate(delete_after, notice, acknowledge=True)
+
+
+def announce_delete_gate(
+    gate: DeleteGate, show: Callable[[str], None], warn: Callable[[str], None]
+) -> None:
+    if gate.notice is None:
+        return
+    show(gate.notice)
+    if gate.acknowledge:
+        acknowledge_delete_default_notice()
+    else:
+        warn(SKIP_PURGE_WARNING)

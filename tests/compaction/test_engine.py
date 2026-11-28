@@ -6,6 +6,7 @@ import pytest
 from ringleader.compaction.chunking import split_chunks
 from ringleader.compaction.engine import (
     SECTIONS,
+    Attempt,
     Prompt,
     Reply,
     SessionError,
@@ -400,6 +401,34 @@ def test_a_truncated_attempt_is_counted_in_the_totals():
     port = scripted(Truncated("incomplete", reply=reply("cut", cost_usd=1.0)), reply(digest()))
     result = compact_text("## USER\nhi\n", port, effort="low", sleep=no_sleep)
     assert (result.calls, result.cost_usd) == (2, 1.5)
+
+
+def test_every_attempt_is_reported_with_its_cap_and_reply():
+    cut = reply("cut", cost_usd=None)
+    done = reply(digest())
+    port = scripted(TransientError("timeout"), Truncated("incomplete", reply=cut), done)
+    attempts: list[Attempt] = []
+
+    compact_text(
+        "## USER\nhi\n", port, effort="low", sleep=lambda _s: None, on_attempt=attempts.append
+    )
+
+    first, second, third = attempts
+    assert (first.reply, second.reply, third.reply) == (None, cut, done)
+    assert third.max_output_tokens == 2 * first.max_output_tokens
+    assert first.prompt_chars == sum(len(prompt.content) for prompt in port.calls[0].prompts)
+
+
+def test_validation_failures_share_one_code_whatever_the_message():
+    errors = []
+    for filler in ("one two", "one two three four"):
+        port = scripted(reply(digest(filler=filler)))
+        with pytest.raises(SessionError) as caught:
+            compact_text("## USER\nhi\n", port, effort="low", sleep=no_sleep)
+        errors.append(caught.value)
+
+    assert str(errors[0]) != str(errors[1])
+    assert {error.code for error in errors} == {"digest_invalid"}
 
 
 @pytest.mark.parametrize(("words", "cap"), [(250, 9_501 - 1), (6_000, 55_500)])

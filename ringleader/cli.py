@@ -11,6 +11,7 @@ _FLAT = (
     "triage",
     "prune",
     "roundup",
+    "retention",
     "usage",
     "analyze",
     "doctor",

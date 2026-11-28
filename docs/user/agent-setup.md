@@ -119,7 +119,7 @@ profile selection, macOS Keychain availability and test commands.
 
 ## The AI engine
 
-`rl session enrich` and `rl session harvest` need a model. Ringleader **stores no secrets** — by
+`rl session enrich` and `rl session harvest` need a model. Ringleader's config **stores no secrets** — by
 default it drives an already-installed agent CLI one-shot, reusing that CLI's own auth.
 
 ```sh

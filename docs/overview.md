@@ -21,9 +21,10 @@ Map of the `docs/` tree. `README.md` (repo root) is the authoritative user-facin
 - [tech/](tech/overview.md): module internals, the scan/reconcile data flow, and the
   cross-cutting patterns (the `Source` seam, the registry-as-cache contract, timestamps at the
   edge), including the [JSON contract](tech/json-contract.md) for the circus desktop app.
-  Owned by the `doc` skill.
+  Owned by the `doc` skill. Archive compaction is in [tech/compaction.md](tech/compaction.md).
 - [decisions/](decisions/overview.md): append-only records of cross-cutting choices and their
-  tradeoffs. Current behavior remains in `features/` and `tech/`.
+  tradeoffs, including [0017 digest compaction](decisions/0017-digest-compaction-of-archived-sessions.md)
+  and [0018 camlock credentials](decisions/0018-inference-credentials-through-camlock.md). Current behavior remains in `features/` and `tech/`.
 - [reference/](reference/agent-session-management.md): how the **external** agent CLIs store and
   index sessions — verified findings stamped with date and version. Not our code; it goes stale
   when an agent ships, not when we refactor.
@@ -37,8 +38,9 @@ Map of the `docs/` tree. `README.md` (repo root) is the authoritative user-facin
   session-search tool and possible complementary uses.
 - tests/: repeatable manual measurements and recorded baselines — the
   [picker](tests/picker/README.md), the [enrich model benchmark](tests/enrich/README.md), the
-  [inbox responsiveness benchmark](tests/inbox/README.md) and the
-  [analyze labelling benchmark](tests/analyze/README.md), plus the
+  [inbox responsiveness benchmark](tests/inbox/README.md), the
+  [analyze labelling benchmark](tests/analyze/README.md), the
+  [compaction model benchmark](tests/compaction/README.md), plus the
   [local usage checkpoint benchmark](tests/local-usage-checkpoints/README.md). The analysis
   signal calibration against real transcripts is recorded in [tech/analysis.md](tech/analysis.md#calibration).
 

@@ -135,7 +135,8 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
     if not original:
         raise RuntimeError(
             f"{session_id} was archived before ringleader recorded its original path; "
-            "move the transcript back by hand (README → Restoring an archived session)"
+            "move the transcript back by hand (docs/user/archives-and-retention.md → "
+            "Restoring an archived session by hand)"
         )
     thread = ts.get("thread") or {
         "sessionId": session_id,

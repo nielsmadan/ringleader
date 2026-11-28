@@ -189,3 +189,9 @@ def test_missing_usage_maps_to_none_fields() -> None:
         None,
         None,
     )
+
+
+def test_efforts_match_camlock():
+    from ringleader.compaction.engine import EFFORTS
+
+    assert tuple(e.value for e in camlock.ReasoningEffort) == EFFORTS

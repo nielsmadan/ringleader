@@ -251,13 +251,22 @@ Native conversion can refuse — an unsupported native shape, a missing or incom
 store. On refusal, `rl resume` asks before falling back to the original *seeded handoff*: the
 session rendered to Markdown, written under `~/.local/share/ringleader/handoffs/`, and the
 target agent launched fresh with a prompt pointing at that file. Those exports stay until
-`archive.retention_days` (default 0, keep forever) ages them out. The target has read the old
+`archive.delete_after` (default `12mo`) ages them out. The target has read the old
 session; it is not continuing it. `--markdown` skips the native attempt and goes straight to
 this fallback. See [ADR 0011](../decisions/0011-seeded-handoff-over-native-conversion.md) for why
 the fallback exists, and [ADR 0013](../decisions/0013-native-conversion-behind-resume.md) for why
 native conversion now comes first.
 
 The source session is never modified, archived, or marked, either way.
+
+## From a digest
+
+An archived session that `rl retention` compacted and whose originals have been removed has no
+transcript to resume. `rl resume <id>` (the id or `<source>:<id>`, as for any archived session)
+starts a fresh session in the agent that owned it, or in `--to <agent>`, in the session's directory
+when it still exists and otherwise here, with a prompt to read the digest and carry on. It does not
+ask. It is a new session that has read a summary: `--fork`, `--worktree` and `--markdown` are
+refused. See [pruning-and-retention.md](pruning-and-retention.md).
 
 ## Starting directory
 

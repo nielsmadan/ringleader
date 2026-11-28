@@ -27,6 +27,7 @@ from .. import (
     worktrees,
 )
 from ..agents import source_of
+from ..compaction import apply as compaction
 from ..launch import Runner, exec_agent
 from ..presence import PresenceClient
 from ..resume import Placement, Scope, SessionAction
@@ -101,6 +102,7 @@ class _Pick:
     action: SessionAction = "resume"
     name: str | None = None
     placement: Placement = "there"
+    digest: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -316,6 +318,29 @@ def _check_archived(reg: dict[str, Any], query: str) -> None:
     raise _Abort(f"{sid} is archived — `rl session unarchive {sid}` to bring it back")
 
 
+def _digest_pick(args: argparse.Namespace, reg: dict[str, Any]) -> _Pick | None:
+    record = _archived_record(reg, args.query)
+    if record is None or not (record.get("compactedAt") and record.get("originalsRemovedAt")):
+        return None
+    digest = compaction.archived_digest(record, paths.archive_root())
+    if digest is None:
+        raise _Abort(f"{record['sessionId']} was compacted but its digest cannot be found")
+    if args.fork or args.worktree:
+        raise _Abort(
+            "a compacted session has no conversation to fork; it starts fresh from its digest"
+        )
+    if args.markdown:
+        raise _Abort(
+            "a compacted session has no transcript to render; it starts fresh from its digest"
+        )
+    thread = {
+        **(record.get("thread") or {}),
+        "sessionId": record["sessionId"],
+        "source": source_of(record),
+    }
+    return _Pick(thread, (), None, confirmed=True, digest=digest)
+
+
 def _qualified(reg: dict[str, Any], query: str) -> dict[str, Any] | None:
     if ":" not in query:
         return None
@@ -332,11 +357,15 @@ def _names_a_source(query: str) -> bool:
     return bool(session_id) and resume.source_name(source) in names
 
 
-def _hit(reg: dict[str, Any], query: str) -> dict[str, Any] | None:
+def _live_hit(reg: dict[str, Any], query: str) -> dict[str, Any] | None:
     qualified = _qualified(reg, query)
     if qualified is not None:
         return qualified
-    direct = _by_id(_eligible(reg), query)
+    return _by_id(_eligible(reg), query)
+
+
+def _hit(reg: dict[str, Any], query: str) -> dict[str, Any] | None:
+    direct = _live_hit(reg, query)
     if direct is None:
         _check_archived(reg, query)
     return direct
@@ -406,6 +435,9 @@ def _choose(
         thread, reg = _for_last(args, scope, cwd, scoper, refresher)
         return _direct(args, thread, reg)
     if args.query:
+        from_digest = None if _live_hit(reg, args.query) else _digest_pick(args, reg)
+        if from_digest is not None:
+            return from_digest
         direct, reg = _for_query(args, reg, scope, cwd, refresher)
         if direct is not None:
             return _direct(args, direct, reg)
@@ -462,6 +494,34 @@ def _prompt(thread: dict[str, Any], path: Path) -> str:
     )
 
 
+def _digest_prompt(thread: dict[str, Any], path: Path) -> str:
+    origin = resume.agent_name(source_of(thread))
+    return (
+        f"Read {path}: a digest of an earlier {origin} session ({resume.label(thread)}) "
+        "handed over to you. Carry on from where it stops."
+    )
+
+
+def _digest_plan(pick: _Pick, digest: Path, target_source: str, here: str) -> _Plan:
+    thread = pick.thread
+    src = _launchable(target_source)
+    if src is None:
+        raise _Abort(
+            f"{resume.agent_name(target_source)} sessions cannot be launched by rl"
+            " — try --to <agent> to start the digest in another agent"
+        )
+    project = thread.get("project")
+    cwd = str(project) if project and Path(project).is_dir() else here
+    if cwd != project:
+        print(
+            f"rl-resume: the session's directory {project or '(unrecorded)'} is not available"
+            f" — starting in {here}",
+            file=sys.stderr,
+        )
+    argv = tuple(src.launch_argv(_digest_prompt(thread, digest)))
+    return _Plan(thread, argv, cwd=cwd, transcript=None, confirmed=True, target=target_source)
+
+
 def _own_agent_argv(src: SessionLaunchingSource, pick: _Pick, session_id: str) -> tuple[str, ...]:
     if pick.action == "resume":
         return src.resume_argv(session_id)
@@ -501,6 +561,8 @@ def _plan_here(pick: _Pick, src: SessionLaunchingSource, here: str) -> _Plan:
 def _plan(pick: _Pick, target_source: str, here: str) -> _Plan:
     thread = pick.thread
     session_id = str(thread["sessionId"])
+    if pick.digest is not None:
+        return _digest_plan(pick, pick.digest, target_source, here)
     source = source_of(thread)
     src = _launchable(target_source)
     if src is None:

@@ -8,7 +8,8 @@
 Two independent deletion paths:
 
 - **`rl prune`** — remove live sessions that are both **tiny** and **stale**.
-- **Archive purge** — permanently delete archived sessions and handoff exports once `archive.retention_days` elapses.
+- **Archive purge** — permanently delete archived sessions and handoff exports once `archive.delete_after` elapses (default `12mo`).
+- **Archive compaction** — replace archived sessions past `archive.compact_after` (default `4mo`) with an LLM-written digest (`rl retention`).
 
 ```sh
 rl prune                       # preview only
@@ -42,21 +43,51 @@ Cursor's emptied `agent-transcripts/<id>/` folder is the one thing left.
 
 ## Archive retention
 
-Archiving moves files rather than deleting them, so archived sessions accumulate. `archive.
-retention_days` bounds that:
+Archiving moves files rather than deleting them, so archived sessions accumulate. Two durations
+bound that, both counted from the row's `archivedAt`:
 
 ```sh
-rl config set archive.retention_days 90    # 0 (the default) = keep forever
+rl config set archive.compact_after 4mo    # default; 0 = never compact
+rl config set archive.delete_after 12mo    # default; 0 = keep forever
 ```
 
-Once set, `rl prune` / `rl roundup` purges archived sessions past the cutoff. That purge is
-**permanent** — after it, `rl session unarchive` cannot bring the session back, and neither can
-a human moving files by hand.
+A duration is `0` or `<n>d|w|mo|y` with n of at least 1; months and years are calendar months and
+years. Compaction must come first: `compact_after` shorter than `delete_after` unless either is `0`.
+A missing or unparseable `archivedAt` never expires.
 
-The same setting covers handoff exports (`handoffs/*.md`, written by `rl resume --to`). At `0`
-nothing removes them; above `0`, an unscoped `rl prune --delete` and `rl roundup` delete those
-older than the cutoff. Each is rechecked at delete time: a regular file, not a symlink,
-directly inside `handoffs/`, and still aged.
+`rl prune --delete` and `rl roundup` purge archived sessions past `delete_after`. That purge is
+**permanent** — after it, `rl session unarchive` cannot bring the session back, and neither can a
+human moving files by hand. They never compact. `rl retention` does both, and previews unless given
+`--apply`:
+
+1. Delete archived sessions and handoff exports past `delete_after` (skipped with `--no-delete`).
+2. Remove the transcript and companion files of sessions compacted more than 7 days ago (also skipped with `--no-delete`).
+3. Compact sessions past `compact_after`, oldest first, bounded by `--limit` and `--max-cost`. A
+   session past both cutoffs is only deleted.
+
+A compaction renders the transcript to readable text, redacts secret-shaped strings, and has a
+model write a Markdown digest (`<sessionId>.compact.md`, beside the archived transcript) at about
+10% of the readable input. The registry row records `compactedAt`, the model, sizes, cost and the
+digest's sha256. The originals stay for the 7-day grace period; `rl session unarchive` within it
+restores the original and discards the digest; once the originals are removed it refuses. Originals are removed
+only while the digest on disk still matches the recorded sha256. Compacted sessions drop out of `rl usage --archived`
+and `rl analyze`.
+
+The first deleting run after the 12-month default newly applies (CLI or inbox roundup) prints a
+notice and skips the archive and handoff purge; a CLI preview acknowledges it, as does setting
+`archive.delete_after`. The inbox roundup keeps showing the notice and skipping the purge until then. An
+older `archive.retention_days` migrates to `archive.delete_after` in days, and turns compaction off
+when it is about four months or shorter.
+
+The same `delete_after` covers handoff exports (`handoffs/*.md`, written by `rl resume --to`): an
+unscoped `rl prune --delete`, `rl roundup` and `rl retention --apply` delete those older than the
+cutoff. Each is rechecked at delete time: a regular file, not a symlink, directly inside
+`handoffs/`, and still aged.
+
+`rl retention` takes a lock shared with `rl roundup`, stops on repeated failures of the same kind,
+and on Ctrl-C finishes the current session and exits 130. A model that rejects `compact.effort` stops
+the run with a message naming the setting. See [tech/compaction.md](../tech/compaction.md) and
+[ADR 0017](../decisions/0017-digest-compaction-of-archived-sessions.md).
 
 ## Tombstones
 

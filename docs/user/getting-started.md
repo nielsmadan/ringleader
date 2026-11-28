@@ -86,6 +86,10 @@ Among other things this reports Claude Code's `cleanupPeriodDays` — the GC clo
 transcripts out from under you. Knowing that number tells you how much time you actually have to
 triage a session before the decision is made for you.
 
+Ringleader also ages out its own archive: by default archived sessions are compacted into digests
+after 4 months and deleted after 12. The first deleting run after an upgrade prints a notice and
+skips the purge. See [archives and retention](archives-and-retention.md).
+
 ## Next
 
 - [The triage workflow](triage-workflow.md) — the recurring loop.

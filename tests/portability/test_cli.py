@@ -952,7 +952,7 @@ def test_conversion_retry_ignores_execution_roots_and_retains_original_roots(
     assert [operation["id"] for operation in output(capsys)] == [initial["operation_id"]]
 
 
-@pytest.mark.parametrize("command", ["convert", "fork"])
+@pytest.mark.parametrize("command", ["convert", "fork", "handoff"])
 def test_a_compacted_archived_source_is_refused_naming_its_digest(environment, capsys, command):
     path, reg = seed(environment)
     row = reg["threads"].pop()

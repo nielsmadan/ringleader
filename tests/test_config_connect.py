@@ -61,7 +61,7 @@ def test_compact_settings_default_resets(state):
     config_cmd.cmd_config(["set", "compact.effort", "default"])
 
     cfg = load_config()
-    assert (cfg.compact_model, cfg.compact_effort) == ("standard", "low")
+    assert (cfg.compact_model, cfg.compact_effort) == ("anthropic/claude-haiku-5.5", "low")
 
 
 @pytest.mark.parametrize(
@@ -237,9 +237,3 @@ def test_compact_defaults_are_not_frozen_into_the_file(state):
 def test_compact_model_rejects_a_miscased_level(state, capsys):
     assert config_cmd.cmd_config(["set", "compact.model", "Large"]) == 2
     assert "use 'large'" in capsys.readouterr().err
-
-
-def test_efforts_match_camlock():
-    from ringleader.compaction.engine import EFFORTS
-
-    assert tuple(e.value for e in camlock.ReasoningEffort) == EFFORTS

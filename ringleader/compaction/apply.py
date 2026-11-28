@@ -12,11 +12,19 @@ from typing import TYPE_CHECKING, Any, Final
 
 from .. import scanner
 from ..agents import source_of
-from ..archive_paths import archive_file, session_transcripts
+from ..archive_paths import (
+    archive_file,
+    lifecycle_thread,
+    recorded_locations,
+    session_glob,
+    session_transcripts,
+    under,
+)
 from ..compressed import is_transcript, other_form, uncompressed_path
 from ..durations import Duration, is_past
 from ..overview import parse_instant
 from ..stateio import atomic_write_text, sync_directory
+from .render import RENDER_VERSION
 
 if TYPE_CHECKING:
     from ..config import RetentionPolicy
@@ -65,10 +73,6 @@ def _stem(transcript: Path) -> str:
     return uncompressed_path(transcript).stem
 
 
-def _under(path: Path, root: Path) -> bool:
-    return path.resolve().is_relative_to(root.resolve())
-
-
 def digest_path(transcript: Path) -> Path:
     return transcript.parent / (_stem(transcript) + DIGEST_SUFFIX)
 
@@ -84,39 +88,35 @@ def staged_temps(transcript: Path) -> list[Path]:
     return sorted({Path(match) for pattern in patterns for match in glob.glob(pattern)})
 
 
-def _recorded_locations(record: dict[str, Any], archive_root: Path) -> list[Path]:
-    recorded = record.get("archivePath")
-    if not recorded:
-        return []
-    path = Path(recorded)
-    relocated = [archive_root / path.parent.name / path.name] if path.parent.name else []
-    return [p for p in (path, *relocated) if _under(p, archive_root)]
+def _digest_beside(transcript: Path) -> Path | None:
+    found = digest_path(transcript)
+    return found if found.is_file() else None
+
+
+def recorded_digest(record: dict[str, Any], archive_root: Path) -> Path | None:
+    located = [d for d in map(digest_path, recorded_locations(record, archive_root)) if d.is_file()]
+    return located[0] if located else None
 
 
 def archived_digest(record: dict[str, Any], archive_root: Path) -> Path | None:
-    transcript = archive_file(record, archive_root)
-    if transcript is not None:
-        found = digest_path(transcript)
-        return found if found.is_file() else None
-    located = [
-        d for d in map(digest_path, _recorded_locations(record, archive_root)) if d.is_file()
-    ]
-    if located:
-        return located[0]
-    session_id = record.get("sessionId")
-    if not isinstance(session_id, str) or not session_id:
-        return None
-    pattern = f"{glob.escape(str(archive_root))}/*/{glob.escape(session_id)}{DIGEST_SUFFIX}"
-    matches = [Path(m) for m in glob.glob(pattern) if _under(Path(m), archive_root)]
+    removed = bool(record.get("originalsRemovedAt"))
+    if not removed and (transcript := archive_file(record, archive_root)) is not None:
+        return _digest_beside(transcript)
+    if (located := recorded_digest(record, archive_root)) is not None:
+        return located
+    if removed and (transcript := archive_file(record, archive_root)) is not None:
+        return _digest_beside(transcript)
+    matches = session_glob(record, archive_root, DIGEST_SUFFIX)
     return matches[0] if len(matches) == 1 else None
 
 
-def _lifecycle_thread(record: dict[str, Any]) -> dict[str, Any]:
-    return record.get("thread") or {
-        "sessionId": record.get("sessionId"),
-        "source": source_of(record),
-        "file": record.get("originalPath") or record.get("archivePath"),
-    }
+def transcript_beside_digest(record: dict[str, Any], digest: Path) -> Path:
+    stem = digest.name.removesuffix(DIGEST_SUFFIX)
+    recorded = record.get("archivePath")
+    name = Path(recorded).name if recorded else ""
+    if name and uncompressed_path(Path(name)).stem == stem:
+        return digest.with_name(name)
+    return digest.with_name(stem + ".jsonl")
 
 
 def _missing_reason(record: dict[str, Any], archive_root: Path) -> str:
@@ -127,7 +127,7 @@ def _missing_reason(record: dict[str, Any], archive_root: Path) -> str:
 
 
 def _skip_reason(record: dict[str, Any], archive_root: Path) -> str | None:
-    source = scanner.source_for_thread(_lifecycle_thread(record))
+    source = scanner.source_for_thread(lifecycle_thread(record))
     if source is None or "filesystem_lifecycle" not in source.capabilities:
         return f"unsupported source: {source_of(record)} has no filesystem transcript lifecycle"
     if not record.get("archivePath"):
@@ -136,6 +136,16 @@ def _skip_reason(record: dict[str, Any], archive_root: Path) -> str | None:
     if found is None:
         return _missing_reason(record, archive_root)
     return None
+
+
+def _recorded_refusal(record: dict[str, Any]) -> str | None:
+    skipped = record.get("compactionSkipped")
+    if not isinstance(skipped, dict) or skipped.get("renderVersion") != RENDER_VERSION:
+        return None
+    return (
+        f"refused when rendered on {str(skipped.get('at'))[:10]} ({skipped.get('reason')}); "
+        "retried after a renderer change"
+    )
 
 
 def compaction_candidates(
@@ -148,7 +158,7 @@ def compaction_candidates(
         and is_past(row.get("archivedAt"), now, policy.compact_after)
         and not is_past(row.get("archivedAt"), now, policy.delete_after)
     ]
-    reasons = [(row, _skip_reason(row, archive_root)) for row in due]
+    reasons = [(row, _recorded_refusal(row) or _skip_reason(row, archive_root)) for row in due]
     eligible = [row for row, reason in reasons if reason is None]
     eligible.sort(key=lambda row: parse_instant(row["archivedAt"]))
     skipped = [(row, reason) for row, reason in reasons if reason is not None]
@@ -165,24 +175,28 @@ def grace_expired(reg: dict[str, Any], now: datetime, archive_root: Path) -> lis
     ]
 
 
-def _title(record: dict[str, Any]) -> str:
+def _named_title(record: dict[str, Any]) -> str | None:
     thread = record.get("thread") or {}
-    return str(
+    named = (
         thread.get("title")
         or thread.get("suggestedName")
         or thread.get("name")
         or record.get("summary")
-        or record.get("sessionId")
     )
+    return str(named) if named else None
 
 
-def _ratio(part: int, whole: int) -> str:
+def record_title(record: dict[str, Any]) -> str:
+    return _named_title(record) or str(record.get("sessionId"))[:8]
+
+
+def ratio(part: int, whole: int) -> str:
     return f"{part / whole:.1%}" if whole else "n/a"
 
 
 def _size_line(stats: CompactionStats) -> str:
-    raw = _ratio(stats.digest_chars, stats.raw_bytes)
-    readable = _ratio(stats.digest_chars, stats.input_chars)
+    raw = ratio(stats.digest_chars, stats.raw_bytes)
+    readable = ratio(stats.digest_chars, stats.input_chars)
     return (
         f"- Size: {stats.raw_bytes:,} raw bytes → {stats.input_chars:,} readable chars → "
         f"{stats.digest_chars:,} digest chars ({raw} of raw, {readable} of readable)"
@@ -196,7 +210,7 @@ def digest_document(
     project = record.get("project") or thread.get("project") or "(unknown)"
     original = record.get("originalPath") or thread.get("file")
     lines = [
-        f"# {_title(record)}",
+        f"# {_named_title(record) or record.get('sessionId')}",
         "",
         f"- Session: {source_of(record)}:{record.get('sessionId')}",
         f"- Project: {project}",
@@ -255,7 +269,7 @@ def _removal_refusal(
         return f"digest {digest} does not match its recorded hash"
     if not is_transcript(transcript):
         return f"{transcript} is not a transcript"
-    if outside := next((t for t in targets if not _under(t, archive_root)), None):
+    if outside := next((t for t in targets if not under(t, archive_root)), None):
         return f"{outside} is outside the archive root"
     return None
 
@@ -265,9 +279,7 @@ def _original_transcript(record: dict[str, Any], archive_root: Path) -> Path | N
     if found is not None:
         return found
     digest = archived_digest(record, archive_root)
-    if digest is None:
-        return None
-    return digest.with_name(digest.name.removesuffix(DIGEST_SUFFIX) + ".jsonl")
+    return None if digest is None else transcript_beside_digest(record, digest)
 
 
 def remove_originals(

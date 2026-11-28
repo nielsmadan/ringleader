@@ -7,31 +7,110 @@ For file-backed Claude Code and Codex sessions, `rl session archive <id>` **move
 the project directory, a moved file is genuinely invisible to `claude --resume` — treat
 archiving as ending the thread.
 
-Nothing is deleted. `rl session unarchive <id>` moves it back and drops the tombstone.
+Archiving deletes nothing by itself. `rl session unarchive <id>` moves it back and drops the tombstone until a retention cutoff below passes.
 
 OpenCode sessions are rows rather than files. Ringleader opens that database read-only, so
 archive, unarchive, delete, prune, finish, complete and sweep explicitly decline OpenCode
 sessions instead of changing its archival timestamp or deleting rows.
 
-## The retention cutoff
+## Retention: compact, then delete
 
-Archived files accumulate. `archive.retention_days` bounds that:
+Archived files accumulate, so two durations bound them. Both count from the day the session was
+archived:
 
 ```sh
 rl config show
-rl config set archive.retention_days 90     # 0 (the default) = keep forever
+rl config set archive.compact_after 4mo     # default; 0 = never compact
+rl config set archive.delete_after 12mo     # default; 0 = keep forever
 ```
 
-Once set, `rl prune` / `rl roundup` purges archived sessions past the cutoff. **That purge is
-permanent** — after it, neither `rl session unarchive` nor a hand restore can bring the session
-back, and the record moves to `deleted` with reason `purged`.
+A duration is `0` (never) or a count with a unit: `d` days, `w` weeks, `mo` months, `y` years
+(`90d`, `3w`, `4mo`, `1y`). `compact_after` must be shorter than `delete_after` unless one of them
+is `0`.
 
-The setting also covers the Markdown handoff exports that `rl resume --to` writes under
-`handoffs/`. At `0` nothing removes them; above `0`, an unscoped `rl prune --delete` and
-`rl roundup` delete those older than that many days.
+`rl retention` applies them. It previews by default and acts only with `--apply`:
+
+```sh
+rl retention                      # preview: what would be deleted, removed and compacted, with a cost estimate
+rl retention --apply              # asks first; --yes skips the question
+rl retention --apply --max-cost 2 # stop compacting before spending more than $2
+rl retention --apply --limit 5    # compact at most five sessions
+rl retention --apply --no-delete  # compact only; deletes nothing
+rl retention --project ringleader
+```
+
+`--apply` first deletes sessions past `delete_after`, then removes the originals of sessions whose
+grace period ended, then compacts sessions past `compact_after`. A session past both cutoffs is
+only deleted.
+
+**Deleting is permanent.** After it, neither `rl session unarchive` nor a hand restore can bring the
+session back, and its record moves to `deleted` with reason `purged`. `rl prune --delete` and
+`rl roundup` purge past `delete_after` too, but they never compact.
+
+The first deleting `rl prune --delete`, `rl roundup`, `rl retention --apply` or inbox roundup after
+upgrading prints a notice and skips the purge. A preview (or setting `archive.delete_after` yourself)
+acknowledges it, and later runs purge. The inbox roundup shows the notice but does not acknowledge
+it, so it keeps skipping the purge until `rl roundup --preview` or `rl prune` has run once. The 12-month default applies to configs that kept archives
+forever before. If you had set `archive.retention_days`, that number carries over as
+`archive.delete_after` in days. If it was about four months or shorter, compaction is turned off for you
+(`archive.compact_after 0`), and it stays off when you later change `archive.delete_after`; turn
+it on with `rl config set archive.compact_after 4mo`.
+
+`delete_after` also covers the Markdown handoff exports that `rl resume --to` writes under
+`handoffs/`: an unscoped `rl prune --delete`, `rl roundup` and `rl retention --apply` delete those
+older than it.
 
 Pending harvest-queue files survive an archive purge only until they're published; afterward the
 durable knowledge lives in the repository docs and the handled queue items are deleted.
+
+## Compaction
+
+Compaction replaces an old archived session with a Markdown digest, written by a language model.
+The digest sits next to the archived transcript as `<sessionId>.compact.md`. It opens with the
+session, project, dates, model, sizes and redaction count, then a Summary, Goal, Outcome, What was
+done, Decisions, Files and commands, Problems and fixes, Open threads and Key details. It aims for
+about 10% of the readable conversation, as a soft target: a dense session can come out longer.
+
+**Grace period.** The transcript and its companion files stay for 7 days after compaction. A later
+`rl retention --apply` removes them. Until then `rl session unarchive <id>` restores the original and
+discards the digest. After that unarchive refuses and names the digest, because the transcript is
+gone for good.
+
+**Resuming from a digest.** `rl resume <id>` on a compacted session whose originals are gone starts
+a fresh session in the agent that owned it (or `--to <agent>`), with a prompt to read the digest. It
+is a new session that has read a summary, not a continuation. Forks and Markdown export are not
+offered.
+
+**What it costs and where the text goes.** Compaction needs an OpenRouter connection. Run
+`rl config connect` once in a terminal: it uses `OPENROUTER_API_KEY` from the environment or an app
+key in the OS keychain, managed by camlock. Ringleader never reads or stores the key. The preview
+shows the model, effort and an estimate before anything is sent. The session's text is sent to
+OpenRouter and to the provider that serves the model, so do not compact sessions that hold material
+you cannot share with them. Before anything is sent, ringleader replaces secret-shaped strings by
+best-effort pattern matching. It covers private keys; Anthropic, OpenRouter, OpenAI, Stripe, Google,
+GitHub, GitLab, Hugging Face, npm, Slack and AWS keys; JWTs; bearer and basic auth headers;
+credentials in URLs, `curl -u user:pass` and `mysql -p<pass>`; docker config `auth` values;
+`--token`, `--password`, `--api-key` and `--secret` flag values; and values of six or more
+characters assigned to names like `password`, `secret`, `token` or `api_key`. Anything in another
+shape (a short password, a token format it does not know, a secret in prose) is sent as written,
+so this lowers the risk without removing it.
+Deleting and previewing need no key.
+
+```sh
+rl config set compact.model standard    # small | standard | large, or an OpenRouter model id (default anthropic/claude-haiku-5.5)
+rl config set compact.effort low        # none | minimal | low | medium | high | xhigh | max
+```
+
+The defaults, `anthropic/claude-haiku-5.5` at `low` effort, come from the
+[compaction benchmark](../tests/compaction/README.md). On seven real sessions it kept the most
+facts (about 90%), answered the most follow-up questions and landed at about 10% of the readable
+transcript, for about a cent per session. Higher effort and larger models did not do better.
+
+**What you lose.** A compacted session no longer appears in `rl usage --archived` or `rl analyze`,
+because its transcript is gone and no usage snapshot is kept.
+
+If a run stops partway (a failing key, repeated errors, `--max-cost`, Ctrl-C), rerun it: sessions
+already compacted are skipped and the rest continue.
 
 ## Restoring an archived session by hand
 
@@ -57,8 +136,9 @@ registry record is gone — here is the full procedure. `<slug>` is the encoded-
 
 3. **Re-scan** — `rl overview`, or any command run without `--no-scan`.
 
-4. Optionally delete the leftover `archive/<slug>/<id>.md` harvest summary and the emptied
-   archive directory.
+4. Delete the leftover `archive/<slug>/<id>.compact.md` digest if the session was compacted
+   (step 2 removed the record that would let ringleader find and purge it), and optionally the
+   `archive/<slug>/<id>.md` harvest summary and the emptied archive directory.
 
 Then `cd <project> && claude --resume`.
 

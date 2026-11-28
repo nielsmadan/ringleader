@@ -1,5 +1,7 @@
 # 0009: Reuse the agent CLI's auth; store no secrets
 
+Superseded in part by [0018](0018-inference-credentials-through-camlock.md): the "store no secrets" decision no longer holds for compaction. Reusing agent CLIs for `enrich` and `harvest` stands.
+
 ## Context
 
 `rl session enrich` and `rl session harvest` need a model. The default approach — ask for an

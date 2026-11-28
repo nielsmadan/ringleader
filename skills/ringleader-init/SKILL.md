@@ -37,7 +37,9 @@ this file only adds the flow.
    harness. For Claude Code specifically, it reports the `cleanupPeriodDays` setting
    (`~/.claude/settings.json`) that controls how long a dormant session survives before
    Claude's own garbage collection deletes it — if `rl doctor` flags it as low or unset,
-   explain the risk and offer to help the user raise it.
+   explain the risk and offer to help the user raise it. Also mention that archives are compacted
+   after 4 months and deleted after 12 by default (`archive.compact_after`, `archive.delete_after`;
+   the first deleting run prints a notice and skips the purge) — see `docs/user/archives-and-retention.md`.
 
 5. **Check live-session presence.** Run `rl data presence status`. It reports whether the
    shared status binary (hooklinesinker, bundled with ringleader — **not** a separate Brew

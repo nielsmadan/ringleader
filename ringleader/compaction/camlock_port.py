@@ -95,10 +95,10 @@ def _map_error(error: camlock.CamlockError, effort: Effort) -> Exception:
     if code in _FATAL_CODES:
         return FatalError(code)
     if code in _TRANSIENT_CODES:
-        return TransientError(code, retry_after=error.retry_after)
+        return TransientError(code, retry_after=error.retry_after, code=code)
     if code == "incomplete_response":
         return Truncated(code, reply=None)
-    return SessionError(code)
+    return SessionError(code, code=code)
 
 
 def connection_settings(cfg: Config) -> camlock.Settings | None:
