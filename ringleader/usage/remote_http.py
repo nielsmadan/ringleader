@@ -46,6 +46,8 @@ _ENDPOINTS = frozenset(
         ("openrouter.ai", "/api/v1/key"),
         ("openrouter.ai", "/api/v1/activity"),
         ("openrouter.ai", "/api/v1/credits"),
+        ("api.factory.ai", "/api/billing/limits"),
+        ("opencode.ai", "/inference/go/v1/usage"),
     }
 )
 

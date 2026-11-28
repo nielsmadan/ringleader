@@ -8,8 +8,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import Config, load_config, usage_preference
-from . import accounts, claude_limits, codex_subscription, openrouter, remote_http
+from . import (
+    accounts,
+    claude_limits,
+    codex_subscription,
+    factory,
+    opencode_go,
+    openrouter,
+    remote_http,
+)
 from .accounts import Account, AccountError, Context
+from .key_http import KeyHttpError
 from .openrouter import TokenReport
 from .provider_environment import TokenScope
 from .remote_cache import (
@@ -429,15 +438,20 @@ def _openrouter(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
     return tuple(_keyed(run, item(scope)) for scope in scopes)
 
 
-def _unsupported(run: _Run) -> ProviderResult:
-    return _result(
-        run,
-        "subscription",
-        "error",
-        diagnostic=Diagnostic(
-            "unsupported_provider", "This rl cannot read usage for this provider yet."
-        ),
-    )
+def _subscription_key(run: _Run) -> ProviderResult:
+    provider = run.account.provider
+
+    def fetch(secret: str, attempt_at: datetime, _: tuple[str | None, str | None]) -> ReportData:
+        try:
+            if provider == "droid":
+                body = factory.fetch(secret, transport=run.transport, clock=run.clock)
+                return factory.parse(body, now=attempt_at, secrets=(secret,))
+            body = opencode_go.fetch(secret, transport=run.transport, clock=run.clock)
+            return opencode_go.parse(body, secrets=(secret,))
+        except KeyHttpError as exc:
+            raise _ProviderError(exc.diagnostic) from None
+
+    return _keyed(run, _Fetch("subscription", "api_key", "subscription", None, _no_period, fetch))
 
 
 def _results(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
@@ -448,7 +462,7 @@ def _results(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
         return (_codex(run),)
     if account.provider == "openrouter":
         return _openrouter(run, request)
-    return (_unsupported(run),)
+    return (_subscription_key(run),)
 
 
 def _open_store() -> SecretStore:

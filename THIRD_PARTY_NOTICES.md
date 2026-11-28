@@ -16,6 +16,12 @@ with model-scoped weekly limits from
 `Sources/CodexBarCore/Providers/Claude/ClaudeScopedWeeklyLimitMapper.swift` and
 `Sources/CodexBarCore/Providers/Claude/ClaudeWeb/ClaudeWebExtraRateWindowParser.swift`.
 
+The Factory billing-limits request and response schema in `ringleader/usage/factory.py` and
+its fixture tests adapt
+`Sources/CodexBarCore/Providers/Factory/FactoryStatusProbe.swift` and
+`Tests/CodexBarTests/FactoryAPIKeyUsageTests.swift` at revision
+[`a26ca57b518667a659d69524c473af2735069612`](https://github.com/steipete/CodexBar/tree/a26ca57b518667a659d69524c473af2735069612).
+
 MIT License
 
 Copyright (c) 2026 Peter Steinberger

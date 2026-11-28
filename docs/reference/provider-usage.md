@@ -53,6 +53,31 @@ Amounts for OpenRouter and external BYOK stay separate. Prompt and completion co
 can overlap cached and reasoning counts. Credits balance is purchased minus used.
 [Activity API](https://openrouter.ai/docs/api/api-reference/analytics/get-user-activity-grouped-by-endpoint)
 
+## Factory (Droid)
+
+`GET https://api.factory.ai/api/billing/limits` with `Authorization: Bearer fk-…`, read by
+`ringleader/usage/factory.py` for droid accounts. Factory does not document this endpoint. The
+schema comes from CodexBar ([`FactoryStatusProbe.swift`](https://github.com/steipete/CodexBar/blob/a26ca57b518667a659d69524c473af2735069612/Sources/CodexBarCore/Providers/Factory/FactoryStatusProbe.swift)
+and its API-key test at revision `a26ca57`): `limits.standard` and an optional `limits.core`
+(Droid Core), each with `fiveHour`, `weekly` and `monthly` windows of `usedPercent`,
+`secondsRemaining` and `windowEnd`. A window resets at now plus `secondsRemaining`, else at a
+future `windowEnd`; a window whose `windowEnd` has passed is shown as reset (0 %), as Factory's
+web app does. Without `limits` (accounts not on token rate-limit billing) the report has no windows.
+
+**Unverified:** CodexBar sends API keys to this endpoint, but the
+[`pi-provider-factory`](https://github.com/tjboudreaux/pi-provider-factory) README reports that a
+live probe with an `fk-` key returns 401 and that billing limits are OAuth-only. If that holds,
+droid accounts report `auth_denied` with any API key.
+
+## OpenCode Go
+
+`GET https://opencode.ai/inference/go/v1/usage` with `Authorization: Bearer <Go key>`, read by
+`ringleader/usage/opencode_go.py` for opencode-go accounts. OpenCode's own
+[Go guide](https://opencode.ai/docs/console/go) documents it: “Use the same key you use for Go”,
+and “The response has one meter for each limit: `rolling` for the 5-hour limit, `weekly`, and
+`monthly`.” Each meter has `status` (`ok` or `rate-limited`), `percent` (0 to 100) and
+`resetsAt` (ISO 8601). The `/zen/go/v1/usage` path some tools use is not allowlisted.
+
 ## Manual checks with configured credentials
 
 Use a terminal with the intended profile and credentials supplied by your environment or
@@ -103,3 +128,13 @@ Subscription or Token. Confirm the saved report appears and `r` starts a refresh
 
 To restore the default login preferences after an agent-auth check, use
 `rl config set usage.claude_auth env` and `rl config set usage.codex_auth disabled`.
+
+For usage accounts, add a key and read it per account. These read real keys, so run them
+yourself, not through an agent:
+
+```sh
+rl usage account add --provider droid --label Factory        # prompts for the fk- key
+rl usage account add --provider opencode-go --label Go       # prompts for the Go key
+rl usage account list --json
+rl usage subscription --account=<id> --refresh --json
+```

@@ -740,6 +740,7 @@ identity. A subscription account yields one result; an OpenRouter account yields
 | `claude_profile` | The status-line capture: `status: "ok"`, `cached: true`, `fetched_at` = capture time, `stale` once the capture is over 600 s old. Windows keep their values; a `resets_at` in the past marks an elapsed window. No capture file: `not_configured`, `no_capture`. `--refresh` reads the capture too; nothing is fetched. |
 | `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. A folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex. The detected default home needs `usage.codex_auth agent`, else `not_configured`, `opt_in_required`. |
 | `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`. |
+| droid, opencode-go | One `subscription` result: Factory's Standard and Droid Core windows (keys `standard:fiveHour` … `core:monthly`), or OpenCode Go's `rolling`, `weekly` and `monthly` meters (plan `Go`). A monthly window has `duration_minutes: null`. |
 
 Modes: `--cached` reads the saved report only (`uncached`, `cache_miss` when there is none) and
 never reads a stored key; the default reuses a saved report younger than `usage.cache_seconds`;
@@ -769,7 +770,6 @@ Result diagnostic codes (closed list):
 | `invalid_payload` | `error` | the provider answered with data rl does not accept |
 | `not_configured` | `not_configured` | Codex CLI is missing |
 | `unsupported_version`, `unsupported_method`, `codex_timeout`, `codex_output_limit`, `codex_protocol`, `codex_error` | `error` | the Codex app-server failed |
-| `unsupported_provider` | `error` | this rl cannot read the provider yet |
 | `cache_invalid`, `cache_repaired`, `cache_version`, `cache_read`, `cache_future`, `cache_busy`, `cache_write` | any | the report cache had a problem; a `cache_repaired` or `cache_write` warning can sit on an `ok` result |
 
 Account reports are cached in `usage/remote-v2.json`, keyed by account id and credential

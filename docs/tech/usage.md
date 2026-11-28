@@ -317,6 +317,17 @@ an offline read never touches the Keychain.
 Version 1 entries never carry an account and version 2 entries always do; `save` refuses a key of
 the wrong kind. The commands without `--account` are unchanged and keep `remote-v1.json`.
 
+### Key subscription providers
+
+`factory.py` (droid) and `opencode_go.py` (opencode-go) each make one bearer-key GET through
+`key_http.get_json`, which maps 401, 403, 429 and 503 to `auth_denied`, `scope_denied`,
+`rate_limited` and `service_unavailable` (with `retry_at` from `Retry-After`) and never puts the key
+in a message. Both endpoints are in `remote_http`'s allowlist, so they go through the same worker
+as the other providers. A response that contains the key is rejected as invalid. They run only
+for usage accounts, through `account_reports._keyed`, with endpoint backoff under the
+`subscription` endpoint name. See the [provider reference](../reference/provider-usage.md) for
+what is and is not verified.
+
 ### Inbox usage views
 
 `home/screens/usage.py` uses the same cancellable CLI runner as the command palette.
