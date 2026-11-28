@@ -3,7 +3,10 @@ from __future__ import annotations
 import shutil
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
+from . import registry
+from .archive_paths import repair_archive_paths
 from .paths import archive_root, default_registry, ensure_state_dir
 from .stateio import publish_lock, registry_lock
 
@@ -34,3 +37,17 @@ def migrate(old_dir: Path) -> list[str]:
                     shutil.move(str(src), str(dest))
                     moved.append(str(dest))
     return moved
+
+
+def repair_registry_archive_paths() -> int:
+    path = default_registry()
+    if not path.exists():
+        return 0
+    repaired = 0
+
+    def repair(reg: dict[str, Any]) -> None:
+        nonlocal repaired
+        repaired = repair_archive_paths(reg, archive_root())
+
+    registry.mutate_registry(path, repair)
+    return repaired

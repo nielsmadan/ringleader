@@ -12,7 +12,13 @@ from types import FrameType
 
 from .. import refresh, revalidate
 from .. import roundup as roundup_api
-from ..config import load_config
+from ..config import (
+    acknowledge_delete_default_notice,
+    delete_after_or_never,
+    delete_default_notice,
+    load_config,
+)
+from ..durations import NEVER
 from ..models import active_model, proc
 from ..models.base import Model
 from ..paths import archive_root
@@ -170,6 +176,14 @@ def cmd_roundup(argv: list[str]) -> int:
     cfg = load_config()
     model = active_model(cfg, "enrich")
     now = _now()
+    delete_after = delete_after_or_never(cfg, lambda message: print(message, file=sys.stderr))
+    if notice := delete_default_notice():
+        print(notice)
+        if args.preview:
+            acknowledge_delete_default_notice()
+        else:
+            print("skipping the archive purge until a preview has shown it", file=sys.stderr)
+            delete_after = NEVER
     refreshed = refresh.refresh_registry(args.registry, now, name_filters=cfg.session_filters)
     plan = roundup_api.plan_roundup(
         args.registry,
@@ -178,7 +192,7 @@ def cmd_roundup(argv: list[str]) -> int:
         scan_note=refreshed.note,
         model=model,
         now_epoch=time.time(),
-        retention_days=cfg.archive_retention_days,
+        delete_after=delete_after,
         unavailable_sources=frozenset(refreshed.unavailable_sources),
     )
     for line in roundup_api.describe_plan(plan):

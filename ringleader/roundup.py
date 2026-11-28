@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from . import enrichment, lifecycle, overview, paths, prune, registry, roundup_clock, stateio
 from .batch import Txn, run_batch
+from .durations import NEVER, Duration
 from .enrichment import EnrichOutcome
 from .models import describe
 from .models.base import Model
@@ -56,7 +57,7 @@ class RoundupPlan:
     engine: str | None
     model_label: str | None
     concurrency: int
-    retention_days: int = 0
+    delete_after: Duration = NEVER
     read_only: bool = False
     handoffs_dir: str | None = None
     handoff_paths: tuple[str, ...] = ()
@@ -113,7 +114,7 @@ def plan_roundup(  # noqa: PLR0913 -- injection points the suite drives
     scan_note: str | None,
     model: Model | None,
     now_epoch: float,
-    retention_days: int,
+    delete_after: Duration,
     concurrency: int | None = None,
     unavailable_sources: frozenset[str] = frozenset(),
     read_only_model: Model | None = None,
@@ -136,7 +137,7 @@ def plan_roundup(  # noqa: PLR0913 -- injection points the suite drives
         key=lambda t: t.get("mtime") or "",
         reverse=True,
     )
-    purging = prune.archive_purge_candidates(reg, now_iso, retention_days=retention_days)
+    purging = prune.archive_purge_candidates(reg, now_iso, delete_after=delete_after)
     return RoundupPlan(
         registry_path=registry_path,
         now_iso=now_iso,
@@ -153,13 +154,13 @@ def plan_roundup(  # noqa: PLR0913 -- injection points the suite drives
         engine=model.name if model is not None else None,
         model_label=describe(shown) if (shown := model or read_only_model) is not None else None,
         concurrency=(concurrency or enrichment.default_concurrency(model)) if model else 1,
-        retention_days=retention_days,
+        delete_after=delete_after,
         read_only=read_only_model is not None and model is None,
         handoffs_dir=str(handoffs),
         handoff_paths=tuple(
             str(path)
             for path in prune.handoff_purge_candidates(
-                handoffs, now_epoch, retention_days=retention_days
+                handoffs, now_epoch, delete_after=delete_after
             )
         ),
     )
@@ -320,9 +321,7 @@ def _purge(plan: RoundupPlan, archive_root_path: str, report: Callable[[str], No
     wanted = set(plan.purge_ids)
     candidates = [
         ts
-        for ts in prune.archive_purge_candidates(
-            reg, plan.now_iso, retention_days=plan.retention_days
-        )
+        for ts in prune.archive_purge_candidates(reg, plan.now_iso, delete_after=plan.delete_after)
         if registry.identity(ts) in wanted
     ]
     purged = prune.purge_archived(
@@ -410,7 +409,7 @@ def _run_locked(  # noqa: PLR0913 -- injection points the suite drives
             Path(plan.handoffs_dir),
             [Path(path) for path in plan.handoff_paths],
             now_epoch(),
-            retention_days=plan.retention_days,
+            delete_after=plan.delete_after,
             report=warnings.append,
         )
 

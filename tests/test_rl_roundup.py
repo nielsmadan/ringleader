@@ -211,7 +211,7 @@ def test_a_held_roundup_lock_exits_1(tmp_path, model, capsys):
 def test_roundup_purges_expired_archives(tmp_path, monkeypatch):
     data = tmp_path / "xdg"
     (data / "ringleader").mkdir(parents=True)
-    (data / "ringleader" / "config.json").write_text(json.dumps({"archive_retention_days": 30}))
+    (data / "ringleader" / "config.json").write_text(json.dumps({"archive_delete_after": "30d"}))
     monkeypatch.setenv("XDG_DATA_HOME", str(data))
     monkeypatch.setattr(roundup_cmd, "active_model", lambda cfg, task: None)
     archive = data / "ringleader" / "archive" / "repo"
@@ -238,6 +238,34 @@ def test_roundup_purges_expired_archives(tmp_path, monkeypatch):
 
     assert not jsonl.exists()
     assert _saved(path)["deleted"][0]["reason"] == "purged"
+
+
+@pytest.mark.usefixtures("no_scan")
+def test_the_first_roundup_run_shows_the_notice_and_keeps_expired_archives(
+    tmp_path, monkeypatch, capsys
+):
+    data = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    monkeypatch.setattr(roundup_cmd, "active_model", lambda cfg, task: None)
+    archive = data / "ringleader" / "archive" / "repo"
+    archive.mkdir(parents=True)
+    jsonl = archive / "a.jsonl"
+    jsonl.write_text("t")
+    record = {
+        "sessionId": "a",
+        "archivedAt": "2024-01-01T00:00:00+00:00",
+        "reason": "archived",
+        "archivePath": str(jsonl),
+        "harvestPath": None,
+        "summary": "s",
+        "project": "repo",
+    }
+    path = _write(tmp_path, [], archived=[record])
+
+    assert roundup_cmd.cmd_roundup(["--registry", str(path), "--yes"]) == 0
+
+    assert "purged 12mo after archiving" in capsys.readouterr().out
+    assert jsonl.exists()
 
 
 def test_roundup_archives_a_quiet_session_marked_finish_on_exit(tmp_path, monkeypatch):

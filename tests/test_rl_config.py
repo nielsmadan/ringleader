@@ -39,7 +39,8 @@ def test_config_show_defaults(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "ai: None" in r.stdout
     assert "llm.provider: anthropic" in r.stdout
-    assert "archive.retention_days: 0" in r.stdout
+    assert "archive.compact_after: 4mo" in r.stdout
+    assert "archive.delete_after: 12mo" in r.stdout
     assert "memory.recovery_retention_days: 30" in r.stdout
     assert "memory.codex_sqlite_home: default" in r.stdout
     assert "memory.claude_trust_file: default" in r.stdout
@@ -71,7 +72,6 @@ def test_config_set_and_show_roundtrip(tmp_path):
         "analyze_model": None,
         "llm_provider": "openai",
         "roundup_stale_hours": 8,
-        "archive_retention_days": 0,
         "memory_recovery_retention_days": 30,
         "memory_codex_sqlite_home": None,
         "memory_claude_trust_file": None,
@@ -104,35 +104,64 @@ def test_config_set_invalid_engine_rejected(tmp_path):
     assert not cfg_path.exists()
 
 
-def test_config_set_archive_retention_roundtrip(tmp_path):
+def test_config_set_archive_durations_roundtrip_in_canonical_form(tmp_path):
     env = _env(tmp_path)
 
-    r = _run("config", "set", "archive.retention_days", "30", env=env)
-    assert r.returncode == 0, r.stderr
+    for key, value in (("archive.compact_after", "6mo"), ("archive.delete_after", "2y")):
+        r = _run("config", "set", key, value, env=env)
+        assert r.returncode == 0, r.stderr
 
     r = _run("config", "show", env=env)
-    assert "archive.retention_days: 30" in r.stdout
+    assert "archive.compact_after: 6mo" in r.stdout
+    assert "archive.delete_after: 2y" in r.stdout
     data = json.loads((tmp_path / "ringleader" / "config.json").read_text(encoding="utf-8"))
-    assert data["archive_retention_days"] == 30
+    assert (data["archive_compact_after"], data["archive_delete_after"]) == ("6mo", "2y")
 
 
-def test_config_set_invalid_archive_retention_rejected(tmp_path):
+def test_config_set_invalid_archive_duration_rejected(tmp_path):
     env = _env(tmp_path)
 
-    for bad in ("banana", "-1"):
-        r = _run("config", "set", "archive.retention_days", bad, env=env)
+    for bad in ("banana", "-1", "4", "4m", "1.5w", "0d"):
+        r = _run("config", "set", "archive.delete_after", bad, env=env)
         assert r.returncode == 2, bad
-        assert bad in r.stderr
+        assert "archive.delete_after" in r.stderr and "<n>mo" in r.stderr
     assert not (tmp_path / "ringleader" / "config.json").exists()
 
 
-def test_config_memory_retention_can_expire_immediately_and_archive_can_keep_forever(tmp_path):
+def test_config_set_rejects_compact_not_shorter_than_delete(tmp_path):
     env = _env(tmp_path)
-    for key in ("archive.retention_days", "memory.recovery_retention_days"):
-        r = _run("config", "set", key, "0", env=env)
-        assert r.returncode == 0, r.stderr
+
+    r = _run("config", "set", "archive.compact_after", "12mo", env=env)
+    assert r.returncode == 2
+    assert "must be shorter than" in r.stderr
+    r = _run("config", "set", "archive.delete_after", "3mo", env=env)
+    assert r.returncode == 2
+    assert "must be shorter than" in r.stderr
+    assert not (tmp_path / "ringleader" / "config.json").exists()
+
+
+def test_config_set_never_is_allowed_for_either_duration(tmp_path):
+    env = _env(tmp_path)
+    for key in ("archive.compact_after", "archive.delete_after"):
+        assert _run("config", "set", key, "0", env=env).returncode == 0
     r = _run("config", "show", env=env)
-    assert "archive.retention_days: 0" in r.stdout
+    assert "archive.compact_after: 0" in r.stdout and "archive.delete_after: 0" in r.stdout
+
+
+def test_config_set_retired_archive_retention_days_names_its_replacements(tmp_path):
+    env = _env(tmp_path)
+
+    r = _run("config", "set", "archive.retention_days", "30", env=env)
+
+    assert r.returncode == 2
+    assert "archive.compact_after and archive.delete_after" in r.stderr
+    assert not (tmp_path / "ringleader" / "config.json").exists()
+
+
+def test_config_memory_retention_can_expire_immediately(tmp_path):
+    env = _env(tmp_path)
+    assert _run("config", "set", "memory.recovery_retention_days", "0", env=env).returncode == 0
+    r = _run("config", "show", env=env)
     assert "memory.recovery_retention_days: 0" in r.stdout
     for bad in ("-1", "1.5", "never"):
         r = _run("config", "set", "memory.recovery_retention_days", bad, env=env)

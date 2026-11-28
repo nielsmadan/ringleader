@@ -12,8 +12,9 @@ from textual.widgets import Footer, Header, OptionList, ProgressBar, Static
 
 from ... import lifecycle, overview, prune, registry, resume, revalidate
 from ...agents import source_of
-from ...config import load_config
+from ...config import delete_after_or_never, load_config
 from ...decisions import Outcome, PruneOp
+from ...durations import NEVER
 from ...revalidate import Seen
 from ...roundup import RoundupProgress
 from ...tui.keys import nav_bindings
@@ -113,7 +114,7 @@ class PruneScreen(InboxScreen):
     def __init__(self) -> None:
         super().__init__()
         self._rows: list[dict[str, Any]] = []
-        self._retention_days = 0
+        self._delete_after = NEVER
         self._ticket: int | None = None
         self._progress: RoundupProgress | None = None
         self._result: PruneResult | None = None
@@ -134,7 +135,10 @@ class PruneScreen(InboxScreen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self._retention_days = load_config().archive_retention_days
+        self._delete_after = delete_after_or_never(
+            load_config(),
+            lambda message: self.notify(message, severity="warning", markup=False),
+        )
         self.query_one("#prune-rows", OptionList).focus()
         self.sync()
 
@@ -154,11 +158,7 @@ class PruneScreen(InboxScreen):
         self._rows = prune_rows(view, now_iso, now.timestamp())
         self.query_one("#prune-title", Static).update(Text(prune_title(len(self._rows))))
         purge = self.query_one("#prune-purge", Static)
-        purging = (
-            prune.archive_purge_candidates(view, now_iso, retention_days=self._retention_days)
-            if self._retention_days > 0
-            else []
-        )
+        purging = prune.archive_purge_candidates(view, now_iso, delete_after=self._delete_after)
         purge.update(Text(purge_line(len(purging))))
         purge.display = bool(purging)
         rows = self.query_one("#prune-rows", OptionList)

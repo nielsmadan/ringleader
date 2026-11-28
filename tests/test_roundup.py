@@ -6,6 +6,7 @@ import time
 import pytest
 from ringleader import registry, stateio
 from ringleader import roundup as roundup_api
+from ringleader.durations import Duration, parse_duration
 from ringleader.revalidate import Seen
 from ringleader.sources.base import stat_fingerprint
 
@@ -99,7 +100,10 @@ def _add(path, thread):
     registry.mutate_registry(path, lambda reg: reg["threads"].append(thread))
 
 
-def _plan(path, model=None, *, retention_days=30, concurrency=None):
+THIRTY_DAYS = Duration(30, "d")
+
+
+def _plan(path, model=None, *, delete_after=THIRTY_DAYS, concurrency=None):
     return roundup_api.plan_roundup(
         path,
         registry.load_registry(path),
@@ -107,7 +111,7 @@ def _plan(path, model=None, *, retention_days=30, concurrency=None):
         scan_note="(scanning… 3 new)",
         model=model,
         now_epoch=time.time(),
-        retention_days=retention_days,
+        delete_after=delete_after,
         concurrency=concurrency,
     )
 
@@ -209,7 +213,7 @@ def test_describe_plan_names_the_model_a_read_only_run_would_use(tmp_path):
         scan_note=None,
         model=None,
         now_epoch=time.time(),
-        retention_days=30,
+        delete_after=parse_duration("30d"),
         read_only_model=FakeModel(),
     )
     assert roundup_api.describe_plan(plan)[-1] == (
@@ -508,7 +512,7 @@ def test_plan_roundup_leaves_out_sessions_of_unavailable_sources(tmp_path):
         scan_note=None,
         model=FakeModel(),
         now_epoch=time.time(),
-        retention_days=0,
+        delete_after=parse_duration("0"),
         unavailable_sources=frozenset({"claude-code"}),
     )
 
@@ -579,7 +583,7 @@ def test_roundup_plans_and_purges_handoff_exports_past_retention(tmp_path):
         scan_note=None,
         model=None,
         now_epoch=time.time(),
-        retention_days=30,
+        delete_after=parse_duration("30d"),
         handoffs_dir=handoffs,
     )
 
@@ -603,7 +607,7 @@ def test_roundup_keeps_handoff_exports_when_retention_is_off(tmp_path):
         scan_note=None,
         model=None,
         now_epoch=time.time(),
-        retention_days=0,
+        delete_after=parse_duration("0"),
         handoffs_dir=handoffs,
     )
 

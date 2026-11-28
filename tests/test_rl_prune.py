@@ -236,14 +236,16 @@ def _write_reg_full(tmp_path, threads, archived):
     return p
 
 
-def _write_config(tmp_path, days):
+def _write_config(tmp_path, delete_after):
     d = tmp_path / "xdg" / "ringleader"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "config.json").write_text(json.dumps({"archive_retention_days": days}), encoding="utf-8")
+    (d / "config.json").write_text(
+        json.dumps({"archive_delete_after": delete_after}), encoding="utf-8"
+    )
 
 
 def test_archive_preview_lists_and_deletes_nothing(tmp_path):
-    _write_config(tmp_path, 30)
+    _write_config(tmp_path, "30d")
     jsonl = _archive_files(tmp_path, "repo", "arch1")
     reg = _write_reg_full(tmp_path, [], [_archived_rec("arch1", jsonl, _OLD_ARCHIVE)])
 
@@ -256,7 +258,7 @@ def test_archive_preview_lists_and_deletes_nothing(tmp_path):
 
 
 def test_archive_delete_purges_files_and_flips_tombstone(tmp_path):
-    _write_config(tmp_path, 30)
+    _write_config(tmp_path, "30d")
     jsonl = _archive_files(tmp_path, "repo", "arch1")
     reg = _write_reg_full(tmp_path, [], [_archived_rec("arch1", jsonl, _OLD_ARCHIVE)])
 
@@ -271,8 +273,8 @@ def test_archive_delete_purges_files_and_flips_tombstone(tmp_path):
     assert ts["archivedAt"] == _OLD_ARCHIVE  # archive date preserved
 
 
-def test_archive_retention_unset_lists_nothing(tmp_path):
-    # no config written -> archive_retention_days defaults to 0
+def test_archive_delete_after_never_lists_nothing(tmp_path):
+    _write_config(tmp_path, "0")
     jsonl = _archive_files(tmp_path, "repo", "arch1")
     reg = _write_reg_full(tmp_path, [], [_archived_rec("arch1", jsonl, _OLD_ARCHIVE)])
 
@@ -283,7 +285,7 @@ def test_archive_retention_unset_lists_nothing(tmp_path):
 
 
 def test_archive_delete_tolerates_missing_files(tmp_path):
-    _write_config(tmp_path, 30)
+    _write_config(tmp_path, "30d")
     missing = _archive_root(tmp_path) / "repo" / "gone.jsonl"  # never created
     reg = _write_reg_full(tmp_path, [], [_archived_rec("gone", missing, _OLD_ARCHIVE)])
 
@@ -294,7 +296,7 @@ def test_archive_delete_tolerates_missing_files(tmp_path):
 
 
 def test_prune_reports_both_live_and_archived(tmp_path):
-    _write_config(tmp_path, 30)
+    _write_config(tmp_path, "30d")
     t = _thread(tmp_path, "live", size_bytes=100)
     jsonl = _archive_files(tmp_path, "repo", "arch1")
     reg = _write_reg_full(tmp_path, [t], [_archived_rec("arch1", jsonl, _OLD_ARCHIVE)])
@@ -306,7 +308,7 @@ def test_prune_reports_both_live_and_archived(tmp_path):
 
 
 def test_archive_project_scope_limits_purge(tmp_path):
-    _write_config(tmp_path, 30)
+    _write_config(tmp_path, "30d")
     a = _archive_files(tmp_path, "repo-a", "arch-a")
     b = _archive_files(tmp_path, "repo-b", "arch-b")
     reg = _write_reg_full(
@@ -575,7 +577,7 @@ def _handoffs(tmp_path):
 
 
 def test_handoff_exports_past_retention_are_previewed_and_kept(tmp_path):
-    _write_config(tmp_path, 30)
+    _write_config(tmp_path, "30d")
     old, fresh = _handoffs(tmp_path)
     reg = _write_reg_full(tmp_path, [], [])
 
@@ -588,7 +590,7 @@ def test_handoff_exports_past_retention_are_previewed_and_kept(tmp_path):
 
 
 def test_delete_removes_handoff_exports_past_retention(tmp_path):
-    _write_config(tmp_path, 30)
+    _write_config(tmp_path, "30d")
     old, fresh = _handoffs(tmp_path)
     reg = _write_reg_full(tmp_path, [], [])
 
@@ -606,3 +608,57 @@ def test_handoff_exports_stay_when_retention_is_off(tmp_path):
 
     assert "nothing to prune" in r.stdout
     assert old.exists()
+
+
+def test_first_preview_names_the_default_purge_once(tmp_path):
+    reg = _write_reg_full(tmp_path, [], [])
+
+    first = _run(reg)
+    second = _run(reg)
+
+    assert "purged 12mo after archiving" in first.stdout
+    assert "purged 12mo" not in second.stdout
+    assert "nothing to prune" in second.stdout
+
+
+def test_the_first_delete_run_shows_the_notice_and_keeps_the_archive(tmp_path):
+    jsonl = _archive_files(tmp_path, "repo", "arch1")
+    reg = _write_reg_full(
+        tmp_path, [], [_archived_rec("arch1", jsonl, "2024-01-01T00:00:00+00:00")]
+    )
+
+    first = _run(reg, "--delete", stdin="y\n")
+    kept = jsonl.exists()
+    preview = _run(reg)
+    _run(reg, "--delete", stdin="y\n")
+
+    assert "purged 12mo after archiving" in first.stdout
+    assert kept
+    assert "1 archived session(s) past retention" in preview.stdout
+    assert not jsonl.exists()
+
+
+def test_an_invalid_delete_after_is_reported_and_skips_the_archive_purge(tmp_path):
+    _write_config(tmp_path, "soon")
+    jsonl = _archive_files(tmp_path, "repo", "arch1")
+    reg = _write_reg_full(tmp_path, [], [_archived_rec("arch1", jsonl, _OLD_ARCHIVE)])
+
+    r = _run(reg, "--delete", stdin="y\n")
+
+    assert "archive.delete_after" in r.stderr and "nothing to prune" in r.stdout
+    assert jsonl.exists()
+
+
+def test_a_legacy_archived_row_is_purged_through_its_slug_dir(tmp_path):
+    _write_config(tmp_path, "30d")
+    jsonl = _archive_files(tmp_path, "repo", "arch1")
+    legacy = {
+        **_archived_rec("arch1", jsonl, _OLD_ARCHIVE),
+        "archivePath": "/gone/archive/repo/arch1.jsonl",
+    }
+    reg = _write_reg_full(tmp_path, [], [legacy])
+
+    r = _run(reg, "--delete", stdin="y\n")
+
+    assert "purged 1 archived" in r.stdout
+    assert not jsonl.exists()

@@ -6,7 +6,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import namefilter, registry
-from ..config import USAGE_DEFAULTS, Config, key_preset, load_config, save_config, usage_preference
+from ..config import (
+    USAGE_DEFAULTS,
+    Config,
+    check_order,
+    key_preset,
+    load_config,
+    save_config,
+    usage_preference,
+)
+from ..durations import parse_duration
 from ..models import active_model, describe
 from . import default_registry
 
@@ -16,10 +25,11 @@ _MEMORY_PATHS = {
     "memory.codex_sqlite_home": "memory_codex_sqlite_home",
     "memory.claude_trust_file": "memory_claude_trust_file",
 }
-_RETENTION_FIELDS = {
-    "archive.retention_days": "archive_retention_days",
-    "memory.recovery_retention_days": "memory_recovery_retention_days",
+_ARCHIVE_DURATIONS = {
+    "archive.compact_after": "archive_compact_after",
+    "archive.delete_after": "archive_delete_after",
 }
+_REPLACED_KEYS = {"archive.retention_days": "archive.compact_after and archive.delete_after"}
 
 
 def cmd_config(argv: list[str]) -> int:
@@ -42,7 +52,8 @@ def _show() -> int:
     print(f"enrich.model: {cfg.enrich_model or 'default'}")
     print(f"analyze.model: {cfg.analyze_model or 'default'}")
     print(f"llm.provider: {cfg.llm_provider}")
-    print(f"archive.retention_days: {cfg.archive_retention_days}")
+    print(f"archive.compact_after: {cfg.archive_compact_after}")
+    print(f"archive.delete_after: {cfg.archive_delete_after}")
     print(f"memory.recovery_retention_days: {cfg.memory_recovery_retention_days}")
     for label, field in _MEMORY_PATHS.items():
         print(f"{label}: {getattr(cfg, field) or 'default'}")
@@ -62,15 +73,30 @@ def _show() -> int:
     return 0
 
 
-def _retention_days(key: str, value: str) -> int:
+def _retention_days(value: str) -> int:
     try:
         days = int(value)
     except ValueError:
         days = -1
     if days < 0:
-        zero = "keep forever" if key == "archive.retention_days" else "expire on completed removal"
-        raise ValueError(f"invalid value '{value}' (must be a non-negative integer; 0 = {zero})")
+        raise ValueError(
+            f"invalid value '{value}' (must be a non-negative integer; "
+            "0 = expire on completed removal)"
+        )
     return days
+
+
+def _archive_duration(cfg: Config, key: str, value: str) -> None:
+    duration = parse_duration(value)
+    other_key = next(k for k in _ARCHIVE_DURATIONS if k != key)
+    try:
+        other = parse_duration(getattr(cfg, _ARCHIVE_DURATIONS[other_key]))
+    except ValueError:
+        other = None
+    if other is not None:
+        compact, delete = (duration, other) if key == "archive.compact_after" else (other, duration)
+        check_order(compact, delete)
+    setattr(cfg, _ARCHIVE_DURATIONS[key], str(duration))
 
 
 def _memory_path(value: str) -> str | None:
@@ -88,8 +114,10 @@ def _memory_path(value: str) -> str | None:
 def _set_storage(cfg: Config, key: str, value: str) -> None:
     if key in _MEMORY_PATHS:
         setattr(cfg, _MEMORY_PATHS[key], _memory_path(value))
+    elif key in _ARCHIVE_DURATIONS:
+        _archive_duration(cfg, key, value)
     else:
-        setattr(cfg, _RETENTION_FIELDS[key], _retention_days(key, value))
+        cfg.memory_recovery_retention_days = _retention_days(value)
 
 
 def _set_preference(cfg: Config, key: str, value: str) -> None:
@@ -135,7 +163,12 @@ def _set(args: list[str]) -> int:
         cfg.analyze_model = None if value == "default" else value
     elif key == "llm.provider":
         cfg.llm_provider = value
-    elif key in _RETENTION_FIELDS or key in _MEMORY_PATHS:
+    elif key in _REPLACED_KEYS:
+        print(f"rl config set: {key} was replaced by {_REPLACED_KEYS[key]}", file=sys.stderr)
+        return 2
+    elif (
+        key in _ARCHIVE_DURATIONS or key in _MEMORY_PATHS or key == "memory.recovery_retention_days"
+    ):
         try:
             _set_storage(cfg, key, value)
         except ValueError as exc:
@@ -150,7 +183,7 @@ def _set(args: list[str]) -> int:
     else:
         print(f"rl config set: unknown key '{key}'", file=sys.stderr)
         return 2
-    save_config(cfg)
+    save_config(cfg, pinned=[_ARCHIVE_DURATIONS[key]] if key in _ARCHIVE_DURATIONS else [])
     return 0
 
 

@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Final, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
+from .durations import NEVER, Duration, approximate_days, parse_duration
 from .paths import config_path
+from .stateio import atomic_write_text
 
 type KeyPreset = Literal["vim", "circus"]
 KEY_PRESETS: Final[tuple[KeyPreset, ...]] = get_args(KeyPreset.__value__)
 MAX_USAGE_CACHE_SECONDS = 3600
+DEFAULT_COMPACT_AFTER: Final = "4mo"
+DEFAULT_DELETE_AFTER: Final = "12mo"
+DELETE_NOTICE_KEY: Final = "archive_delete_default_notice_shown"
 
 
 @dataclass
@@ -21,7 +27,8 @@ class Config:
     analyze_model: str | None = None
     llm_provider: str = "anthropic"
     roundup_stale_hours: int = 8
-    archive_retention_days: int = 0  # 0 = keep archived sessions forever
+    archive_compact_after: str = DEFAULT_COMPACT_AFTER
+    archive_delete_after: str = DEFAULT_DELETE_AFTER
     memory_recovery_retention_days: int = 30
     memory_codex_sqlite_home: str | None = None
     memory_claude_trust_file: str | None = None
@@ -62,6 +69,32 @@ def key_preset(value: object) -> KeyPreset:
     return preset
 
 
+def _legacy_delete_after(data: dict[str, Any]) -> str | None:
+    legacy_days = data.get("archive_retention_days", 0)
+    if type(legacy_days) is int and legacy_days > 0:
+        return str(Duration(legacy_days, "d"))
+    return None
+
+
+def _delete_after(data: dict[str, Any]) -> str:
+    if "archive_delete_after" in data:
+        return str(data["archive_delete_after"])
+    return _legacy_delete_after(data) or DEFAULT_DELETE_AFTER
+
+
+def _compact_after(data: dict[str, Any], delete_after: str) -> str:
+    if "archive_compact_after" in data:
+        return str(data["archive_compact_after"])
+    try:
+        limit = parse_duration(delete_after)
+    except ValueError:
+        return DEFAULT_COMPACT_AFTER
+    default = parse_duration(DEFAULT_COMPACT_AFTER)
+    if not limit.never and approximate_days(default) >= approximate_days(limit):
+        return str(NEVER)
+    return DEFAULT_COMPACT_AFTER
+
+
 def load_config(path: Path | None = None) -> Config:
     p = Path(path) if path is not None else config_path()
     if not p.exists():
@@ -70,6 +103,7 @@ def load_config(path: Path | None = None) -> Config:
     ai = data.get("ai", data.get("backend"))  # back-compat: the key was once "backend"
     if ai == "api":  # back-compat: the "api" engine was renamed to "llm"
         ai = "llm"
+    delete_after = _delete_after(data)
     return Config(
         ai=ai,
         model=data.get("model"),
@@ -78,7 +112,8 @@ def load_config(path: Path | None = None) -> Config:
         analyze_model=data.get("analyze_model"),
         llm_provider=data.get("llm_provider", data.get("api_provider", "anthropic")),
         roundup_stale_hours=data.get("roundup_stale_hours", 8),
-        archive_retention_days=data.get("archive_retention_days", 0),
+        archive_compact_after=_compact_after(data, delete_after),
+        archive_delete_after=delete_after,
         memory_recovery_retention_days=data.get("memory_recovery_retention_days", 30),
         memory_codex_sqlite_home=data.get("memory_codex_sqlite_home"),
         memory_claude_trust_file=data.get("memory_claude_trust_file"),
@@ -90,7 +125,86 @@ def load_config(path: Path | None = None) -> Config:
     )
 
 
-def save_config(cfg: Config, path: Path | None = None) -> None:
+def _read_object(p: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_config(cfg: Config, path: Path | None = None, *, pinned: Iterable[str] = ()) -> None:
     p = Path(path) if path is not None else config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(asdict(cfg), indent=2) + "\n", encoding="utf-8")
+    existing = _read_object(p)
+    delete_after = _delete_after(existing)
+    derived = {
+        "archive_delete_after": delete_after,
+        "archive_compact_after": _compact_after(existing, delete_after),
+    }
+    fields = {
+        k: v
+        for k, v in asdict(cfg).items()
+        if k not in derived or k in existing or k in pinned or v != derived[k]
+    }
+    merged = {**existing, **fields}
+    atomic_write_text(p, json.dumps(merged, indent=2) + "\n")
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionPolicy:
+    compact_after: Duration
+    delete_after: Duration
+
+
+def check_order(compact_after: Duration, delete_after: Duration) -> None:
+    if (
+        not compact_after.never
+        and not delete_after.never
+        and approximate_days(compact_after) >= approximate_days(delete_after)
+    ):
+        raise ValueError(
+            f"archive.compact_after ({compact_after}) must be shorter than "
+            f"archive.delete_after ({delete_after})"
+        )
+
+
+def _duration_setting(key: str, value: object) -> Duration:
+    try:
+        return parse_duration(value if isinstance(value, str) else f"{value!r}")
+    except ValueError as error:
+        raise ValueError(f"{key}: {error}") from error
+
+
+def retention_policy(cfg: Config) -> RetentionPolicy:
+    compact_after = _duration_setting("archive.compact_after", cfg.archive_compact_after)
+    delete_after = _duration_setting("archive.delete_after", cfg.archive_delete_after)
+    check_order(compact_after, delete_after)
+    return RetentionPolicy(compact_after, delete_after)
+
+
+def delete_after_or_never(cfg: Config, report: Callable[[str], None]) -> Duration:
+    try:
+        return _duration_setting("archive.delete_after", cfg.archive_delete_after)
+    except ValueError as error:
+        report(f"{error}; skipping the archive purge")
+        return NEVER
+
+
+def delete_default_notice(path: Path | None = None) -> str | None:
+    p = Path(path) if path is not None else config_path()
+    data = _read_object(p)
+    if data.get(DELETE_NOTICE_KEY) or "archive_delete_after" in data:
+        return None
+    if _legacy_delete_after(data) is not None:
+        return None
+    return (
+        f"note: archived sessions are now purged {DEFAULT_DELETE_AFTER} after archiving "
+        "(rl config set archive.delete_after 0 keeps them forever)"
+    )
+
+
+def acknowledge_delete_default_notice(path: Path | None = None) -> None:
+    p = Path(path) if path is not None else config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(p, json.dumps({**_read_object(p), DELETE_NOTICE_KEY: True}, indent=2) + "\n")

@@ -8,7 +8,9 @@ from typing import Any
 
 from . import registry, scanner
 from .agents import source_of
+from .archive_paths import archive_file
 from .compressed import other_form
+from .paths import archive_root
 from .sources.base import IndexUpdate
 
 GRACE_SECONDS = 120
@@ -133,7 +135,7 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
         "file": original,
     }
     scanner.filesystem_path(thread, "unarchive")
-    src = Path(ts["archivePath"])
+    src = archive_file(ts, archive_root()) or Path(ts["archivePath"])
     dest = Path(original)
     if taken := next((p for p in (dest, other_form(dest)) if p and p.exists()), None):
         raise RuntimeError(f"{taken} already exists — not overwriting")

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from ringleader import registry
+from ringleader.durations import NEVER, Duration
 from ringleader.prune import (
     DEFAULT_MAX_TURNS,
     DELETE_BATCH,
@@ -117,20 +118,20 @@ def _reg_ts(archived):
     return {"version": 1, "lastScan": NOW, "threads": [], "archived": archived, "deleted": []}
 
 
-def test_archive_purge_disabled_when_retention_zero():
+def test_archive_purge_disabled_when_delete_after_is_never():
     reg = _reg_ts([_archived_ts("a", ANCIENT)])
-    assert archive_purge_candidates(reg, NOW, retention_days=0) == []
+    assert archive_purge_candidates(reg, NOW, delete_after=NEVER) == []
 
 
 def test_archive_purge_boundary_exactly_retention_included():
     reg = _reg_ts([_archived_ts("a", OLD)])  # exactly 7 days before NOW
-    got = archive_purge_candidates(reg, NOW, retention_days=7)
+    got = archive_purge_candidates(reg, NOW, delete_after=Duration(7, "d"))
     assert [ts["sessionId"] for ts in got] == ["a"]
 
 
 def test_archive_purge_recent_excluded():
     reg = _reg_ts([_archived_ts("a", RECENT)])  # 2 days before NOW
-    assert archive_purge_candidates(reg, NOW, retention_days=7) == []
+    assert archive_purge_candidates(reg, NOW, delete_after=Duration(7, "d")) == []
 
 
 def test_archive_purge_only_considers_archived_records():
@@ -141,7 +142,7 @@ def test_archive_purge_only_considers_archived_records():
         {"sessionId": "pruned", "reason": "prune", "deletedAt": OLD},
         {"sessionId": "gced", "reason": "gc", "deletedAt": OLD},
     ]
-    got = archive_purge_candidates(reg, NOW, retention_days=7)
+    got = archive_purge_candidates(reg, NOW, delete_after=Duration(7, "d"))
     assert [ts["sessionId"] for ts in got] == ["a"]
 
 
@@ -152,7 +153,7 @@ def test_archive_purge_skips_missing_or_unparseable_date():
             _archived_ts("bad-date", "not-a-timestamp"),
         ]
     )
-    assert archive_purge_candidates(reg, NOW, retention_days=1) == []
+    assert archive_purge_candidates(reg, NOW, delete_after=Duration(1, "d")) == []
 
 
 def test_purge_archived_deletes_files_and_flips_tombstone(tmp_path):
@@ -186,10 +187,15 @@ def test_purge_archived_is_idempotent(tmp_path):
     reg = _reg_ts([ts])
 
     purge_archived(
-        reg, archive_purge_candidates(reg, NOW, retention_days=7), NOW, archive_root_path=str(root)
+        reg,
+        archive_purge_candidates(reg, NOW, delete_after=Duration(7, "d")),
+        NOW,
+        archive_root_path=str(root),
     )
 
-    assert archive_purge_candidates(reg, NOW, retention_days=7) == []  # reason now "purged"
+    assert (
+        archive_purge_candidates(reg, NOW, delete_after=Duration(7, "d")) == []
+    )  # reason now "purged"
 
 
 def test_purge_archived_tolerates_already_gone_files(tmp_path):
@@ -351,19 +357,22 @@ def _handoff_dir(tmp_path):
 def test_handoff_candidates_are_markdown_exports_older_than_retention(tmp_path):
     d, old = _handoff_dir(tmp_path)
     now = time.time()
-    assert handoff_purge_candidates(d, now, retention_days=30) == [old]
-    assert handoff_purge_candidates(d, now, retention_days=0) == []
-    assert handoff_purge_candidates(tmp_path / "missing", now, retention_days=30) == []
+    assert handoff_purge_candidates(d, now, delete_after=Duration(30, "d")) == [old]
+    assert handoff_purge_candidates(d, now, delete_after=NEVER) == []
+    assert handoff_purge_candidates(tmp_path / "missing", now, delete_after=Duration(30, "d")) == []
 
 
 def test_purging_handoffs_rechecks_age_and_stays_inside_the_directory(tmp_path):
     d, _ = _handoff_dir(tmp_path)
     outside = _file(tmp_path / "elsewhere.md", age_days=40)
     rewritten = _file(d / "c-3.md", age_days=40)
-    candidates = [*handoff_purge_candidates(d, time.time(), retention_days=30), outside]
+    candidates = [
+        *handoff_purge_candidates(d, time.time(), delete_after=Duration(30, "d")),
+        outside,
+    ]
     _file(rewritten)
 
-    purged = purge_handoffs(d, candidates, time.time(), retention_days=30)
+    purged = purge_handoffs(d, candidates, time.time(), delete_after=Duration(30, "d"))
 
     assert purged == 1
     assert sorted(p.name for p in d.iterdir()) == ["b-2.md", "c-3.md", "notes.txt"]
@@ -418,15 +427,15 @@ def test_an_aged_symlinked_handoff_is_neither_a_candidate_nor_purged(tmp_path):
     when = time.time() - 40 * 86_400
     os.utime(link, (when, when), follow_symlinks=False)
 
-    assert handoff_purge_candidates(d, time.time(), retention_days=30) == []
-    assert purge_handoffs(d, [link], time.time(), retention_days=30) == 0
+    assert handoff_purge_candidates(d, time.time(), delete_after=Duration(30, "d")) == []
+    assert purge_handoffs(d, [link], time.time(), delete_after=Duration(30, "d")) == 0
     assert (link.is_symlink(), target.read_text()) == (True, "target")
 
 
 def test_purging_handoffs_with_retention_off_deletes_nothing(tmp_path):
     d, old = _handoff_dir(tmp_path)
 
-    assert purge_handoffs(d, [old], time.time(), retention_days=0) == 0
+    assert purge_handoffs(d, [old], time.time(), delete_after=NEVER) == 0
     assert old.exists()
 
 
@@ -443,3 +452,76 @@ def test_purge_archived_deletes_a_compressed_rollout_and_its_summary(tmp_path):
     n = purge_archived(reg, [ts], NOW, archive_root_path=str(tmp_path / "archive"))
 
     assert (n, packed.exists(), summary.exists(), ts["purgedAt"]) == (1, False, False, NOW)
+
+
+def _legacy_row(sid, name=None):
+    return {
+        "sessionId": sid,
+        "archivedAt": OLD,
+        "archivePath": f"/gone/session-tracker/archive/repo/{name or sid + '.jsonl'}",
+        "harvestPath": None,
+    }
+
+
+def test_purging_a_legacy_row_deletes_the_files_under_the_archive_root(tmp_path):
+    root = tmp_path / "archive"
+    slug = root / "repo"
+    slug.mkdir(parents=True)
+    (slug / "a.jsonl").write_text("x")
+    (slug / "a.md").write_text("summary")
+    row = _legacy_row("a")
+    reg = _reg_ts([row])
+
+    n = purge_archived(reg, [row], NOW, archive_root_path=str(root))
+
+    assert n == 1 and row["reason"] == "purged"
+    assert not slug.exists()
+
+
+def test_purging_a_zst_archive_removes_the_jsonl_md_summary(tmp_path):
+    root = tmp_path / "archive"
+    slug = root / "repo"
+    slug.mkdir(parents=True)
+    (slug / "a.jsonl.zst").write_text("x")
+    (slug / "a.jsonl.md").write_text("summary")
+    row = _legacy_row("a", "a.jsonl.zst")
+
+    purge_archived(_reg_ts([row]), [row], NOW, archive_root_path=str(root))
+
+    assert not slug.exists()
+
+
+def test_purging_skips_a_path_outside_the_archive_root(tmp_path):
+    root = tmp_path / "archive"
+    root.mkdir()
+    outside = tmp_path / "elsewhere" / "a.jsonl"
+    outside.parent.mkdir()
+    outside.write_text("x")
+    row = {**_legacy_row("a"), "archivePath": str(outside)}
+    messages = []
+
+    n = purge_archived(
+        _reg_ts([row]), [row], NOW, archive_root_path=str(root), report=messages.append
+    )
+
+    assert n == 0 and outside.exists() and len(messages) == 1
+
+
+def test_archive_purge_uses_calendar_months():
+    reg = _reg_ts([_archived_ts("a", "2025-11-30T00:00:00+00:00")])
+
+    due = archive_purge_candidates(
+        reg, "2026-11-30T00:00:00+00:00", delete_after=Duration(12, "mo")
+    )
+    early = archive_purge_candidates(
+        reg, "2026-11-29T23:59:59+00:00", delete_after=Duration(12, "mo")
+    )
+
+    assert [ts["sessionId"] for ts in due] == ["a"] and early == []
+
+
+def test_handoff_candidates_follow_a_month_duration(tmp_path):
+    d, old = _handoff_dir(tmp_path)  # 40 days old
+
+    assert handoff_purge_candidates(d, time.time(), delete_after=Duration(1, "mo")) == [old]
+    assert handoff_purge_candidates(d, time.time(), delete_after=Duration(2, "mo")) == []

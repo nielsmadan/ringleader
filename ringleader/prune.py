@@ -5,20 +5,22 @@ import shutil
 import stat
 import sys
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import overview, registry, revalidate, scanner
 from .agents import source_of
+from .archive_paths import archive_file
 from .batch import Txn, apply_batch, no_presence, run_batch
 from .compressed import is_transcript
+from .durations import Duration, cutoff, is_past
 from .progress import CancelCheck, never_cancelled
 from .revalidate import PresenceProbe
 
 DEFAULT_OLDER_THAN_DAYS = 7
 DEFAULT_MAX_TURNS = 12
 DELETE_BATCH = 25
-_SECONDS_PER_DAY = 86_400
 
 type SkipHandler = Callable[[dict[str, Any], str], None]
 type Guard = Callable[[dict[str, Any], PresenceProbe], str | None]
@@ -170,22 +172,14 @@ def delete_sessions(  # noqa: PLR0913 -- injection points the suite drives
 
 
 def archive_purge_candidates(
-    reg: dict[str, Any], now_iso: str, *, retention_days: int
+    reg: dict[str, Any], now_iso: str, *, delete_after: Duration
 ) -> list[dict[str, Any]]:
-    if retention_days <= 0:
+    if delete_after.never:
         return []
-    out: list[dict[str, Any]] = []
-    for ts in reg.get("archived", []):
-        archived = ts.get("archivedAt")
-        if not archived:
-            continue
-        try:
-            aged_out = overview.age_days(archived, now_iso) >= retention_days
-        except ValueError:
-            continue  # unparseable timestamp -> never ages out (safe direction)
-        if aged_out:
-            out.append(ts)
-    return out
+    now = overview.parse_instant(now_iso)
+    return [
+        ts for ts in reg.get("archived", []) if is_past(ts.get("archivedAt"), now, delete_after)
+    ]
 
 
 def purge_archived(
@@ -212,7 +206,8 @@ def purge_archived(
             except RuntimeError as error:
                 report(f"skipped archived {ts['sessionId']}: {error}")
                 continue
-            rp = Path(archive_path).resolve()
+            located = archive_file(ts, root)
+            rp = (located if located is not None else Path(archive_path)).resolve()
             # Never delete outside the archive tree: registry.json is hand-editable,
             # and these deletes are irreversible last-copy data.
             if not rp.is_relative_to(root) or not is_transcript(rp):
@@ -236,20 +231,23 @@ def purge_archived(
     return purged
 
 
-def _expired_handoff(directory: Path, path: Path, now_epoch: float, *, retention_days: int) -> bool:
-    if retention_days <= 0 or path.parent != directory or path.suffix != ".md":
+def _expired_handoff(
+    directory: Path, path: Path, now_epoch: float, *, delete_after: Duration
+) -> bool:
+    limit = cutoff(datetime.fromtimestamp(now_epoch, UTC), delete_after)
+    if limit is None or path.parent != directory or path.suffix != ".md":
         return False
     try:
         st = path.lstat()
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and st.st_mtime < now_epoch - retention_days * _SECONDS_PER_DAY
+    return stat.S_ISREG(st.st_mode) and st.st_mtime < limit.timestamp()
 
 
 def handoff_purge_candidates(
-    directory: Path, now_epoch: float, *, retention_days: int
+    directory: Path, now_epoch: float, *, delete_after: Duration
 ) -> list[Path]:
-    if retention_days <= 0:
+    if delete_after.never:
         return []
     try:
         entries = sorted(directory.iterdir())
@@ -258,7 +256,7 @@ def handoff_purge_candidates(
     return [
         path
         for path in entries
-        if _expired_handoff(directory, path, now_epoch, retention_days=retention_days)
+        if _expired_handoff(directory, path, now_epoch, delete_after=delete_after)
     ]
 
 
@@ -267,12 +265,12 @@ def purge_handoffs(
     candidates: Sequence[Path],
     now_epoch: float,
     *,
-    retention_days: int,
+    delete_after: Duration,
     report: Callable[[str], None] = _warn,
 ) -> int:
     purged = 0
     for path in candidates:
-        if not _expired_handoff(directory, path, now_epoch, retention_days=retention_days):
+        if not _expired_handoff(directory, path, now_epoch, delete_after=delete_after):
             continue
         try:
             path.unlink()

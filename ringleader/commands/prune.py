@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from .. import overview, projects, prune, registry, scanner
-from ..config import load_config
+from ..config import (
+    acknowledge_delete_default_notice,
+    delete_after_or_never,
+    delete_default_notice,
+    load_config,
+)
+from ..durations import NEVER, Duration
 from ..paths import archive_root, handoffs_dir
 from ..sources.base import NormalizedSession
 from . import default_registry
@@ -107,7 +113,7 @@ def _report_candidates(cands: list[dict[str, Any]], now: str, total: int) -> Non
     print(f"\n{len(cands)} sessions, {overview.human_size(total)}")
 
 
-def _report_archived(arch: list[dict[str, Any]], now: str, retention: int) -> None:
+def _report_archived(arch: list[dict[str, Any]], now: str, retention: Duration) -> None:
     arch.sort(key=lambda ts: ts.get("archivedAt") or "")
     for ts in arch:
         archived_at = ts.get("archivedAt")
@@ -116,17 +122,27 @@ def _report_archived(arch: list[dict[str, Any]], now: str, retention: int) -> No
         age = round(overview.age_days(archived_at, now))
         print(
             f"  archived {archived_at[:10]}  {ts.get('project') or '(unknown)'}"
-            f"  {ts['sessionId'][:8]}  ({age}d, past {retention}d retention)"
+            f"  {ts['sessionId'][:8]}  ({age}d, past {retention} retention)"
         )
-    print(f"\n{len(arch)} archived session(s) past retention (archive.retention_days={retention})")
+    print(f"\n{len(arch)} archived session(s) past retention (archive.delete_after={retention})")
 
 
-def _report_handoffs(handoffs: list[Path], retention: int) -> None:
+def _report_handoffs(handoffs: list[Path], retention: Duration) -> None:
     for path in handoffs:
         print(f"  handoff {path.name}")
-    print(
-        f"\n{len(handoffs)} handoff export(s) past retention (archive.retention_days={retention})"
-    )
+    print(f"\n{len(handoffs)} handoff export(s) past retention (archive.delete_after={retention})")
+
+
+def _after_notice(retention: Duration, *, deleting: bool) -> Duration:
+    notice = delete_default_notice()
+    if notice is None:
+        return retention
+    print(notice)
+    if not deleting:
+        acknowledge_delete_default_notice()
+        return retention
+    print("skipping the archive purge until a preview has shown it", file=sys.stderr)
+    return NEVER
 
 
 def cmd_prune(argv: list[str]) -> int:
@@ -166,8 +182,10 @@ def cmd_prune(argv: list[str]) -> int:
     if args.project:
         cands = projects.filter_by_projects(cands, args.project)
 
-    retention = load_config().archive_retention_days
-    arch = prune.archive_purge_candidates(reg, now, retention_days=retention)
+    cfg = load_config()
+    retention = delete_after_or_never(cfg, lambda message: print(message, file=sys.stderr))
+    retention = _after_notice(retention, deleting=args.delete)
+    arch = prune.archive_purge_candidates(reg, now, delete_after=retention)
     if args.project:
         arch = projects.filter_by_projects(arch, args.project)
 
@@ -175,7 +193,7 @@ def cmd_prune(argv: list[str]) -> int:
     handoffs = (
         []
         if args.project
-        else prune.handoff_purge_candidates(handoffs_dir(), time.time(), retention_days=retention)
+        else prune.handoff_purge_candidates(handoffs_dir(), time.time(), delete_after=retention)
     )
 
     if not cands and not arch and not stubs and not handoffs:
@@ -217,7 +235,7 @@ def cmd_prune(argv: list[str]) -> int:
     purged = prune.purge_archived(reg, arch, now, archive_root_path=str(archive_root()))
     removed_stubs = _delete_stubs(stubs)
     removed_handoffs = prune.purge_handoffs(
-        handoffs_dir(), handoffs, time.time(), retention_days=retention
+        handoffs_dir(), handoffs, time.time(), delete_after=retention
     )
     skipped = len(cands) - deleted
     registry.commit_registry(args.registry, reg)

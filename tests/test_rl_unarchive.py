@@ -227,3 +227,22 @@ def test_unarchive_refuses_when_the_transcript_is_back_in_its_other_form(tmp_pat
     assert r.returncode == 1
     assert f"{compressed} already exists" in r.stderr
     assert compressed.read_bytes() == b"newer copy"
+
+
+def test_restore_finds_a_legacy_archive_path_under_the_current_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    stored = tmp_path / "xdg" / "ringleader" / "archive" / "proj" / "s2.jsonl"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("{}\n")
+    original = tmp_path / "proj" / "s2.jsonl"
+    ts = {
+        "sessionId": "s2",
+        "source": "claude-code",
+        "archivePath": "/gone/session-tracker/archive/proj/s2.jsonl",
+        "originalPath": str(original),
+    }
+    reg = {"threads": [], "archived": [ts]}
+
+    dest, _ = lifecycle.restore(reg, ts)
+
+    assert (dest, original.exists(), stored.exists()) == (str(original), True, False)

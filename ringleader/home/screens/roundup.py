@@ -10,7 +10,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Footer, Header, ProgressBar, Static
 
 from ... import roundup
-from ...config import load_config
+from ...config import delete_after_or_never, load_config
 from ...roundup import EnrichScope, PhasesResult, RoundupPhase, RoundupPlan, duration
 from ...tui.background import CancelToken, Done, Failed
 from ...tui.modals import ChoiceModal, ChoiceOption, ConfirmModal
@@ -314,6 +314,10 @@ class RoundupScreen(InboxScreen):
         model_for = inbox.model_for
         configured_model = inbox.configured_model
         read_only = inbox.read_only
+        delete_after = delete_after_or_never(
+            load_config(),
+            lambda message: self.notify(message, severity="warning", markup=False),
+        )
 
         def job(_token: CancelToken, _progress: Callable[[None], None]) -> RoundupPlan:
             return roundup.plan_roundup(
@@ -323,7 +327,7 @@ class RoundupScreen(InboxScreen):
                 scan_note=note,
                 model=model_for("enrich"),
                 now_epoch=now_epoch,
-                retention_days=load_config().archive_retention_days,
+                delete_after=delete_after,
                 unavailable_sources=unavailable,
                 read_only_model=configured_model("enrich") if read_only else None,
             )
