@@ -94,36 +94,22 @@ wheels = [
 
 [[package]]
 name = "camlock"
-version = "0.1.0"
-source = { editable = "../../camlock/dev1/python" }
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "jsonschema-specifications" },
     { name = "referencing" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/32/8c/a958ffeee347a52b5d7c583f27ed3f437e837d16dd75e1dca97898236e8a/camlock-0.2.0.tar.gz", hash = "sha256:5613758904b616c9fbbf66b44daea70b93dca4751c1f340b9ede2495ad6af8dd", size = 16023, upload-time = "2026-11-28T16:24:44.026Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/90/c0/d8673888f1cd5de3e941a24e8ef0aee8acb89f7682ba20d4aa4fe89083b4/camlock-0.2.0-py3-none-any.whl", hash = "sha256:5171bf21d506b205cc32ae38be23871ddbb0feabaec00c97d80fa76a491724bc", size = 19536, upload-time = "2026-11-28T16:24:43.06Z" },
+]
 
 [package.optional-dependencies]
 keyring = [
     { name = "keyring" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "jsonschema", specifier = ">=4.23,<5" },
-    { name = "jsonschema-specifications", specifier = ">=2023.3.6" },
-    { name = "keyring", marker = "extra == 'keyring'", specifier = "~=25.7.0" },
-    { name = "referencing", specifier = ">=0.35,<1" },
-]
-provides-extras = ["keyring"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=1.16" },
-    { name = "pytest", specifier = ">=8.3" },
-    { name = "ruff", specifier = ">=0.11" },
-    { name = "types-jsonschema" },
 ]
 
 [[package]]
@@ -1193,7 +1179,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "camlock", extras = ["keyring"], editable = "../../camlock/dev1/python" },
+    { name = "camlock", extras = ["keyring"], specifier = ">=0.2" },
     { name = "markdown-it-py", specifier = ">=4.2,<5" },
     { name = "model2vec", marker = "extra == 'embed'", specifier = ">=0.4" },
     { name = "textual", specifier = ">=8" },

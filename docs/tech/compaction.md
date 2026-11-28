@@ -143,10 +143,8 @@ failures with the same error type and code. Ctrl-C stops after the current sessi
   no usage, so a run's reported cost can undercount by those attempts.
 - **Tests inject a fake `CompletionPort`** or an `httpx.MockTransport`. None makes a network call or
   touches the real keychain.
-- **camlock comes from a uv path source** (`../../camlock/dev1/python`) until camlock 0.2.0 is on
-  PyPI. The `camlock[keyring]>=0.1` floor admits PyPI 0.1.0, which lacks `reasoning_effort`,
-  `max_output_tokens`, `Completion.usage` and `retry_after`; switch to `>=0.2` and drop the path
-  source once it is released, and do not cut a ringleader release before then.
+- **The camlock floor is 0.2.** camlock 0.1.0 lacks `reasoning_effort`, `max_output_tokens`,
+  `Completion.usage` and `retry_after`, which the port relies on.
 - **camlock reports every incomplete reply as `incomplete_response`** with no usage, so the engine's
   doubled-cap retry also fires for non-length failures, and truncated attempts are missing from the
   digest's token and cost stats (`--max-cost` charges them a pessimistic estimate instead).
