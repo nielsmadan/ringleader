@@ -504,6 +504,13 @@ inside `~/.local/share`, `~/.claude`, `~/.codex`, `~/.factory`, `~/.pi` or `~/.c
 any existing directory without a `.gui-world` marker, and any path that is not a directory. `--exports` prints `export KEY=value` lines
 for every agent's store override and the XDG data variables, `RINGLEADER_CLAUDE_SETTINGS`, and a `PATH` that puts `bin/` first.
 Source them (and `unset OPENCODE_DB`) before running `rl`; `--registry` alone is not isolation.
+The world also seeds the Usage tab: a fresh Claude status-line capture (so the detected Claude
+account reports), one added OpenRouter key account named `Team key` whose keys live in the
+world's `usage-secrets.json` file store (`RINGLEADER_USAGE_SECRET_FILE`, honoured only under the
+`.gui-world` marker), and cached `key` and `credits` reports for it. The build drops
+`CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`, `OPENROUTER_MANAGEMENT_KEY`, `FACTORY_API_KEY`
+and `OPENCODE_API_KEY` from its environment, and `--exports` starts with an `unset` of the same
+five, so a world never reaches the Keychain or a provider.
 The module ships in the wheel with `devtools/tui_fixture.py`, so a venv holding only a release
 wheel runs it with that venv's `python`.
 
@@ -593,7 +600,14 @@ rl usage account update --json -- ID                       stdin: replacement se
 rl usage account remove --json -- ID
 rl usage account unhide --json -- ID
 rl usage account sign-in -- ID                             terminal only; no document
+rl usage subscription --json --account=ID [--cached|--refresh]
+rl usage token        --json --account=ID [--report=all|key|activity|credits] [--days=1..30] [--cached|--refresh]
+rl usage local        --json [--since=YYYY-MM-DD|--all] [--until=YYYY-MM-DD] [--by=project|model|day|session|source] [--breakdown]
 ```
+
+Without `--account`, `rl usage subscription` and `rl usage token` keep their earlier documents
+(no `account` key) and their earlier exit codes. `--account` cannot be combined with `--source`
+(usage error).
 
 ### Accounts
 
@@ -667,7 +681,7 @@ for logs; a client writes its own copy per `code`.
 - **update** replaces the given secrets of an added `token` account and may add an optional
   field it lacked. Fields not given are kept.
 - **remove** deletes an added account (list entry first, then its keys, then a managed profile
-  folder) and hides a detected one (`account.hidden: true`).
+  folder, then its cached reports and their backoffs) and hides a detected one (`account.hidden: true`).
 - **unhide** shows a hidden detected account again; on a visible account it is a no-op `ok`.
 - **sign-in** (not a document) runs `codex login` with `CODEX_HOME` set to the account's folder,
   holding the folder's lock, in place of the rl process. A client launches it in a terminal.
@@ -701,8 +715,90 @@ path. Writes take the list lock (2 s, else `busy`) with SIGTERM deferred: `add` 
 stores the keys, then writes the account; a failed list write deletes the keys again, and `list`
 deletes the keys and folders of any intent left by a crash.
 
+### Per-account reports
+
+`rl usage subscription --account=ID` and `rl usage token --account=ID` print:
+
+```json
+{"version": 1, "kind": "subscription" | "token", "account": AccountRef | null,
+ "diagnostic": null | {"code": "…", "message": "…", "retry_at": null},
+ "results": [ProviderResult, ...]}
+```
+
+A top-level `diagnostic` means no report was attempted: `unknown_account` or `invalid_account_id`
+(with `account: null`), `wrong_scope` (a token account asked for a subscription report or the other
+way round), or `invalid_config`. `results` is then `[]`.
+
+Each result is the version 1 result (`provider`, `scope`, `identity`, `status`, `fetched_at`,
+`cached`, `stale`, `data`, `diagnostic`; data shapes as in `ringleader/usage/remote_types.py`)
+plus `account`, the same `AccountRef`. `identity` is `null` in account mode: the account is the
+identity. A subscription account yields one result; an OpenRouter account yields one per report
+(`key`, `activity`, `credits` for `--report=all`).
+
+| Credential | Report |
+|---|---|
+| `claude_profile` | The status-line capture: `status: "ok"`, `cached: true`, `fetched_at` = capture time, `stale` once the capture is over 600 s old. Windows keep their values; a `resets_at` in the past marks an elapsed window. No capture file: `not_configured`, `no_capture`. `--refresh` reads the capture too; nothing is fetched. |
+| `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. A folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex. The detected default home needs `usage.codex_auth agent`, else `not_configured`, `opt_in_required`. |
+| `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`. |
+
+Modes: `--cached` reads the saved report only (`uncached`, `cache_miss` when there is none) and
+never reads a stored key; the default reuses a saved report younger than `usage.cache_seconds`;
+`--refresh` always fetches. A failed fetch keeps the last good data with `cached: true, stale:
+true` and the failure's diagnostic.
+
+Result diagnostic codes (closed list):
+
+| Code | Status | Meaning |
+|---|---|---|
+| `cache_miss` | `uncached` | no saved report for this account |
+| `no_capture` | `not_configured` | Claude has written no status-line capture yet |
+| `capture_invalid` | `error` | the capture file is unreadable |
+| `not_signed_in` | `not_configured` | the Codex profile has no login, or Codex rejected it |
+| `opt_in_required` | `not_configured` | the default Codex home is not enabled (`usage.codex_auth`) |
+| `missing_key` | `not_configured` | the account has no key for this report |
+| `busy` | `error` | another rl process holds the Codex folder's lock |
+| `credential_unreadable` | `error` | the stored key could not be read |
+| `credential_store_unavailable` | `error` | no credential store here |
+| `auth_denied` | `error` | the provider rejected the key |
+| `scope_denied` | `error` | the key lacks permission for this report |
+| `rate_limited` | `error` | HTTP 429; `retry_at` says when to retry |
+| `service_unavailable` | `error` | HTTP 503; `retry_at` when given |
+| `backoff` | `error` | an earlier 429/503 asked to wait until `retry_at` |
+| `http_error`, `http_timeout`, `http_size`, `http_redirect`, `http_endpoint`, `http_protocol` | `error` | the request failed |
+| `period_changed` | `error` | the UTC day changed during an activity fetch |
+| `invalid_payload` | `error` | the provider answered with data rl does not accept |
+| `not_configured` | `not_configured` | Codex CLI is missing |
+| `unsupported_version`, `unsupported_method`, `codex_timeout`, `codex_output_limit`, `codex_protocol`, `codex_error` | `error` | the Codex app-server failed |
+| `unsupported_provider` | `error` | this rl cannot read the provider yet |
+| `cache_invalid`, `cache_repaired`, `cache_version`, `cache_read`, `cache_future`, `cache_busy`, `cache_write` | any | the report cache had a problem; a `cache_repaired` or `cache_write` warning can sit on an `ok` result |
+
+Account reports are cached in `usage/remote-v2.json`, keyed by account id and credential
+fingerprint (plus report, days and dates). `--cached --account=ID` reads that account's entry for
+the current key fingerprint (key accounts) or its newest entry (Codex). The commands without
+`--account` keep `usage/remote-v1.json`; the files are separate, so an older rl never rewrites
+the new one.
+
+### `usage_local`
+
+`rl usage local --json` (and bare `rl usage --json`) prints the local summary with `version: 1`
+and `kind: "usage_local"` added; its other keys are unchanged. `--since=YYYY-MM-DD` without
+`--until` runs to the newest record, so a client that passes its local day gets a period ending
+today. `--all` covers all time.
+
+```json
+{"version": 1, "kind": "usage_local", "since": "2026-11-21" | null, "until": null,
+ "sources": ["claude", ...], "total_tokens": 1917, "total_cost": 12.3 | null,
+ "cost_partial": false, "by": "project", "per_day": {"2026-11-27": 670},
+ "rows": [{"key": "alpha", "tokens": 1340, "records": 2, "cost": 0.5, "cost_partial": true,
+           "input": 200, "output": 40, "cache_read": 1000, "cache_write": 100, "reasoning": 0}]}
+```
+
+`cost` is present when some record in the row was priced; `cost_partial` when some was not; the
+five token fields only with `--breakdown`.
+
 ### Usage goldens
 
-`tests/golden/contract-usage-accounts.json` and `contract-usage-account.json` come from
+`tests/golden/contract-usage-local.json`, `contract-usage-subscription.json`,
+`contract-usage-token.json`, `contract-usage-accounts.json` and `contract-usage-account.json` come from
 `tests/test_usage_contract_golden.py`, with account ids replaced by `account-N`. Regenerate them
 with the same `RINGLEADER_UPDATE_GOLDEN=1` command, pointed at that file.

@@ -23,7 +23,13 @@ from .remote_types import (
     results_json,
 )
 
-_PROVIDER_NAMES = {"claude": "Claude", "codex": "Codex", "openrouter": "OpenRouter"}
+_PROVIDER_NAMES = {
+    "claude": "Claude",
+    "codex": "Codex",
+    "droid": "Droid",
+    "opencode-go": "OpenCode Go",
+    "openrouter": "OpenRouter",
+}
 INBOX_ACTIVITY_ROWS = 30
 
 

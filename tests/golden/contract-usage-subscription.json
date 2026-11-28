@@ -1,0 +1,49 @@
+{
+  "account": {
+    "id": "account-1",
+    "label": "Claude Code",
+    "origin": "detected",
+    "provider": "claude"
+  },
+  "diagnostic": null,
+  "kind": "subscription",
+  "results": [
+    {
+      "account": {
+        "id": "account-1",
+        "label": "Claude Code",
+        "origin": "detected",
+        "provider": "claude"
+      },
+      "cached": true,
+      "data": {
+        "account_label": null,
+        "plan": null,
+        "windows": [
+          {
+            "duration_minutes": 300,
+            "key": "five_hour",
+            "label": "5-hour",
+            "resets_at": "2026-11-28T13:00:00+00:00",
+            "used_percent": 42.0
+          },
+          {
+            "duration_minutes": 10080,
+            "key": "seven_day",
+            "label": "Weekly",
+            "resets_at": "2026-11-28T11:59:00+00:00",
+            "used_percent": 10.0
+          }
+        ]
+      },
+      "diagnostic": null,
+      "fetched_at": "2026-11-28T11:59:30+00:00",
+      "identity": null,
+      "provider": "claude",
+      "scope": "subscription",
+      "stale": false,
+      "status": "ok"
+    }
+  ],
+  "version": 1
+}

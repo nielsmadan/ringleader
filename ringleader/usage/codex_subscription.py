@@ -227,7 +227,7 @@ def _query(executable: str, deadline: float, environment: Mapping[str, str]) -> 
         return stdio.reply(2)
 
 
-def read_rate_limits() -> dict[str, object]:
+def read_rate_limits(home: str | None = None) -> dict[str, object]:
     deadline = time.monotonic() + CODEX_SECONDS
     executable = shutil.which("codex")
     if executable is None:
@@ -235,6 +235,8 @@ def read_rate_limits() -> dict[str, object]:
     environment = {
         name: value for name, value in os.environ.items() if name not in REPORT_CREDENTIALS
     }
+    if home is not None:
+        environment["CODEX_HOME"] = home
     try:
         _version_probe(executable, deadline, environment)
         return _query(executable, deadline, environment)

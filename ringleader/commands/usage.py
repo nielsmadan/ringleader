@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..paths import archive_root
 from ..usage import aggregate
 from ..usage.base import UsageReader, UsageRecord, WindowSnapshot, record_day, window_is_current
 from ..usage.codex import CodexUsageReader
+
+if TYPE_CHECKING:
+    from ..usage.remote_types import ReportKind
 
 _KEYS = {
     "day": record_day,
@@ -292,6 +296,32 @@ def _cmd_export(argv: list[str], prog: str) -> int:
     return 0
 
 
+def _account_report(args: argparse.Namespace, kind: ReportKind) -> int:
+    from ..usage.account_reports import Request, account_document  # noqa: PLC0415
+    from ..usage.remote_cache import MAX_ACTIVITY_DAYS, utc_now  # noqa: PLC0415
+    from ..usage.remote_render import remote_exit_code, render_results  # noqa: PLC0415
+
+    days = getattr(args, "days", None)
+    request = Request(
+        kind,
+        args.mode,
+        getattr(args, "report", "all"),
+        days if days is not None else MAX_ACTIVITY_DAYS,
+    )
+    document = account_document(args.account, request, clock=utc_now)
+    if args.json:
+        print(document.to_json())
+        return 0
+    if document.account is not None:
+        account = document.account
+        print(f"{account.label}  ({account.provider}, {account.id})")
+    if document.diagnostic is not None:
+        print(document.diagnostic.message, file=sys.stderr)
+        return 1
+    render_results(document.results, kind=request.kind, json_output=False, now=utc_now())
+    return remote_exit_code(document.results, cached=False, explicit=True)
+
+
 def _remote_options(parser: argparse.ArgumentParser) -> None:
     from ..usage.remote_types import ReportMode  # noqa: PLC0415
 
@@ -327,8 +357,13 @@ def _cmd_subscription(argv: list[str], prog: str) -> int:
         description="Claude and Codex subscription quota windows.",
     )
     parser.add_argument("--source", action="append", choices=SOURCES)
+    parser.add_argument("--account", metavar="ID", help="report one usage account")
     _remote_options(parser)
     args = parser.parse_args(argv)
+    if args.account is not None:
+        if args.source or args._inbox:
+            parser.error("--account cannot be combined with --source")
+        return _account_report(args, "subscription")
     results = subscription_results(args.source or (), mode=args.mode, now=utc_now(), clock=utc_now)
     if args._inbox:
         print(inbox_reports_json(results))
@@ -351,6 +386,7 @@ def _cmd_token(argv: list[str], prog: str) -> int:
         description="OpenRouter API key spend, activity and credits.",
     )
     parser.add_argument("--source", choices=("openrouter",))
+    parser.add_argument("--account", metavar="ID", help="report one usage account")
     parser.add_argument("--report", choices=("all", *SCOPES), default="all")
     parser.add_argument(
         "--days",
@@ -363,6 +399,10 @@ def _cmd_token(argv: list[str], prog: str) -> int:
     args = parser.parse_args(argv)
     if args.days is not None and args.report in ("key", "credits"):
         parser.error("--days applies only to the activity report")
+    if args.account is not None:
+        if args.source or args._inbox:
+            parser.error("--account cannot be combined with --source")
+        return _account_report(args, "token")
     results = token_results(
         args.report,
         days=args.days if args.days is not None else MAX_ACTIVITY_DAYS,
@@ -451,6 +491,8 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
             print(
                 json.dumps(
                     {
+                        "version": 1,
+                        "kind": "usage_local",
                         "since": _iso(since),
                         "until": _iso(until),
                         "sources": sources,
@@ -480,6 +522,8 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
         print(
             json.dumps(
                 {
+                    "version": 1,
+                    "kind": "usage_local",
                     "since": _iso(since),
                     "until": _iso(until),
                     "sources": sources,

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..paths import state_dir
 from .base import WindowSnapshot, as_dict
+from .remote_types import QuotaWindow
 
 DEFAULT_TTL_SECONDS = 600
 _EPOCH_LEAK_FLOOR = 1000  # above this a "percentage" is the leaked resets_at epoch
@@ -80,3 +81,40 @@ def read_windows(
             )
         )
     return out
+
+
+class CaptureError(Exception):
+    pass
+
+
+_QUOTA_WINDOWS = {"five_hour": ("5-hour", 300), "seven_day": ("Weekly", 10080)}
+
+
+def read_capture(path: Path) -> tuple[str, tuple[QuotaWindow, ...]] | None:
+    """The capture's time and windows, however old; None when there is no capture file."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise CaptureError from exc
+    try:
+        body = as_dict(json.loads(text))
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise CaptureError from exc
+    captured = _epoch_iso(body.get("captured_at"))
+    if captured is None:
+        raise CaptureError
+    limits = as_dict(body.get("rate_limits"))
+    windows = tuple(
+        QuotaWindow(
+            key,
+            label,
+            _pct(as_dict(limits.get(key)).get("used_percentage")),
+            minutes,
+            _epoch_iso(as_dict(limits.get(key)).get("resets_at")),
+        )
+        for key, (label, minutes) in _QUOTA_WINDOWS.items()
+        if key in limits
+    )
+    return captured, windows

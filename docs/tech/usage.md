@@ -298,6 +298,25 @@ process holds it, and `sign-in` keeps it across the `codex login` exec. The list
 fingerprint per key for report caching. See [ADR 0019](../decisions/0019-store-usage-account-credentials-in-the-keychain.md)
 and the [contract](json-contract.md#usage-json-version-1).
 
+### Per-account reports
+
+`account_reports.py` answers `--account=ID`. It resolves the account through the list, so a
+report is always found by account id, and builds one result per report with the `AccountRef`
+attached. The Claude account reads `claude_limits.read_capture()` from the path its detected
+entry carries (no TTL; staleness is a flag, not a cutoff). A Codex profile runs the same
+app-server client as the legacy report with `CODEX_HOME` passed explicitly, while holding the
+folder's lock from `accounts.home_lock`, so two rl processes never share one profile's refresh
+token. Key accounts go through `_keyed`, which mirrors the legacy OpenRouter flow (snapshot reuse,
+endpoint backoff, stale data after a failure, secret scrubbing) but keys the cache by account.
+`--cached` uses the fingerprint stored in the list (or derived from the environment value), so
+an offline read never touches the Keychain.
+
+`RemoteCache(version=2)` stores these in `usage/remote-v2.json`: the same entry format with an
+`account` field in each key, a `latest_for(AccountQuery)` lookup and `purge_account()`, which
+`account remove` calls to drop an account's entries and the backoffs of every key it used.
+Version 1 entries never carry an account and version 2 entries always do; `save` refuses a key of
+the wrong kind. The commands without `--account` are unchanged and keep `remote-v1.json`.
+
 ### Inbox usage views
 
 `home/screens/usage.py` uses the same cancellable CLI runner as the command palette.

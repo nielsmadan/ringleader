@@ -14,12 +14,25 @@ from pathlib import Path
 
 from .. import contract, registry, resume
 from ..agents import source_of
+from ..usage import accounts as usage_accounts
+from ..usage.remote_cache import CacheKey, RemoteCache
+from ..usage.remote_types import CreditsData, KeySpendData, ProviderResult, ReportData, Scope
+from ..usage.secret_store import FILE_VARIABLE, FileStore
 from .tui_fixture import build_fixture
 
 MARKER = ".gui-world"
 MIN_THREADS = 2
 FORBIDDEN_HOME_DIRS = (".local/share", ".claude", ".codex", ".factory", ".pi", ".cursor")
 RUNNING_WINDOW = timedelta(days=7)
+PROVIDER_CREDENTIALS = (
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_MANAGEMENT_KEY",
+    "FACTORY_API_KEY",
+    "OPENCODE_API_KEY",
+)
+SECRETS_FILE = "usage-secrets.json"
+TOKEN_ACCOUNT_LABEL = "Team key"
 EXTRA_SNOOZES = (timedelta(days=2), timedelta(days=14), timedelta(days=30))
 EMPTY_HARVEST = {"summary": "", "gotchas": [], "decisions": [], "whatChanged": []}
 FULL_HARVEST = {
@@ -101,6 +114,8 @@ def _isolated_environ(env: dict[str, str]) -> Iterator[None]:
     saved = dict(os.environ)
     os.environ.update(env)
     os.environ.pop("OPENCODE_DB", None)
+    for name in PROVIDER_CREDENTIALS:
+        os.environ.pop(name, None)
     try:
         yield
     finally:
@@ -108,16 +123,64 @@ def _isolated_environ(env: dict[str, str]) -> Iterator[None]:
         os.environ.update(saved)
 
 
+def _seed_usage(root: Path, now: datetime) -> None:
+    """A Claude capture, one added OpenRouter key account in the file store and its cached
+    reports: enough for the circus Usage tab without the Keychain or a provider."""
+    start = now.replace(microsecond=0)
+    capture = {
+        "captured_at": int((start - timedelta(minutes=2)).timestamp()),
+        "rate_limits": {
+            "five_hour": {
+                "used_percentage": 37,
+                "resets_at": int((start + timedelta(hours=3)).timestamp()),
+            },
+            "seven_day": {
+                "used_percentage": 64,
+                "resets_at": int((start + timedelta(days=4)).timestamp()),
+            },
+        },
+    }
+    context = usage_accounts.default_context()
+    context.capture_path.parent.mkdir(parents=True, exist_ok=True)
+    context.capture_path.write_text(json.dumps(capture), encoding="utf-8")
+    account = usage_accounts.add_account(
+        context,
+        FileStore(root / SECRETS_FILE),
+        provider="openrouter",
+        label=TOKEN_ACCOUNT_LABEL,
+        given={"api_key": "sk-or-gui-world-key", "management_key": "sk-or-gui-world-mgmt"},
+        now=start,
+    )
+    fetched = start - timedelta(minutes=10)
+    reports: tuple[tuple[Scope, str, ReportData], ...] = (
+        (
+            "key",
+            "api_key",
+            KeySpendData(12.5, 0.5, 3.0, 9.0, 0, 0, 0, 0, 50.0, 37.5, "monthly", False),
+        ),
+        ("credits", "management_key", CreditsData(20.0, 7.25, 12.75)),
+    )
+    cache = RemoteCache(version=2, clock=lambda: start)
+    for scope, field, data in reports:
+        result = ProviderResult(
+            "openrouter", scope, None, "ok", fetched.isoformat(), False, False, data, None
+        )
+        key = CacheKey("openrouter", scope, account.fingerprints[field], account=account.id)
+        cache.save(key, result, now=fetched)
+
+
 def build_world(root: Path, *, now: datetime, threads: int = 80) -> World:
     root = root.resolve()
     root.mkdir(parents=True, exist_ok=True)
     (root / MARKER).write_text("", encoding="utf-8")
     fixture = build_fixture(root, threads=threads, now=now, transcripts=True)
-    with _isolated_environ(fixture.env):
+    secrets_env = {FILE_VARIABLE: str(root / SECRETS_FILE)}
+    with _isolated_environ({**fixture.env, **secrets_env}):
         reg = registry.load_registry(fixture.registry_path)
         running = _running_thread(reg, now)
         _snooze_more(reg, now, running)
         registry.commit_registry(fixture.registry_path, reg)
+        _seed_usage(root, now)
     _write_config(root, root / "xdg-data" / "ringleader" / "config.json")
     (root / "claude-settings.json").write_text(
         json.dumps({"cleanupPeriodDays": 30}), encoding="utf-8"
@@ -144,7 +207,11 @@ def build_world(root: Path, *, now: datetime, threads: int = 80) -> World:
         root / "xdg-data" / "hooklinesinker" / "bin" / "hooklinesinker",
         HOOKLINESINKER.format(envelope=shlex.quote(json.dumps(envelope))),
     )
-    env = {**fixture.env, "RINGLEADER_CLAUDE_SETTINGS": str(root / "claude-settings.json")}
+    env = {
+        **fixture.env,
+        **secrets_env,
+        "RINGLEADER_CLAUDE_SETTINGS": str(root / "claude-settings.json"),
+    }
     return World(
         root=root,
         registry_path=fixture.registry_path,
@@ -170,7 +237,11 @@ def _refusal(root: Path, home: Path) -> str | None:
 
 def _exports(world: World) -> list[str]:
     lines = [f"export {key}={shlex.quote(value)}" for key, value in world.env.items()]
-    return [*lines, f'export PATH={shlex.quote(str(world.root / "bin"))}:"$PATH"']
+    return [
+        f"unset {' '.join(PROVIDER_CREDENTIALS)}",
+        *lines,
+        f'export PATH={shlex.quote(str(world.root / "bin"))}:"$PATH"',
+    ]
 
 
 def _summary(world: World) -> list[str]:

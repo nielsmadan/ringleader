@@ -1,0 +1,46 @@
+{
+  "by": "project",
+  "cost_partial": true,
+  "kind": "usage_local",
+  "per_day": {
+    "2026-11-27": 670,
+    "2026-11-28": 1247
+  },
+  "rows": [
+    {
+      "cache_read": 1000,
+      "cache_write": 100,
+      "cost": 0.0,
+      "cost_partial": true,
+      "input": 200,
+      "key": "alpha",
+      "output": 40,
+      "reasoning": 0,
+      "records": 2,
+      "tokens": 1340
+    },
+    {
+      "cache_read": 500,
+      "cache_write": 50,
+      "cost": 0.0,
+      "input": 7,
+      "key": "beta",
+      "output": 20,
+      "reasoning": 0,
+      "records": 1,
+      "tokens": 577
+    }
+  ],
+  "since": "2026-11-27",
+  "sources": [
+    "claude",
+    "codex",
+    "droid",
+    "opencode",
+    "pi"
+  ],
+  "total_cost": 0.0,
+  "total_tokens": 1917,
+  "until": null,
+  "version": 1
+}

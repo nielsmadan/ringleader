@@ -17,6 +17,8 @@ from typing import cast
 from ..paths import state_dir
 from ..stateio import atomic_write_bytes
 from .remote_types import (
+    ACCOUNT_ID,
+    PROVIDERS,
     ActivityData,
     Diagnostic,
     InvalidPayload,
@@ -36,7 +38,11 @@ MAX_CACHE_BYTES = 8 * 1024 * 1024
 MAX_ENTRIES = 128
 MAX_ACTIVITY_DAYS = 30
 MAX_RETRY_HEADER = 512
-_BACKOFF_ENDPOINTS = frozenset({"usage", "key", "activity", "credits", "rateLimits"})
+_BACKOFF_ENDPOINTS = frozenset(
+    {"usage", "key", "activity", "credits", "rateLimits", "subscription"}
+)
+_KEY_FIELDS = frozenset({"provider", "scope", "fingerprint", "since", "until", "days"})
+ACCOUNT_VERSION = 2
 
 
 class CacheError(Exception):
@@ -64,11 +70,14 @@ class CacheKey:
     since: str | None = None
     until: str | None = None
     days: int | None = None
+    account: str | None = None
 
     def fields(self) -> dict[str, object]:
         if re.fullmatch(r"[a-f0-9]{64}|unknown", self.fingerprint) is None:
             raise InvalidPayload
-        if self.provider not in ("claude", "codex", "openrouter"):
+        if self.provider not in PROVIDERS:
+            raise InvalidPayload
+        if self.account is not None and ACCOUNT_ID.fullmatch(self.account) is None:
             raise InvalidPayload
         if self.scope not in ("subscription", "key", "activity", "credits"):
             raise InvalidPayload
@@ -85,7 +94,7 @@ class CacheKey:
                 raise InvalidPayload
         elif self.since is not None or self.until is not None or self.days is not None:
             raise InvalidPayload
-        return {
+        fields: dict[str, object] = {
             "provider": self.provider,
             "scope": self.scope,
             "fingerprint": self.fingerprint,
@@ -93,9 +102,21 @@ class CacheKey:
             "until": self.until,
             "days": self.days,
         }
+        if self.account is not None:
+            fields["account"] = self.account
+        return fields
 
     def encoded(self) -> str:
         return fingerprint(json.dumps(self.fields(), sort_keys=True))
+
+
+@dataclass(frozen=True)
+class AccountQuery:
+    account: str
+    provider: Provider
+    scope: Scope
+    days: int | None = None
+    fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -106,7 +127,7 @@ class BackoffKey:
 
     def encoded(self) -> str:
         if (
-            self.provider not in ("claude", "codex", "openrouter")
+            self.provider not in PROVIDERS
             or self.endpoint not in _BACKOFF_ENDPOINTS
             or re.fullmatch(r"[a-f0-9]{64}|unknown", self.fingerprint) is None
         ):
@@ -141,12 +162,17 @@ def _time(value: object, now: datetime) -> datetime:
 
 
 def _has_newer_success(entries: Mapping[str, object], key: CacheKey, now: datetime) -> bool:
-    scope = {"provider": key.provider, "scope": key.scope, "fingerprint": key.fingerprint}
+    scope = {
+        "provider": key.provider,
+        "scope": key.scope,
+        "fingerprint": key.fingerprint,
+        "account": key.account,
+    }
     for value in entries.values():
         entry = object_dict(value)
         fields = object_dict(entry["key"])
         if (
-            all(fields[field] == expected for field, expected in scope.items())
+            all(fields.get(field) == expected for field, expected in scope.items())
             and (success := entry["success"]) is not None
             and datetime.fromisoformat(timestamp(object_dict(success)["fetched_at"])) > now
         ):
@@ -181,11 +207,25 @@ def utc_now() -> datetime:
 
 
 class RemoteCache:
+    """Version 1 (`remote-v1.json`) serves the commands without `--account`; version 2
+    (`remote-v2.json`) keys every entry by account id as well. They never share a file, so an
+    older rl that only knows version 1 cannot replace the newer cache."""
+
     def __init__(
-        self, path: Path | None = None, *, clock: Callable[[], datetime] = utc_now
+        self,
+        path: Path | None = None,
+        *,
+        clock: Callable[[], datetime] = utc_now,
+        version: int = 1,
     ) -> None:
-        self.path = path if path is not None else state_dir() / "usage" / "remote-v1.json"
+        if version not in (1, ACCOUNT_VERSION):
+            raise ValueError(version)
+        self.version = version
+        self.path = path if path is not None else state_dir() / "usage" / f"remote-v{version}.json"
         self._clock = clock
+
+    def _empty(self) -> dict[str, object]:
+        return {"version": self.version, "entries": {}, "backoffs": {}}
 
     def _read(self) -> dict[str, object]:
         try:
@@ -195,7 +235,7 @@ class RemoteCache:
                     raise CacheError("cache_read")
                 encoded = handle.read(MAX_CACHE_BYTES + 1)
         except FileNotFoundError:
-            return {"version": 1, "entries": {}, "backoffs": {}}
+            return self._empty()
         except OSError as exc:
             raise CacheError("cache_read") from exc
         try:
@@ -203,7 +243,7 @@ class RemoteCache:
             if len(encoded) > MAX_CACHE_BYTES:
                 raise InvalidPayload
             raw = object_dict(json.loads(encoded))
-            if type(raw["version"]) is not int or raw["version"] != 1:
+            if type(raw["version"]) is not int or raw["version"] != self.version:
                 raise CacheError("cache_version")
             entries, backoffs = object_dict(raw["entries"]), object_dict(raw["backoffs"])
             if len(entries) > MAX_ENTRIES or len(backoffs) > MAX_ENTRIES:
@@ -221,7 +261,7 @@ class RemoteCache:
                 until = datetime.fromisoformat(timestamp(backoff["retry_at"]))
                 if until > now + timedelta(hours=24):
                     raise InvalidPayload
-            return {"version": 1, "entries": validated, "backoffs": backoffs}
+            return {"version": self.version, "entries": validated, "backoffs": backoffs}
         except CacheError:
             raise
         except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
@@ -232,7 +272,11 @@ class RemoteCache:
         if set(entry) != {"key", "attempt_at", "last_attempt", "success"}:
             raise InvalidPayload
         fields = object_dict(entry["key"])
-        if set(fields) != {"provider", "scope", "fingerprint", "since", "until", "days"}:
+        expected = _KEY_FIELDS | {"account"} if self.version == ACCOUNT_VERSION else _KEY_FIELDS
+        if set(fields) != expected:
+            raise InvalidPayload
+        account = fields.get("account")
+        if account is not None and not isinstance(account, str):
             raise InvalidPayload
         provider, scope, scope_fingerprint = (
             fields["provider"],
@@ -256,6 +300,7 @@ class RemoteCache:
             since,
             until,
             days,
+            account,
         )
         if cache_key.encoded() != key:
             raise InvalidPayload
@@ -276,7 +321,11 @@ class RemoteCache:
 
     @staticmethod
     def _check_result(key: CacheKey, result: ProviderResult, now: datetime) -> None:
-        if result.provider != key.provider or result.scope != key.scope:
+        if (
+            result.provider != key.provider
+            or result.scope != key.scope
+            or result.account is not None
+        ):
             raise InvalidPayload
         if result.fetched_at is not None:
             _time(result.fetched_at, now)
@@ -356,6 +405,58 @@ class RemoteCache:
         newest = max(matches, key=lambda entry: str(object_dict(entry["success"])["fetched_at"]))
         return self._snapshot(newest, now=now, cache_seconds=cache_seconds)
 
+    def latest_for(
+        self, query: AccountQuery, *, now: datetime, cache_seconds: int
+    ) -> ProviderResult | None:
+        """The newest saved success for an account; with a fingerprint, for that credential only."""
+        entries = object_dict(self._read()["entries"])
+        matches = [
+            entry
+            for entry in (object_dict(value) for value in entries.values())
+            if entry["success"] is not None
+            and (fields := object_dict(entry["key"])).get("account") == query.account
+            and fields["provider"] == query.provider
+            and fields["scope"] == query.scope
+            and fields["days"] == query.days
+            and (query.fingerprint is None or fields["fingerprint"] == query.fingerprint)
+        ]
+        if not matches:
+            return None
+        newest = max(matches, key=lambda entry: str(object_dict(entry["success"])["fetched_at"]))
+        return self._snapshot(newest, now=now, cache_seconds=cache_seconds)
+
+    def purge_account(self, account: str, fingerprints: Sequence[str] = ()) -> None:
+        """Drop an account's entries and the backoffs of every credential it used."""
+        with _lock(self.path.with_suffix(".lock")):
+            try:
+                raw = self._read()
+            except CacheError:
+                return
+            entries, backoffs = object_dict(raw["entries"]), object_dict(raw["backoffs"])
+            removed = {
+                key: object_dict(object_dict(value)["key"])
+                for key, value in entries.items()
+                if object_dict(object_dict(value)["key"]).get("account") == account
+            }
+            used = {str(fields["fingerprint"]) for fields in removed.values()} | set(fingerprints)
+            stale_backoffs = {
+                BackoffKey(provider, endpoint, value).encoded()
+                for provider in PROVIDERS
+                for endpoint in _BACKOFF_ENDPOINTS
+                for value in used
+                if re.fullmatch(r"[a-f0-9]{64}", value)
+            }
+            if not removed and not stale_backoffs & set(backoffs):
+                return
+            kept = {key: value for key, value in entries.items() if key not in removed}
+            left = {key: value for key, value in backoffs.items() if key not in stale_backoffs}
+            payload = {"version": self.version, "entries": kept, "backoffs": left}
+            atomic_write_bytes(
+                self.path,
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(),
+                mode=0o600,
+            )
+
     @staticmethod
     def _retry_at(raw: dict[str, object], key: BackoffKey, *, now: datetime) -> str | None:
         value = object_dict(raw["backoffs"]).get(key.encoded())
@@ -376,7 +477,9 @@ class RemoteCache:
     ) -> Diagnostic | None:
         try:
             warning = None
-            normalized = result_to_dict(result, secrets=secrets)
+            if (key.account is None) == (self.version == ACCOUNT_VERSION):
+                raise InvalidPayload
+            normalized = result_to_dict(replace(result, account=None), secrets=secrets)
             result = result_from_dict(normalized)
             key.fields()
             safe_string(key.fingerprint, secrets=secrets)
@@ -396,7 +499,7 @@ class RemoteCache:
                     if exc.diagnostic.code != "cache_invalid":
                         raise
                     warning = CacheError("cache_repaired").diagnostic
-                    raw = {"version": 1, "entries": {}, "backoffs": {}}
+                    raw = self._empty()
                 entries, backoffs = object_dict(raw["entries"]), object_dict(raw["backoffs"])
                 entry_id = key.encoded()
                 previous = entries.get(entry_id)
@@ -426,7 +529,7 @@ class RemoteCache:
                 if backoff_key is not None and (retry_at is not None or result.status == "ok"):
                     backoff_id = backoff_key.encoded()
                     self._update_backoff(backoffs, entries, backoff_id, key, now, retry_at)
-                encoded = self._bounded_encoding(entries, backoffs, entry_id)
+                encoded = self._bounded_encoding(entries, backoffs, entry_id, self.version)
                 atomic_write_bytes(self.path, encoded, mode=0o600)
             return warning
         except CacheError as exc:
@@ -460,10 +563,10 @@ class RemoteCache:
 
     @classmethod
     def _bounded_encoding(
-        cls, entries: dict[str, object], backoffs: dict[str, object], entry_id: str
+        cls, entries: dict[str, object], backoffs: dict[str, object], entry_id: str, version: int
     ) -> bytes:
         retained = cls._trim(entries)
-        raw = {"version": 1, "entries": retained, "backoffs": cls._trim(backoffs)}
+        raw = {"version": version, "entries": retained, "backoffs": cls._trim(backoffs)}
         while True:
             encoded = json.dumps(
                 raw, ensure_ascii=False, allow_nan=False, separators=(",", ":")

@@ -52,3 +52,72 @@ def test_account_documents_match_the_committed_goldens(monkeypatch, tmp_path, ca
     roots = [str(tmp_path), str(tmp_path.resolve())]
     _check("contract-usage-account.json", _stable_ids(added, ids), roots)
     _check("contract-usage-accounts.json", _stable_ids(listing, ids), roots)
+
+
+def test_report_documents_match_the_committed_goldens(monkeypatch, tmp_path, capsys):
+    from datetime import timedelta
+
+    from ringleader.commands import usage as usage_cmd
+    from ringleader.usage import remote_cache, remote_http
+    from ringleader.usage.remote_types import HttpReply
+    from tests.test_rl_usage import _rec
+    from tests.test_usage_account_reports import ACTIVITY_BODY, CREDITS_BODY, KEY_BODY
+
+    world = tmp_path / "world"
+    world.mkdir()
+    (world / ".gui-world").write_text("")
+    monkeypatch.setenv(secret_store.FILE_VARIABLE, str(world / "secrets.json"))
+    monkeypatch.setattr(remote_cache, "utc_now", lambda: NOW)
+    monkeypatch.setattr(account_cli, "_now", lambda: NOW)
+    records = [
+        _rec(project="alpha", ts="2026-11-27T10:00:00Z", model="claude-sonnet-5-5"),
+        _rec(project="beta", ts="2026-11-28T09:00:00Z", model="claude-haiku-5-5", inp=7),
+        _rec(source="codex", project="alpha", ts="2026-11-28T08:00:00Z", model="gpt-6"),
+    ]
+    monkeypatch.setattr(usage_cmd, "collect", lambda sources, dirs=None, **_: list(records))
+    captured = NOW - timedelta(seconds=30)
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (state_dir() / "claude-limits.json").write_text(
+        json.dumps(
+            {
+                "captured_at": int(captured.timestamp()),
+                "rate_limits": {
+                    "five_hour": {"used_percentage": 42, "resets_at": int(NOW.timestamp()) + 3600},
+                    "seven_day": {"used_percentage": 10, "resets_at": int(NOW.timestamp()) - 60},
+                },
+            }
+        )
+    )
+    bodies = {
+        "https://openrouter.ai/api/v1/key": KEY_BODY,
+        "https://openrouter.ai/api/v1/credits": CREDITS_BODY,
+        "https://openrouter.ai/api/v1/activity": ACTIVITY_BODY,
+    }
+    monkeypatch.setattr(
+        remote_http,
+        "get",
+        lambda url, headers, *, deadline: HttpReply(200, {}, json.dumps(bodies[url]).encode()),
+    )
+    monkeypatch.setattr(accounts.secrets, "token_hex", lambda n: "0a1b2c3d4e5f6071")
+    _json(
+        capsys,
+        monkeypatch,
+        "account",
+        "add",
+        "--json",
+        "--provider=openrouter",
+        "--label=Team",
+        stdin=b'{"api_key":"sk-or-fixture","management_key":"sk-or-mgmt-fixture"}',
+    )
+    listing = _json(capsys, monkeypatch, "account", "list", "--json")["accounts"]
+    ids = [account["id"] for account in listing]
+    claude, team = ids
+    local = _json(
+        capsys, monkeypatch, "local", "--json", "--since=2026-11-27", "--by=project", "--breakdown"
+    )
+    subscription = _json(capsys, monkeypatch, "subscription", "--json", f"--account={claude}")
+    token = _json(capsys, monkeypatch, "token", "--json", f"--account={team}", "--refresh")
+    roots = [str(tmp_path), str(tmp_path.resolve())]
+    _check("contract-usage-local.json", local, roots)
+    _check("contract-usage-subscription.json", _stable_ids(subscription, ids), roots)
+    _check("contract-usage-token.json", _stable_ids(token, ids), roots)

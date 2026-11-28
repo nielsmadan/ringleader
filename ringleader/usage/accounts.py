@@ -120,6 +120,7 @@ class Account:
     home: str | None = None
     signed_in: bool | None = None
     environment: Mapping[str, str] = field(default_factory=dict)
+    capture: str | None = None
 
     @property
     def scope(self) -> AccountScope:
@@ -384,6 +385,7 @@ def detect(context: Context) -> list[Account]:
                 provider="claude",
                 origin="detected",
                 credential="claude_profile",
+                capture=str(context.capture_path),
             )
         )
     codex_home = str(context.default_codex_home)
@@ -721,6 +723,16 @@ def _remove_added(context: Context, store: SecretStore | None, account: Account)
             return
         intents.remove(intent)
         _write_list(context.store_path, raw)
+    _purge_reports(account)
+
+
+def _purge_reports(account: Account) -> None:
+    from .remote_cache import CacheError, RemoteCache  # noqa: PLC0415
+
+    try:
+        RemoteCache(version=2).purge_account(account.id, tuple(account.fingerprints.values()))
+    except (CacheError, OSError, ValueError):
+        return
 
 
 def unhide_account(context: Context, account_id: str) -> Account:

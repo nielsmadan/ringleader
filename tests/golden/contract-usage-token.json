@@ -1,0 +1,102 @@
+{
+  "account": {
+    "id": "account-2",
+    "label": "Team",
+    "origin": "added",
+    "provider": "openrouter"
+  },
+  "diagnostic": null,
+  "kind": "token",
+  "results": [
+    {
+      "account": {
+        "id": "account-2",
+        "label": "Team",
+        "origin": "added",
+        "provider": "openrouter"
+      },
+      "cached": false,
+      "data": {
+        "byok_usage_daily_usd": 0.0,
+        "byok_usage_monthly_usd": 0.0,
+        "byok_usage_usd": 0.0,
+        "byok_usage_weekly_usd": 0.0,
+        "include_byok_in_limit": false,
+        "limit_remaining_usd": 37.5,
+        "limit_reset": "monthly",
+        "limit_usd": 50.0,
+        "usage_daily_usd": 0.5,
+        "usage_monthly_usd": 9.0,
+        "usage_usd": 12.5,
+        "usage_weekly_usd": 3.0
+      },
+      "diagnostic": null,
+      "fetched_at": "2026-11-28T12:00:00+00:00",
+      "identity": null,
+      "provider": "openrouter",
+      "scope": "key",
+      "stale": false,
+      "status": "ok"
+    },
+    {
+      "account": {
+        "id": "account-2",
+        "label": "Team",
+        "origin": "added",
+        "provider": "openrouter"
+      },
+      "cached": false,
+      "data": {
+        "account_scope": "Management key scope (account or workspace)",
+        "rows": [
+          {
+            "byok_usage_usd": 0.0,
+            "cached_tokens": 0,
+            "completion_tokens": 200,
+            "date": "2026-11-27",
+            "endpoint_id": "ep-1",
+            "model": "anthropic/claude-sonnet-5.5",
+            "model_permaslug": "anthropic/claude-sonnet-5.5-20261001",
+            "prompt_tokens": 1000,
+            "provider_name": "Anthropic",
+            "reasoning_tokens": 0,
+            "requests": 3,
+            "usage_usd": 0.42
+          }
+        ],
+        "since": "2026-10-29",
+        "timezone": "UTC",
+        "until": "2026-11-27"
+      },
+      "diagnostic": null,
+      "fetched_at": "2026-11-28T12:00:00+00:00",
+      "identity": null,
+      "provider": "openrouter",
+      "scope": "activity",
+      "stale": false,
+      "status": "ok"
+    },
+    {
+      "account": {
+        "id": "account-2",
+        "label": "Team",
+        "origin": "added",
+        "provider": "openrouter"
+      },
+      "cached": false,
+      "data": {
+        "balance_usd": 12.75,
+        "total_credits_usd": 20.0,
+        "total_usage_usd": 7.25
+      },
+      "diagnostic": null,
+      "fetched_at": "2026-11-28T12:00:00+00:00",
+      "identity": null,
+      "provider": "openrouter",
+      "scope": "credits",
+      "stale": false,
+      "status": "ok"
+    }
+  ],
+  "version": 1
+}

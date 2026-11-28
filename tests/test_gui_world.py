@@ -198,3 +198,38 @@ def test_the_world_builds_as_a_module_of_the_installed_package(tmp_path):
     assert exports[-1] == f'export PATH={root.resolve() / "bin"}:"$PATH"'
     assert any(line.startswith("export XDG_DATA_HOME=") for line in exports)
     assert (root / ".gui-world").exists()
+
+
+def test_the_world_seeds_usage_accounts_and_cached_reports(tmp_path, monkeypatch, capsys):
+    from ringleader.cli import main
+
+    root = tmp_path / "w"
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-real-looking")
+    world = gui_world.build_world(root, now=datetime.now(UTC), threads=40)
+    for name, value in world.env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert main(["usage", "account", "list", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)["accounts"]
+    assert [(a["provider"], a["origin"]) for a in listed] == [
+        ("claude", "detected"),
+        ("openrouter", "added"),
+    ]
+    claude, team = (a["id"] for a in listed)
+    assert main(["usage", "token", "--json", "--cached", f"--account={team}"]) == 0
+    token = json.loads(capsys.readouterr().out)["results"]
+    assert [(r["scope"], r["status"], r["cached"]) for r in token] == [
+        ("key", "ok", True),
+        ("activity", "uncached", False),
+        ("credits", "ok", True),
+    ]
+    assert main(["usage", "subscription", "--json", f"--account={claude}"]) == 0
+    [capture] = json.loads(capsys.readouterr().out)["results"]
+    assert (capture["status"], capture["stale"]) == ("ok", False)
+    assert world.env["RINGLEADER_USAGE_SECRET_FILE"] == str(root.resolve() / "usage-secrets.json")
+
+
+def test_exports_unset_provider_credentials_first(tmp_path, capsys):
+    assert gui_world.main(["--root", str(tmp_path / "w"), "--threads", "40", "--exports"]) == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.split() == ["unset", *gui_world.PROVIDER_CREDENTIALS]

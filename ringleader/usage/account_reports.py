@@ -1,0 +1,516 @@
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ..config import Config, load_config, usage_preference
+from . import accounts, claude_limits, codex_subscription, openrouter, remote_http
+from .accounts import Account, AccountError, Context
+from .openrouter import TokenReport
+from .provider_environment import TokenScope
+from .remote_cache import (
+    MAX_ACTIVITY_DAYS,
+    AccountQuery,
+    BackoffKey,
+    CacheError,
+    CacheKey,
+    RemoteCache,
+)
+from .remote_types import (
+    AccountRef,
+    Diagnostic,
+    InvalidPayload,
+    JsonGet,
+    ProviderResult,
+    ReportData,
+    ReportKind,
+    ReportMode,
+    Scope,
+    Status,
+    SubscriptionData,
+    result_to_dict,
+)
+from .secret_store import SecretStore, SecretStoreError, open_store
+
+TOKEN_FIELDS: dict[TokenScope, str] = {
+    "key": "api_key",
+    "activity": "management_key",
+    "credits": "management_key",
+}
+INVALID_PAYLOAD = Diagnostic("invalid_payload", "The provider returned invalid usage data.")
+CACHE_MISS = Diagnostic("cache_miss", "No saved report for this account. Refresh to fetch usage.")
+BUSY = Diagnostic("busy", "Another rl process is reading this Codex profile.")
+
+
+@dataclass(frozen=True)
+class AccountDocument:
+    kind: ReportKind
+    account: Account | None
+    results: tuple[ProviderResult, ...]
+    diagnostic: Diagnostic | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        diagnostic = self.diagnostic
+        return {
+            "version": 1,
+            "kind": self.kind,
+            "account": None if self.account is None else self.account.ref(),
+            "diagnostic": None
+            if diagnostic is None
+            else {
+                "code": diagnostic.code,
+                "message": diagnostic.message,
+                "retry_at": diagnostic.retry_at,
+            },
+            "results": [result_to_dict(result) for result in self.results],
+        }
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2, allow_nan=False)
+
+
+@dataclass(frozen=True)
+class Request:
+    kind: ReportKind
+    mode: ReportMode
+    report: TokenReport = "all"
+    days: int = MAX_ACTIVITY_DAYS
+
+
+@dataclass(frozen=True)
+class _Run:
+    account: Account
+    cache: RemoteCache
+    mode: ReportMode
+    config: Config
+    clock: Callable[[], datetime]
+    transport: JsonGet
+    context: Context
+    store: Callable[[], SecretStore]
+
+
+def _result(
+    run: _Run, scope: Scope, status: Status, *, diagnostic: Diagnostic | None = None
+) -> ProviderResult:
+    account = run.account
+    return ProviderResult(
+        account.provider,
+        scope,
+        None,
+        status,
+        None,
+        False,
+        False,
+        None,
+        diagnostic,
+        AccountRef(account.id, account.label, account.provider, account.origin),
+    )
+
+
+def _ok(run: _Run, scope: Scope, data: ReportData, fetched_at: datetime | str) -> ProviderResult:
+    when = fetched_at if isinstance(fetched_at, str) else fetched_at.astimezone(UTC).isoformat()
+    return replace(_result(run, scope, "ok"), data=data, fetched_at=when)
+
+
+def _with_account(run: _Run, result: ProviderResult) -> ProviderResult:
+    account = run.account
+    return replace(
+        result, account=AccountRef(account.id, account.label, account.provider, account.origin)
+    )
+
+
+def _stale(result: ProviderResult, snapshot: ProviderResult | None) -> ProviderResult:
+    if snapshot is None:
+        return result
+    return replace(
+        result, data=snapshot.data, fetched_at=snapshot.fetched_at, cached=True, stale=True
+    )
+
+
+def _cached(run: _Run, query: AccountQuery) -> ProviderResult:
+    try:
+        snapshot = run.cache.latest_for(
+            query, now=run.clock(), cache_seconds=run.config.usage_cache_seconds
+        )
+    except CacheError as exc:
+        return _result(run, query.scope, "error", diagnostic=exc.diagnostic)
+    if snapshot is None:
+        return _result(run, query.scope, "uncached", diagnostic=CACHE_MISS)
+    return _with_account(run, snapshot)
+
+
+# Claude: the status-line capture is the report
+
+
+def _claude(run: _Run) -> ProviderResult:
+    now = run.clock()
+    if run.account.capture is None:
+        return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
+    try:
+        capture = claude_limits.read_capture(Path(run.account.capture))
+    except claude_limits.CaptureError:
+        return _result(
+            run,
+            "subscription",
+            "error",
+            diagnostic=Diagnostic("capture_invalid", "The Claude status-line capture is invalid."),
+        )
+    if capture is None:
+        return _result(
+            run,
+            "subscription",
+            "not_configured",
+            diagnostic=Diagnostic(
+                "no_capture",
+                "No Claude status-line capture yet; it appears after the next Claude Code reply.",
+            ),
+        )
+    captured_at, windows = capture
+    if datetime.fromisoformat(captured_at) > now:
+        captured_at = now.astimezone(UTC).isoformat()
+    age = (now - datetime.fromisoformat(captured_at)).total_seconds()
+    return replace(
+        _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
+        cached=True,
+        stale=age > claude_limits.DEFAULT_TTL_SECONDS,
+    )
+
+
+# Codex: one app-server per profile folder, under that folder's lock
+
+
+def _codex(run: _Run) -> ProviderResult:
+    account, home = run.account, run.account.home
+    query = AccountQuery(account.id, "codex", "subscription")
+    if home is None:
+        return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
+    if account.origin == "detected" and run.config.usage_codex_auth != "agent":
+        return _result(
+            run,
+            "subscription",
+            "not_configured",
+            diagnostic=Diagnostic(
+                "opt_in_required",
+                "Reading the default Codex login needs rl config set usage.codex_auth agent.",
+            ),
+        )
+    if run.mode is ReportMode.CACHED:
+        return _cached(run, query)
+    if not (Path(home) / "auth.json").is_file():
+        return _result(
+            run,
+            "subscription",
+            "not_configured",
+            diagnostic=Diagnostic("not_signed_in", "This Codex profile is not signed in."),
+        )
+    try:
+        snapshot = run.cache.latest_for(
+            query, now=run.clock(), cache_seconds=run.config.usage_cache_seconds
+        )
+    except CacheError:
+        snapshot = None
+    if (
+        run.mode is ReportMode.DEFAULT
+        and run.config.usage_cache_seconds
+        and snapshot is not None
+        and snapshot.status == "ok"
+        and not snapshot.stale
+    ):
+        return _with_account(run, snapshot)
+    try:
+        with accounts.home_lock(run.context, home):
+            return _codex_fetch(run, home, snapshot)
+    except AccountError:
+        return _stale(_result(run, "subscription", "error", diagnostic=BUSY), snapshot)
+
+
+def _codex_fetch(run: _Run, home: str, snapshot: ProviderResult | None) -> ProviderResult:
+    attempt_at = run.clock()
+    try:
+        payload = codex_subscription.read_rate_limits(home)
+        scope, data = codex_subscription.parse_usage(payload, profile=os.path.abspath(home))
+    except codex_subscription.CodexUsageError as exc:
+        diagnostic = exc.diagnostic
+        if diagnostic.code == "auth_denied":
+            diagnostic = Diagnostic("not_signed_in", diagnostic.message)
+        status: Status = (
+            "not_configured" if diagnostic.code in ("not_configured", "not_signed_in") else "error"
+        )
+        return _stale(_result(run, "subscription", status, diagnostic=diagnostic), snapshot)
+    except InvalidPayload:
+        return _stale(_result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD), snapshot)
+    result = _ok(run, "subscription", data, attempt_at)
+    key = CacheKey("codex", "subscription", scope or "unknown", account=run.account.id)
+    warning = run.cache.save(key, result, now=attempt_at)
+    return replace(result, diagnostic=warning)
+
+
+# key accounts: a stored key or one from rl's environment
+
+
+@dataclass(frozen=True)
+class _Credential:
+    secret: str
+    fingerprint: str
+
+
+def _known_fingerprint(account: Account, name: str, environment: Mapping[str, str]) -> str | None:
+    if account.credential == "environment":
+        variable = account.environment.get(name)
+        value = environment.get(variable, "") if variable else ""
+        return accounts.environment_fingerprint(variable, value) if variable and value else None
+    return account.fingerprints.get(name)
+
+
+def _credential(run: _Run, name: str) -> _Credential | None:
+    account = run.account
+    if account.credential == "environment":
+        variable = account.environment.get(name)
+        value = run.context.environment.get(variable, "").strip() if variable else ""
+        if not variable or not value:
+            return None
+        return _Credential(value, accounts.environment_fingerprint(variable, value))
+    if name not in account.fields:
+        return None
+    secret = run.store().get(account.id, name)
+    if secret is None:
+        raise SecretStoreError("credential_unreadable")
+    return _Credential(secret, accounts.secret_fingerprint(account.id, name, secret))
+
+
+@dataclass(frozen=True)
+class _Fetch:
+    scope: Scope
+    field: str
+    endpoint: str
+    days: int | None
+    period: Callable[[datetime], tuple[str | None, str | None]]
+    fetch: Callable[[str, datetime, tuple[str | None, str | None]], ReportData]
+
+
+def _missing(run: _Run, item: _Fetch) -> ProviderResult:
+    return _result(
+        run,
+        item.scope,
+        "not_configured",
+        diagnostic=Diagnostic("missing_key", "This account has no key for this report."),
+    )
+
+
+def _keyed(run: _Run, item: _Fetch) -> ProviderResult:
+    account = run.account
+    query = AccountQuery(
+        account.id,
+        account.provider,
+        item.scope,
+        item.days,
+        _known_fingerprint(account, item.field, run.context.environment),
+    )
+    if run.mode is ReportMode.CACHED:
+        if query.fingerprint is None:
+            return _missing(run, item)
+        return _cached(run, query)
+    try:
+        credential = _credential(run, item.field)
+    except SecretStoreError as exc:
+        return _result(run, item.scope, "error", diagnostic=Diagnostic(exc.code, str(exc)))
+    if credential is None:
+        return _missing(run, item)
+    observed = run.clock()
+    since, until = item.period(observed)
+    key = CacheKey(
+        account.provider,
+        item.scope,
+        credential.fingerprint,
+        since,
+        until,
+        item.days,
+        account=account.id,
+    )
+    backoff = BackoffKey(account.provider, item.endpoint, credential.fingerprint)
+    secrets = (credential.secret,)
+    snapshot, warning, blocked_until = None, None, None
+    try:
+        snapshot, blocked_until = run.cache.lookup_with_backoff(
+            key, backoff, now=observed, cache_seconds=run.config.usage_cache_seconds
+        )
+        if snapshot is not None:
+            result_to_dict(snapshot, secrets=secrets)
+    except CacheError as exc:
+        warning = exc.diagnostic
+    except InvalidPayload:
+        snapshot, warning = None, CacheError("cache_invalid").diagnostic
+    if blocked_until is not None:
+        return _stale(
+            _result(
+                run,
+                item.scope,
+                "error",
+                diagnostic=Diagnostic(
+                    "backoff",
+                    "Requests for this report are paused until the retry time.",
+                    blocked_until,
+                ),
+            ),
+            snapshot,
+        )
+    if (
+        run.mode is ReportMode.DEFAULT
+        and run.config.usage_cache_seconds
+        and snapshot is not None
+        and snapshot.status == "ok"
+        and not snapshot.stale
+        and warning is None
+    ):
+        return _with_account(run, snapshot)
+    attempt_at = run.clock()
+    period = item.period(attempt_at)
+    if period != (since, until):
+        key, snapshot = replace(key, since=period[0], until=period[1]), None
+    try:
+        data = item.fetch(credential.secret, attempt_at, period)
+        result = _ok(run, item.scope, data, attempt_at)
+        result_to_dict(result, secrets=secrets)
+    except _ProviderError as exc:
+        result = _result(run, item.scope, "error", diagnostic=exc.diagnostic)
+    except InvalidPayload:
+        result = _result(run, item.scope, "error", diagnostic=INVALID_PAYLOAD)
+    saved = run.cache.save(
+        key,
+        result,
+        now=attempt_at,
+        backoff_key=backoff,
+        retry_at=result.diagnostic.retry_at if result.diagnostic else None,
+        secrets=secrets,
+    )
+    if result.status == "error":
+        return _stale(result, snapshot)
+    return replace(result, diagnostic=saved or warning)
+
+
+class _ProviderError(Exception):
+    def __init__(self, diagnostic: Diagnostic) -> None:
+        self.diagnostic = diagnostic
+        super().__init__(diagnostic.message)
+
+
+def _no_period(_: datetime) -> tuple[str | None, str | None]:
+    return None, None
+
+
+def _openrouter(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
+    scopes = openrouter.SCOPES if request.report == "all" else (request.report,)
+
+    def item(scope: TokenScope) -> _Fetch:
+        days = request.days if scope == "activity" else None
+
+        def period(now: datetime) -> tuple[str | None, str | None]:
+            return openrouter.activity_bounds(now, days) if days is not None else (None, None)
+
+        def fetch(
+            secret: str, attempt_at: datetime, bounds: tuple[str | None, str | None]
+        ) -> ReportData:
+            try:
+                body = openrouter.fetch_report(
+                    scope, secret, attempt_at=attempt_at, clock=run.clock, transport=run.transport
+                )
+            except openrouter.OpenRouterUsageError as exc:
+                raise _ProviderError(exc.diagnostic) from None
+            since, until = bounds
+            window = (since, until) if since is not None and until is not None else None
+            return openrouter.parse_report(scope, body, period=window, secrets=(secret,))
+
+        return _Fetch(scope, TOKEN_FIELDS[scope], scope, days, period, fetch)
+
+    return tuple(_keyed(run, item(scope)) for scope in scopes)
+
+
+def _unsupported(run: _Run) -> ProviderResult:
+    return _result(
+        run,
+        "subscription",
+        "error",
+        diagnostic=Diagnostic(
+            "unsupported_provider", "This rl cannot read usage for this provider yet."
+        ),
+    )
+
+
+def _results(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
+    account = run.account
+    if account.credential == "claude_profile":
+        return (_claude(run),)
+    if account.credential == "codex_home":
+        return (_codex(run),)
+    if account.provider == "openrouter":
+        return _openrouter(run, request)
+    return (_unsupported(run),)
+
+
+def _open_store() -> SecretStore:
+    return open_store()
+
+
+def account_document(
+    account_id: str,
+    request: Request,
+    *,
+    clock: Callable[[], datetime],
+    transport: JsonGet | None = None,
+    context: Context | None = None,
+    store: Callable[[], SecretStore] = _open_store,
+) -> AccountDocument:
+    context = accounts.default_context() if context is None else context
+    try:
+        account = accounts.find_account(context, account_id)
+    except AccountError as exc:
+        return AccountDocument(request.kind, None, (), Diagnostic(exc.code, exc.message))
+    if account.scope != request.kind:
+        return AccountDocument(
+            request.kind,
+            account,
+            (),
+            Diagnostic("wrong_scope", f"This account has {account.scope} reports."),
+        )
+    try:
+        config = load_config()
+        usage_preference("usage.cache_seconds", config.usage_cache_seconds)
+        usage_preference("usage.codex_auth", config.usage_codex_auth)
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+        return AccountDocument(
+            request.kind,
+            account,
+            (),
+            Diagnostic(
+                "invalid_config",
+                "Usage configuration is invalid. Check usage.cache_seconds and config.json.",
+            ),
+        )
+    run = _Run(
+        account,
+        RemoteCache(clock=clock, version=2),
+        ReportMode(request.mode),
+        config,
+        clock,
+        remote_http.get if transport is None else transport,
+        context,
+        store,
+    )
+    return AccountDocument(request.kind, account, _results(run, request))
+
+
+def all_accounts(request: Request, *, clock: Callable[[], datetime]) -> Sequence[AccountDocument]:
+    context = accounts.default_context()
+    try:
+        found = accounts.list_accounts(context, None, include_hidden=False)
+    except AccountError:
+        return ()
+    return tuple(
+        account_document(account.id, request, clock=clock, context=context)
+        for account in found
+        if account.scope == request.kind
+    )

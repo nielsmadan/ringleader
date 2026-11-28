@@ -8,9 +8,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
-Provider = Literal["claude", "codex", "openrouter"]
+Provider = Literal["claude", "codex", "droid", "opencode-go", "openrouter"]
+PROVIDERS: tuple[Provider, ...] = ("claude", "codex", "droid", "opencode-go", "openrouter")
+ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 Scope = Literal["subscription", "key", "activity", "credits"]
 Status = Literal["ok", "not_configured", "uncached", "error"]
 ReportKind = Literal["subscription", "token"]
@@ -99,6 +101,14 @@ ReportData = SubscriptionData | KeySpendData | ActivityData | CreditsData
 
 
 @dataclass(frozen=True)
+class AccountRef:
+    id: str
+    label: str
+    provider: Provider
+    origin: Literal["added", "detected"]
+
+
+@dataclass(frozen=True)
 class ProviderResult:
     provider: Provider
     scope: Scope
@@ -109,6 +119,7 @@ class ProviderResult:
     stale: bool
     data: ReportData | None
     diagnostic: Diagnostic | None
+    account: AccountRef | None = None
 
 
 @dataclass(frozen=True)
@@ -306,11 +317,28 @@ def _data(scope: Scope, payload: object, secrets: Sequence[str]) -> ReportData:
     )
 
 
+def _account(value: object, provider: object) -> AccountRef:
+    raw = object_dict(value)
+    account_id, label, origin = raw["id"], raw["label"], raw["origin"]
+    if (
+        set(raw) != {"id", "label", "provider", "origin"}
+        or not isinstance(account_id, str)
+        or ACCOUNT_ID.fullmatch(account_id) is None
+        or raw["provider"] != provider
+        or origin not in ("added", "detected")
+    ):
+        raise InvalidPayload
+    text = safe_string(label, limit=64)
+    if text != label or not text:
+        raise InvalidPayload
+    return AccountRef(account_id, text, cast(Provider, provider), origin)
+
+
 def result_from_dict(payload: object, *, secrets: Sequence[str] = ()) -> ProviderResult:
     try:
         raw = object_dict(payload)
         provider, scope, status = raw["provider"], raw["scope"], raw["status"]
-        if provider not in ("claude", "codex", "openrouter"):
+        if provider not in PROVIDERS:
             raise InvalidPayload
         if scope not in ("subscription", "key", "activity", "credits"):
             raise InvalidPayload
@@ -340,6 +368,7 @@ def result_from_dict(payload: object, *, secrets: Sequence[str] = ()) -> Provide
             boolean(raw["stale"]),
             data,
             diagnostic,
+            None if raw.get("account") is None else _account(raw["account"], provider),
         )
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise InvalidPayload from exc
@@ -409,6 +438,19 @@ def _data_dict(data: ReportData) -> dict[str, object]:
 
 def _result_dict(result: ProviderResult) -> dict[str, object]:
     diagnostic = result.diagnostic
+    account = result.account
+    extra: dict[str, object] = (
+        {}
+        if account is None
+        else {
+            "account": {
+                "id": account.id,
+                "label": account.label,
+                "provider": account.provider,
+                "origin": account.origin,
+            }
+        }
+    )
     return {
         "provider": result.provider,
         "scope": result.scope,
@@ -425,6 +467,7 @@ def _result_dict(result: ProviderResult) -> dict[str, object]:
             "message": diagnostic.message,
             "retry_at": diagnostic.retry_at,
         },
+        **extra,
     }
 
 
