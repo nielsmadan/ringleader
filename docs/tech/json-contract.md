@@ -575,3 +575,134 @@ parsers on a state directory containing the new queue or receipt variants. Older
 cannot parse those variants.
 An external consumer pinned to a session-only contract needs its own compatible
 update to display memory.
+
+## Usage JSON (version 1)
+
+The usage commands for the circus Usage tab. Each prints one JSON document on stdout with
+`--json` and **exits 0 whenever it prints a document**, refusals included. Argument errors are
+usage errors (exit 2, no document). Flags are passed as `--flag=value` and positionals follow
+`--`. Modules: `ringleader/usage/accounts.py` (the account list and its rules),
+`ringleader/usage/account_cli.py` (the commands), `ringleader/usage/secret_store.py` (the
+Keychain and the world-only file store). The decision record is
+[ADR 0019](../decisions/0019-store-usage-account-credentials-in-the-keychain.md).
+
+```text
+rl usage account list   [--all] --json
+rl usage account add    --json --provider=P --label=L      stdin: {"field": "secret", ...}
+rl usage account update --json -- ID                       stdin: replacement secrets
+rl usage account remove --json -- ID
+rl usage account unhide --json -- ID
+rl usage account sign-in -- ID                             terminal only; no document
+```
+
+### Accounts
+
+An account is `{id, label, provider, origin}` (an `AccountRef`) plus `scope`, `credential`,
+`signed_in`, `hidden` and `created_at`.
+
+- `provider`: `claude`, `codex`, `droid`, `opencode-go` or `openrouter`. A client renders an
+  unknown provider or credential as a neutral card.
+- `origin`: `added` (made by `account add`) or `detected` (found on this machine; never stored).
+- `scope`: `subscription` for claude, codex, droid and opencode-go; `token` for openrouter.
+- `credential`: `claude_profile` (the default Claude Code profile, reported from its status-line
+  capture), `codex_home` (a Codex profile folder), `token` (keys in the credential store) or
+  `environment` (keys in rl's own environment).
+- `signed_in`: for `codex_home`, whether the folder holds a Codex login (`auth.json`); `null`
+  for every other credential.
+- `hidden`: a removed detected account. `list` leaves it out unless `--all`.
+- `created_at`: ISO time for added accounts, `null` for detected ones.
+- `id`: matches `^[a-z0-9][a-z0-9-]{0,63}$` and is opaque. Added ids are random 16-hex strings.
+  Detected ids are `<provider>-` plus 12 hex characters derived from what was detected (the
+  Claude profile folder, the Codex home path, or the provider's environment), so they stay the
+  same across calls without being stored. More Claude profiles can be detected later as further
+  entries with ids of their own.
+- `label`: 1 to 64 printable characters, no leading `-`, no surrounding space, unique per
+  provider ignoring case (detected labels count). Detected labels are fixed: `Claude Code`,
+  `Codex`, `<display name> (environment)`.
+
+Detection:
+
+| Account | Detected when |
+|---|---|
+| Claude Code (`claude_profile`) | `claude-limits.json` exists under the state dir |
+| Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
+| `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank |
+
+### `usage_accounts`
+
+```json
+{"version": 1, "kind": "usage_accounts", "accounts": [Account, ...], "providers": [ProviderSetup, ...]}
+```
+
+Accounts come in provider order (claude, codex, droid, opencode-go, openrouter), detected before
+added, then by label. `providers` lists what `add` accepts, with no Claude entry:
+
+```json
+{"provider": "droid", "scope": "subscription", "display_name": "Droid (Factory)",
+ "credential": "token", "fields": [{"name": "api_key", "label": "Factory API key", "optional": false}],
+ "url": "https://app.factory.ai/settings/api-keys"}
+```
+
+`fields` are the secret fields `add` reads from stdin (`[]` for Codex). OpenRouter has two
+optional fields, `api_key` and `management_key`, and needs at least one. `url` is where a key is
+created. A list file that cannot be read gives `{"version": 1, "kind": "error", "message": …}`.
+
+### `usage_account`
+
+`add`, `update`, `remove` and `unhide` print:
+
+```json
+{"version": 1, "kind": "usage_account", "status": "ok" | "refused",
+ "account": Account | null, "code": "ok" | <refusal code>, "message": "…"}
+```
+
+`account` is the account after the change on `ok` and `null` on `refused`. `message` is English
+for logs; a client writes its own copy per `code`.
+
+- **add** reads one JSON object of strings from stdin (at most 8 KB; empty strings count as
+  absent). Secrets are 1 to 4096 printable ASCII characters without spaces, double quotes or
+  backslashes. A Codex add reads no stdin and creates an empty profile folder under
+  `usage/codex-homes/<id>`; the account is then `signed_in: false` until `sign-in`. On a terminal,
+  key providers prompt for each field without echo.
+- **update** replaces the given secrets of an added `token` account and may add an optional
+  field it lacked. Fields not given are kept.
+- **remove** deletes an added account (list entry first, then its keys, then a managed profile
+  folder) and hides a detected one (`account.hidden: true`).
+- **unhide** shows a hidden detected account again; on a visible account it is a no-op `ok`.
+- **sign-in** (not a document) runs `codex login` with `CODEX_HOME` set to the account's folder,
+  holding the folder's lock, in place of the rl process. A client launches it in a terminal.
+  Refusals print `rl usage account sign-in: <message>` on stderr and exit 1.
+
+Refusal codes (closed list):
+
+| Code | When |
+|---|---|
+| `unknown_provider` | `add` for a provider not in `providers` (Claude included) |
+| `invalid_label` | the label breaks the label rules |
+| `duplicate_label` | another account of the provider has that label |
+| `invalid_input` | stdin is not one JSON object of strings, or names a field the provider does not take |
+| `input_too_large` | stdin is over 8 KB |
+| `invalid_secret` | a secret breaks the character rules |
+| `missing_secret` | a required secret is missing, or `update` was given none |
+| `invalid_account_id` | the id does not match the id pattern |
+| `unknown_account` | no account has that id |
+| `not_updatable` | `update` on a detected or Codex account |
+| `busy` | another rl process holds the account list or the Codex folder's lock |
+| `credential_store_unavailable` | no credential store here (not macOS, or a file store outside a world) |
+| `credential_store_failed` | the store refused a write or delete |
+| `list_failed` | the account list or a profile folder could not be written |
+| `list_unreadable` | the account list is unreadable |
+| `sign_in_unsupported` | `sign-in` on an account that is not a Codex profile (stderr only) |
+| `codex_missing` | `sign-in` with no `codex` on `PATH` (stderr only) |
+
+A secret never appears in argv, stdout, stderr, the account list, the report cache or an
+exception message; `tests/test_usage_accounts.py` pushes a canary secret through every refusal
+path. Writes take the list lock (2 s, else `busy`) with SIGTERM deferred: `add` records an intent,
+stores the keys, then writes the account; a failed list write deletes the keys again, and `list`
+deletes the keys and folders of any intent left by a crash.
+
+### Usage goldens
+
+`tests/golden/contract-usage-accounts.json` and `contract-usage-account.json` come from
+`tests/test_usage_contract_golden.py`, with account ids replaced by `account-N`. Regenerate them
+with the same `RINGLEADER_UPDATE_GOLDEN=1` command, pointed at that file.

@@ -76,6 +76,14 @@ def _no_native_usage_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ringleader.usage.claude_keychain._load_frameworks", refuse)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_security_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(argv: Sequence[str], stdin: bytes) -> NoReturn:
+        raise AssertionError("a test reached the real /usr/bin/security")
+
+    monkeypatch.setattr("ringleader.usage.secret_store.run_security", refuse)
+
+
 @pytest.fixture(scope="session")
 def skill_dirs():
     """The bundled skills, discovered once. Shared so the files that check them cannot
@@ -107,6 +115,10 @@ def isolate_agent_environment(monkeypatch, tmp_path):
         "CLAUDE_CODE_OAUTH_TOKEN",
         "OPENROUTER_API_KEY",
         "OPENROUTER_MANAGEMENT_KEY",
+        "FACTORY_API_KEY",
+        "OPENCODE_API_KEY",
+        "CODEX_HOME",
+        "RINGLEADER_USAGE_SECRET_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(claude, "MANAGED_SETTINGS", {})

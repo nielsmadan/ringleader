@@ -32,3 +32,7 @@ cancelled. A user who switches credentials can still see the last fetched scope 
 offline view. Provider integrations have their own expiry, permissions, compatibility,
 and rate limits. Those constraints surface in report diagnostics. See [usage
 internals](../tech/usage.md) and [provider reference](../reference/provider-usage.md).
+
+The stored-credential part of this decision is superseded by
+[ADR 0019](0019-store-usage-account-credentials-in-the-keychain.md): usage accounts keep
+their keys in the Keychain.

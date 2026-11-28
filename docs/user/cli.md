@@ -21,6 +21,7 @@ rl
 │   ├── local [session|windows|export] explicit local accounting and nested aliases
 │   ├── subscription            Claude and Codex quota windows
 │   ├── token                   OpenRouter key spend, activity, and credits
+│   ├── account <list|add|update|remove|unhide|sign-in>  usage accounts and their keys
 │   ├── session <id>            where one session's tokens went
 │   ├── windows                 local 5h/weekly subscription captures
 │   └── export                  dump usage for merging across machines
@@ -56,6 +57,12 @@ rl
 | `rl usage local` | Explicit local accounting; same output and flags as bare `rl usage`. Nested `local session`, `local windows` and `local export` accept their root aliases' arguments. | Same flags as `rl usage` |
 | `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--cached\|--refresh`, `--json` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
+| `rl usage account list` | Usage accounts: added keys and Codex profiles, plus detected ones (the Claude Code capture, a signed-in default Codex home, provider keys in the environment). | `--all` (include hidden), `--json` |
+| `rl usage account add` | Add a Codex profile or a key account. Keys are read as one JSON object on stdin, or prompted for on a terminal, and kept in the Keychain. | `--provider codex\|droid\|opencode-go\|openrouter`, `--label`, `--json` |
+| `rl usage account update <id>` | Replace an added key account's secrets (stdin, as for `add`). | `--json` |
+| `rl usage account remove <id>` | Delete an added account with its keys and profile folder; hide a detected one. | `--json` |
+| `rl usage account unhide <id>` | Show a hidden detected account again. | `--json` |
+| `rl usage account sign-in <id>` | Run `codex login` for a Codex profile account, with its `CODEX_HOME`. | |
 | `rl usage session <id>` | One session's spend: turns (main and subagent), split, cache rate, top main-thread turns. | `--json` |
 | `rl usage windows` | Local 5h/weekly snapshots. Codex from disk; Claude needs `rl install statusline`. | `--json` |
 | `rl usage export` | Write usage records out, to `--merge` elsewhere. | `--out` |

@@ -32,4 +32,5 @@ credential.
 See [tech/models.md](../tech/models.md).
 
 The [usage authentication decision](0016-keep-local-and-provider-usage-scopes-separate.md)
-covers quota and spend reporting. The decision above applies to model calls.
+covers quota and spend reporting, and [ADR 0019](0019-store-usage-account-credentials-in-the-keychain.md)
+the usage account keys kept in the Keychain. The decision above applies to model calls.

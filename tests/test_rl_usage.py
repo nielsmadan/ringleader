@@ -588,11 +588,22 @@ def test_usage_paths_are_enumerated_and_visible_in_help(capsys):
         "usage local export",
         "usage subscription",
         "usage token",
+        "usage account",
+        "usage account list",
+        "usage account add",
+        "usage account update",
+        "usage account remove",
+        "usage account unhide",
+        "usage account sign-in",
     }
     for prefix, commands in (
         (
             [],
-            "session, windows, export, local, subscription, token, local session, local windows, local export",
+            (
+                "session, windows, export, local, subscription, token, account, local session, "
+                "local windows, local export, account list, account add, account update, "
+                "account remove, account unhide, account sign-in"
+            ),
         ),
         (["local"], "session, windows, export"),
     ):

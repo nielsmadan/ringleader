@@ -18,6 +18,7 @@ UNDOCUMENTED_BY_DESIGN = {
     "update hooks": "hook lifecycle; the user runs it directly",
     "uninstall hooks": "hook lifecycle; the user runs it directly",
     "uninstall statusline": "statusline lifecycle; the user runs it directly",
+    "usage account": "accounts hold credentials; the user or the circus app manages them",
 }
 
 

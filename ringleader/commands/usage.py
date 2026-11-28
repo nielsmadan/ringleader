@@ -379,6 +379,12 @@ def _cmd_token(argv: list[str], prog: str) -> int:
     )
 
 
+def _cmd_account(argv: list[str], prog: str) -> int:
+    from ..usage.account_cli import cmd_account  # noqa: PLC0415
+
+    return cmd_account(argv, prog)
+
+
 # dispatched from, and enumerated by `commands.command_paths()`
 _LOCAL_ACTIONS: dict[str, Callable[[list[str], str], int]] = {
     "session": _cmd_session,
@@ -405,8 +411,14 @@ _ACTIONS = {
     "local": cmd_local,
     "subscription": _cmd_subscription,
     "token": _cmd_token,
+    "account": _cmd_account,
 }
-SUBCOMMANDS = (*_ACTIONS, *(f"local {key}" for key in _LOCAL_ACTIONS))
+ACCOUNT_ACTIONS = ("list", "add", "update", "remove", "unhide", "sign-in")
+SUBCOMMANDS = (
+    *_ACTIONS,
+    *(f"local {key}" for key in _LOCAL_ACTIONS),
+    *(f"account {key}" for key in ACCOUNT_ACTIONS),
+)
 
 
 def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> int:

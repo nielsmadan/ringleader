@@ -1,0 +1,107 @@
+{
+  "accounts": [
+    {
+      "created_at": null,
+      "credential": "claude_profile",
+      "hidden": false,
+      "id": "account-1",
+      "label": "Claude Code",
+      "origin": "detected",
+      "provider": "claude",
+      "scope": "subscription",
+      "signed_in": null
+    },
+    {
+      "created_at": "2026-11-28T12:00:00+00:00",
+      "credential": "codex_home",
+      "hidden": false,
+      "id": "account-2",
+      "label": "Second",
+      "origin": "added",
+      "provider": "codex",
+      "scope": "subscription",
+      "signed_in": false
+    },
+    {
+      "created_at": "2026-11-28T12:00:00+00:00",
+      "credential": "token",
+      "hidden": false,
+      "id": "account-3",
+      "label": "Work",
+      "origin": "added",
+      "provider": "droid",
+      "scope": "subscription",
+      "signed_in": null
+    },
+    {
+      "created_at": null,
+      "credential": "environment",
+      "hidden": false,
+      "id": "account-4",
+      "label": "OpenRouter (environment)",
+      "origin": "detected",
+      "provider": "openrouter",
+      "scope": "token",
+      "signed_in": null
+    }
+  ],
+  "kind": "usage_accounts",
+  "providers": [
+    {
+      "credential": "codex_home",
+      "display_name": "Codex",
+      "fields": [],
+      "provider": "codex",
+      "scope": "subscription",
+      "url": null
+    },
+    {
+      "credential": "token",
+      "display_name": "Droid (Factory)",
+      "fields": [
+        {
+          "label": "Factory API key",
+          "name": "api_key",
+          "optional": false
+        }
+      ],
+      "provider": "droid",
+      "scope": "subscription",
+      "url": "https://app.factory.ai/settings/api-keys"
+    },
+    {
+      "credential": "token",
+      "display_name": "OpenCode Go",
+      "fields": [
+        {
+          "label": "OpenCode API key",
+          "name": "api_key",
+          "optional": false
+        }
+      ],
+      "provider": "opencode-go",
+      "scope": "subscription",
+      "url": "https://opencode.ai/auth"
+    },
+    {
+      "credential": "token",
+      "display_name": "OpenRouter",
+      "fields": [
+        {
+          "label": "API key",
+          "name": "api_key",
+          "optional": true
+        },
+        {
+          "label": "Management key",
+          "name": "management_key",
+          "optional": true
+        }
+      ],
+      "provider": "openrouter",
+      "scope": "token",
+      "url": "https://openrouter.ai/settings/keys"
+    }
+  ],
+  "version": 1
+}

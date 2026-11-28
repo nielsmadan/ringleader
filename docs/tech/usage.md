@@ -268,6 +268,36 @@ An actual report error returns exit 1 with other results intact. Cache-only read
 also return exit 1. A successful live report with a cache warning retains status `ok`
 and is usable. Cold cache-only lookups carry status `uncached` and are informational.
 
+### Usage accounts
+
+`accounts.py` keeps the account list in `usage/accounts.json` under the state dir and the rules
+for adding, updating, removing and hiding accounts; `account_cli.py` is `rl usage account`.
+An added account is a key account (keys in the credential store) or a Codex profile folder under
+`usage/codex-homes/<id>`. Detected accounts are computed on every call and never stored: the
+default Claude Code profile when `claude-limits.json` exists, the default Codex home when it holds
+`auth.json`, and one account per provider whose key variable is set in rl's environment. Only
+hidden detected ids are stored. Detected ids hash what was detected, so they are stable without a
+write.
+
+`secret_store.py` writes keys to the macOS Keychain through `/usr/bin/security` only: `security
+-i` with `add-generic-password -U` on stdin (read back to confirm), `find-generic-password -w`,
+`delete-generic-password`, no `-T`/`-A`, a minimal environment and a 10 s timeout. Keys are
+printable ASCII without spaces, quotes or backslashes, because `security -i` tokenizes its own
+command line. `FileStore` replaces the Keychain for tests and `gui_world`; `open_store` honours
+`RINGLEADER_USAGE_SECRET_FILE` only for an absolute path under a directory with a `.gui-world`
+marker, and refuses otherwise rather than falling back to the Keychain. The test suite replaces
+`run_security` with a function that fails the test.
+
+Every list write holds `usage/accounts.lock` (2 s, else `busy`) with SIGTERM blocked. An add
+appends an intent, stores the keys or creates the folder, then writes the account and drops the
+intent; a failed step deletes what it stored. Remove writes the list without the account (plus an
+intent), then deletes the keys and a managed folder, then drops the intent. `list` deletes the keys
+and managed folders of intents whose account is not listed, which is what a crash leaves behind.
+Each Codex profile has a lock under `usage/locks/`; `remove` refuses with `busy` while another rl
+process holds it, and `sign-in` keeps it across the `codex login` exec. The list stores a SHA-256
+fingerprint per key for report caching. See [ADR 0019](../decisions/0019-store-usage-account-credentials-in-the-keychain.md)
+and the [contract](json-contract.md#usage-json-version-1).
+
 ### Inbox usage views
 
 `home/screens/usage.py` uses the same cancellable CLI runner as the command palette.
