@@ -703,7 +703,8 @@ Refusal codes (closed list):
 | `not_updatable` | `update` on a detected or Codex account |
 | `busy` | another rl process holds the account list or the Codex folder's lock |
 | `credential_store_unavailable` | no credential store here (not macOS, or a file store outside a world) |
-| `credential_store_failed` | the store refused a write or delete; on `remove` the account is already off the list and the next `list` retries the delete |
+| `credential_store_failed` | the store refused a write or delete, or `security` could not be run; on `remove` the account is already off the list and the next `list` retries the delete |
+| `credential_unreadable` | `add` or `update` could not read the store: the read-back check after a Keychain write failed, or the file store is corrupt |
 | `list_failed` | the account list or a profile folder could not be written |
 | `list_unreadable` | the account list is unreadable |
 | `sign_in_unsupported` | `sign-in` on an account that is not a Codex profile (stderr only) |
@@ -726,9 +727,16 @@ deletes the keys and folders of any intent left by a crash, including a key an i
  "results": [ProviderResult, ...]}
 ```
 
-A top-level `diagnostic` means no report was attempted: `unknown_account` or `invalid_account_id`
-(with `account: null`), `wrong_scope` (a token account asked for a subscription report or the other
-way round), or `invalid_config`. `results` is then `[]`.
+A top-level `diagnostic` means no report was attempted, and `results` is then `[]`. Its codes
+(closed list):
+
+| Code | `account` | When |
+|---|---|---|
+| `invalid_account_id` | `null` | the id does not match the id pattern |
+| `unknown_account` | `null` | no account has that id |
+| `list_unreadable` | `null` | the account list is unreadable or invalid |
+| `wrong_scope` | set | a token account asked for a subscription report, or the other way round |
+| `invalid_config` | set | the usage configuration is invalid |
 
 Each result is the version 1 result (`provider`, `scope`, `identity`, `status`, `fetched_at`,
 `cached`, `stale`, `data`, `diagnostic`; data shapes as in `ringleader/usage/remote_types.py`)
@@ -761,6 +769,9 @@ Result diagnostic codes (closed list):
 | `busy` | `error` | another rl process holds the Codex folder's lock |
 | `credential_unreadable` | `error` | the stored key could not be read |
 | `credential_store_unavailable` | `error` | no credential store here |
+| `credential_store_failed` | `error` | `security` could not be run or timed out while reading the key |
+| `unknown_account` | `error` | the Codex account was removed while its report was being fetched |
+| `list_unreadable` | `error` | the account list became unreadable while a Codex report was being fetched |
 | `auth_denied` | `error` | the provider rejected the key |
 | `scope_denied` | `error` | the key lacks permission for this report |
 | `rate_limited` | `error` | HTTP 429; `retry_at` says when to retry |
@@ -782,9 +793,10 @@ the new one.
 ### `usage_local`
 
 `rl usage local --json` (and bare `rl usage --json`) prints the local summary with `version: 1`
-and `kind: "usage_local"` added; its other keys are unchanged. `--since=YYYY-MM-DD` without
-`--until` runs to the newest record, so a client that passes its local day gets a period ending
-today. `--all` covers all time.
+and `kind: "usage_local"` added; its other keys are unchanged. Days are **UTC dates**: `--since`,
+`--until`, the `since` and `until` keys and the `per_day` keys all use the UTC date of each
+record's timestamp. `--since=YYYY-MM-DD` without `--until` runs to the newest record, so a client
+wanting a period ending today passes today's UTC date, not its local one. `--all` covers all time.
 
 ```json
 {"version": 1, "kind": "usage_local", "since": "2026-11-21" | null, "until": null,

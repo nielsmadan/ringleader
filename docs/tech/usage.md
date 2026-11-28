@@ -97,7 +97,8 @@ intact. See the [repeatable checkpoint benchmark](../tests/local-usage-checkpoin
 `base.record_day()` and the `_KEYS` map in `commands/usage.py` supply the `--by day|model|project|
 session|source` options. `in_window()` applies `--since` / `--until`, which argparse parses into
 `date`s at the CLI edge (anything but `YYYY-MM-DD` exits 2); readers' `records(since=...)` take
-that `date`, never a string.
+that `date`, never a string. `record_day()` is the date part of the record's UTC timestamp, so
+every day here is a UTC date.
 
 `pricing.py` maps a model string to a family (`model_family()`) and estimates cost
 (`estimate()`). Prices are a hardcoded table — deliberately, so the tool needs no network — and
