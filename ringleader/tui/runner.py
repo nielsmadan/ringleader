@@ -32,11 +32,12 @@ class CommandRun:
 
 
 def _stop_group(process: subprocess.Popen[bytes]) -> None:
-    with suppress(ProcessLookupError):
+    # macOS killpg fails with EPERM once every process in the group is an unreaped zombie.
+    with suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGTERM)
     with suppress(subprocess.TimeoutExpired):
         process.wait(TERM_GRACE_SECONDS)
-    with suppress(ProcessLookupError):
+    with suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
     process.wait()
 

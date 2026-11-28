@@ -186,3 +186,17 @@ def test_a_grandchild_holding_the_pipe_open_does_not_leak_the_reader(tmp_path, m
 
 def _readers():
     return sum(1 for thread in threading.enumerate() if thread.name == "rl-run-reader")
+
+
+def test_cancelling_a_child_that_already_exited_still_reaps_it(tmp_path):
+    pid = tmp_path / "pid"
+    python = _script(tmp_path, f"echo $$ > {pid}\nsleep 0.2\n")
+
+    def cancelled():
+        time.sleep(0.5)
+        return True
+
+    run = run_rl(["x"], cancelled=cancelled, columns=80, python=python)
+
+    assert run.returncode is None
+    assert not _alive(int(pid.read_text()))
