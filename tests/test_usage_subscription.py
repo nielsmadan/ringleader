@@ -69,7 +69,8 @@ if args == ["--version"]:
     raise SystemExit(0)
 assert args == ["app-server", "--listen", "stdio://", "-c", "analytics.enabled=false"], args
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-(root / "app-server.pid").write_text(str(os.getpid()))
+(root / "app-server.pid.tmp").write_text(str(os.getpid()))
+(root / "app-server.pid.tmp").replace(root / "app-server.pid")
 
 def read():
     return json.loads(sys.stdin.buffer.readline())
@@ -656,7 +657,8 @@ def test_real_runner_cancels_cli_http_worker_chain(monkeypatch, tmp_path):
     fixture_worker = (
         "import os,time; from pathlib import Path;"
         "from ringleader.usage import remote_http_worker as w;"
-        f"Path({str(pidfile)!r}).write_text(str(os.getpid()));"
+        f"Path({str(pidfile)!r}+'.tmp').write_text(str(os.getpid()));"
+        f"Path({str(pidfile)!r}+'.tmp').replace({str(pidfile)!r});"
         "w.fetch=lambda *_a,**_k:time.sleep(60);"
         "raise SystemExit(w.main())"
     )
