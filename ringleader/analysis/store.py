@@ -30,7 +30,7 @@ from .facts import (
 from .health import ThreadStats
 from .signals import SignalHit
 
-FACTS_VERSION: int = 8
+FACTS_VERSION: int = 9
 DERIVE_VERSION: int = 6
 LABELS_SCHEMA_VERSION: int = 1
 BUSY_TIMEOUT_SECONDS = 30.0

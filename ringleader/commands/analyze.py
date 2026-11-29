@@ -337,9 +337,15 @@ def _resolve_labeller(
     choice, note = _wanted(args)
     if choice == "none":
         return choice, None, note
-    model = active_model(load_config(), "analyze")
+    cfg = load_config()
+    model = active_model(cfg, "analyze")
     if model is None:
-        return "none", None, labels.NO_MODEL_NOTE
+        note = (
+            "Camlock unavailable — check rl config show and rl config connect"
+            if cfg.ai == "camlock"
+            else labels.NO_MODEL_NOTE
+        )
+        return "none", None, note
     if not stats.writable:
         return "none", None, f"labels skipped: the analysis index dir {args.index} is not writable"
     return choice, model, None

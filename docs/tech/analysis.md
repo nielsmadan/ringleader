@@ -707,7 +707,7 @@ The top 10 Codex episodes by severity were checked against their call ranges in 
 | `taxonomy.ERROR_CATEGORIES` | `string_not_found` + `Failed to find expected lines`; `input_validation` + `invalid patch:`; `subagent_error` + `collab spawn failed`; `interruption` + a leading `aborted by user` | Uncategorised Codex errors fell from 5.8% to 1.6%. |
 | `taxonomy` Codex tables | new: `CODEX_SHELL_CALLS`, `CODEX_SCRIPT_CALLS`, `CODEX_SHELLS`, `CODEX_SHELL_FLAGS`, `PARSED_CMD_KINDS`, `CODEX_OK_STATUSES`, `CODEX_OUTPUT_EXIT`, `CODEX_FAILED_OUTPUT`, `CODEX_INJECTED_PREFIXES`; Codex tool names in `READ_TOOLS`, `SEARCH_TOOLS`, `PATCH_TOOLS`, `SHELL_TOOLS` and `AGENT_TOOLS` | Codex tool names and `parsed_cmd`. |
 
-`FACTS_VERSION` 5 → 6 → 7 (taxonomy and Codex facts; 7 added `declined` items, harness-header stripping and the response-message fallback) → 8 (the 1h cache-write clamp shared with `rl usage`, and Codex response outputs clipped on arrival). `DERIVE_VERSION` 5 → 6 (`CODEX_POLLING_TOOLS`). Both are pinned in `tests/analysis/test_versions.py`.
+`FACTS_VERSION` 5 → 6 → 7 (taxonomy and Codex facts; 7 added `declined` items, harness-header stripping and the response-message fallback) → 8 (the 1h cache-write clamp shared with `rl usage`, and Codex response outputs clipped on arrival) → 9 (redact error text before clipping and signature extraction). `DERIVE_VERSION` 5 → 6 (`CODEX_POLLING_TOOLS`). Both are pinned in `tests/analysis/test_versions.py`.
 
 #### Codex precision notes
 

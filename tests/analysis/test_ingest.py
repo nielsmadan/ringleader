@@ -158,15 +158,15 @@ def test_rows_survive_an_unavailable_root(roots, index_dir):
 def test_older_index_files_are_pruned_and_newer_ones_kept(roots, index_dir):
     index_dir.mkdir()
     old = [index_dir / name for name in ("index-v0.sqlite", "index-v0.sqlite-wal")]
-    newer = index_dir / "index-v9.sqlite"
+    newer = index_dir / f"index-v{store.FACTS_VERSION + 1}.sqlite"
     for p in (*old, newer):
         p.write_bytes(b"x")
     _prepare(index_dir, roots)
-    assert sorted(p.name for p in index_dir.iterdir()) == [
+    assert {p.name for p in index_dir.iterdir()} == {
         f"index-v{store.FACTS_VERSION}.sqlite",
-        "index-v9.sqlite",
+        newer.name,
         "index.lock",
-    ]
+    }
     assert newer.read_bytes() == b"x"
 
 

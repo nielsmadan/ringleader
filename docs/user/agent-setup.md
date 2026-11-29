@@ -124,10 +124,14 @@ default it drives an already-installed agent CLI one-shot, reusing that CLI's ow
 
 ```sh
 rl config show                     # engine, model, and the resolved active model
-rl config set ai claude            # pin one: claude | codex | llm
+rl config set ai claude            # pin one: claude | codex | llm | camlock
 rl config set model <name>
 rl config set ai.command_prefix sops-exec   # launch claude/codex through a wrapper; none clears it
 ```
+
+To use OpenRouter, run `rl config connect` once and select `rl config set ai camlock`.
+Existing compaction users can reuse their connection. Session and memory harvests, enrichment,
+and requested analysis labels send redacted input to OpenRouter and bill that account.
 
 Auto-pick order is `claude`, then `codex`. The `llm` engine calls a provider API directly via
 the [`llm`](https://llm.datasette.io/) library with your own key — it is **not** a dependency,

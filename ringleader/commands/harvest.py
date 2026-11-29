@@ -21,8 +21,14 @@ def _now() -> str:
 def prepare_harvest(
     session_id: str, registry_path: str, *, prog: str = "rl-harvest"
 ) -> tuple[int, str | None]:
-    model = active_model(load_config())
+    cfg = load_config()
+    model = active_model(cfg)
     if model is None:
+        if cfg.ai == "camlock":
+            print(
+                "Camlock unavailable — check rl config show and rl config connect", file=sys.stderr
+            )
+            return 1, None
         print(
             "no model configured — set one with `rl config`, or harvest via the triage/cleanup skill"
         )
@@ -43,9 +49,7 @@ def prepare_harvest(
         print(f"{prog}: {error}", file=sys.stderr)
         return 1, None
     try:
-        data = model.complete_json(
-            harvesting.build_prompt(thread, condensed), harvesting.HARVEST_SCHEMA
-        )
+        data = harvesting.extract_session(model, thread, condensed)
     except (ModelError, KeyError) as error:
         print(f"{prog}: {error}", file=sys.stderr)
         return 1, None

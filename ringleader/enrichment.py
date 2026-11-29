@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import export, registry
+from .compaction.redact import redact
 from .models import with_cancel
 from .models.base import Model, ModelError
 from .progress import CancelCheck
@@ -26,7 +27,12 @@ ENRICH_SCHEMA: dict[str, Any] = {
     "required": ["status", "whatItIs", "suggestedName"],
 }
 TAIL_CHARS: int = 6000
-ESTIMATED_SECONDS_PER_CALL: dict[str, float] = {"claude": 8.0, "codex": 15.0, "llm": 5.0}
+ESTIMATED_SECONDS_PER_CALL: dict[str, float] = {
+    "claude": 8.0,
+    "codex": 15.0,
+    "llm": 5.0,
+    "camlock": 5.0,
+}
 BATCH_SIZE = 10
 BREAKER_FAILURES = 5
 _BREAKER_PREFIX = 60
@@ -76,6 +82,10 @@ type _Outcome = Classified | BaseException | _Interrupted
 
 def session_tail(thread: dict[str, Any], max_chars: int = TAIL_CHARS) -> str:
     return export.render_tail(thread, max_chars)
+
+
+def _redacted_tail(thread: dict[str, Any]) -> str:
+    return export.render_tail(thread, TAIL_CHARS, prepare=lambda text: redact(text)[0])
 
 
 def enrich_prompt(thread: dict[str, Any], tail: str) -> str:
@@ -147,7 +157,7 @@ def apply_batch(registry_path: str, results: Sequence[Classified]) -> ApplyCount
 
 
 def default_concurrency(model: Model) -> int:
-    return 1 if model.name == "llm" else 4
+    return 1 if model.name in {"llm", "camlock"} else 4
 
 
 def estimate_seconds(count: int, engine: str | None, concurrency: int) -> float:
@@ -235,8 +245,9 @@ def enrich_sessions(  # noqa: PLR0913 -- injection points the suite drives
     progress: Callable[[int, int], None],
     cancelled: CancelCheck,
     apply: ApplyBatch | None = None,
-    tail_for: Callable[[dict[str, Any]], str] = session_tail,
+    tail_for: Callable[[dict[str, Any]], str] | None = None,
 ) -> EnrichOutcome:
+    render_tail = tail_for or (_redacted_tail if model.name == "camlock" else session_tail)
     commit: ApplyBatch = apply or (lambda batch: apply_batch(registry_path, batch))
     total = len(ids)
     if not total:
@@ -260,7 +271,7 @@ def enrich_sessions(  # noqa: PLR0913 -- injection points the suite drives
                 identity, thread = jobs.get_nowait()
             except queue.Empty:
                 return
-            results.put((identity, _attempt(model, stop, tail_for, breaker, identity, thread)))
+            results.put((identity, _attempt(model, stop, render_tail, breaker, identity, thread)))
 
     workers = [
         threading.Thread(target=work, name="enrich", daemon=True)

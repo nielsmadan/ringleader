@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from ..compaction.redact import redact
 from ..compressed import open_text, uncompressed_path
 from ..sources.codex import is_preamble
 from ..usage.base import as_dict
@@ -198,7 +199,7 @@ def _start(path: Path, starts: StartCache | None) -> int:
 def _tail(text: str, budget: int) -> str:
     if len(text) <= budget:
         return text
-    cut = text[-budget:]
+    cut = redact(text)[0][-budget:]
     newline = cut.find("\n")
     return cut[newline + 1 :] if 0 <= newline < len(cut) - 1 else cut
 
@@ -244,7 +245,8 @@ def _status_outcome(status: object, text: str) -> _Outcome:
 def _clip(text: str) -> str:
     if len(text) <= 2 * TAIL_CHARS:
         return text
-    return f"{text[:TAIL_CHARS]}\n{text[-TAIL_CHARS:]}"
+    clean = redact(text)[0]
+    return clean if len(clean) <= 2 * TAIL_CHARS else f"{clean[:TAIL_CHARS]}\n{clean[-TAIL_CHARS:]}"
 
 
 def _slim(item: Row) -> Row:

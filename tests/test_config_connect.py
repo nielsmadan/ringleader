@@ -2,8 +2,8 @@ import json
 
 import camlock
 import pytest
+from ringleader.camlock_connection import camlock_client, connection_settings
 from ringleader.commands import config as config_cmd
-from ringleader.compaction.camlock_port import camlock_client, connection_settings
 from ringleader.config import Config, load_config
 
 

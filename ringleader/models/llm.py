@@ -2,45 +2,13 @@ from __future__ import annotations
 
 import importlib
 import json
-import threading
-from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any, ClassVar, cast
 
 from ..progress import CancelCheck
 from .base import ModelError
-
-POLL_SECONDS = 0.1
-
-
-@dataclass
-class _Slot:
-    value: dict[str, Any] | None = None
-    error: Exception | None = None
-
-
-def _watched(call: Callable[[], dict[str, Any]], cancelled: CancelCheck) -> dict[str, Any]:
-    slot = _Slot()
-    done = threading.Event()
-
-    def run() -> None:
-        try:
-            slot.value = call()
-        except Exception as error:  # noqa: BLE001 -- re-raised on the calling thread below
-            slot.error = error
-        finally:
-            done.set()
-
-    threading.Thread(target=run, name="rl-llm-call", daemon=True).start()
-    while not done.wait(POLL_SECONDS):
-        if cancelled():
-            raise ModelError("the llm engine call was cancelled")
-    if slot.error is not None:
-        raise slot.error
-    if slot.value is None:
-        raise ModelError("the llm engine returned nothing")
-    return slot.value
+from .watched import watched_completion
 
 
 @dataclass
@@ -71,7 +39,7 @@ class LlmModel:
     def complete_json(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
         if self.cancelled is None:
             return self._complete(prompt, schema)
-        return _watched(lambda: self._complete(prompt, schema), self.cancelled)
+        return watched_completion(lambda: self._complete(prompt, schema), self.cancelled)
 
     def _complete(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
         llm = self._llm()

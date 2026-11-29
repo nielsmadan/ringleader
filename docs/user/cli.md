@@ -421,7 +421,7 @@ to the explicit presence command or onboarding skill.
 
 | Key | Values |
 |---|---|
-| `ai` | `claude` \| `codex` \| `llm` — engine for `enrich`/`harvest` and `rl analyze` labels |
+| `ai` | `claude` \| `codex` \| `llm` \| `camlock` — engine for `enrich`/`harvest` and `rl analyze` labels |
 | `model` | model name for the chosen engine |
 | `ai.command_prefix` | command the `claude`/`codex` engines launch through, shell-split (`sops-exec`); `none` clears it |
 | `enrich.model` | model for `enrich`; `default` clears it (claude engine then uses `haiku`) |
@@ -444,12 +444,19 @@ See the [usage guide](usage-analytics.md#on-demand-subscription-quotas) for cred
 `roundup_stale_hours` (default 8) is read from the same file but **cannot be set with
 `rl config set`** — edit `config.json` under the state dir to change it.
 
-`rl config connect` chooses the OpenRouter connection compaction uses, from an interactive
+`rl config connect` chooses the OpenRouter connection used by compaction and the Camlock engine, from an interactive
 terminal only: the `OPENROUTER_API_KEY` environment variable or an app key kept in the OS keychain
 by camlock. Ringleader's config stores which of the two, never the key; `rl config show` prints the
 connection and whether a key is available. The `claude`/`codex` engines reuse that CLI's own auth
 and `rl usage` credentials are set as before
 ([ADR 0018](../decisions/0018-inference-credentials-through-camlock.md)).
+
+Select `rl config set ai camlock` to use that connection for session and memory harvests,
+session enrichment (including roundup), and requested analysis labels. These calls send the
+rendered conversation, memory entry, transcript tail, or analysis excerpts to OpenRouter
+after pattern-based redaction. OpenRouter bills the connected account. Harvest defaults to
+`standard`, enrichment and analysis to `small`. Set `model` for all three or override
+`enrich.model` and `analyze.model` individually. Use a Camlock level or a provider/model ID.
 
 The default compaction model is `anthropic/claude-haiku-5.5` at `low` effort, picked by the
 [compaction benchmark](../tests/compaction/README.md): it kept the most facts at about 10% of the

@@ -46,9 +46,16 @@ class JobMessage(Message):
 
 
 def harvest_job(
-    thread: dict[str, Any], model: Model, presence: PresenceProbe
+    thread: dict[str, Any], get_model: Callable[[], Model | None], presence: PresenceProbe
 ) -> Job[HarvestResult, None]:
     def job(token: CancelToken, _progress: Callable[[None], None]) -> HarvestResult:
+        model = get_model()
+        if model is None:
+            return HarvestBlocked(
+                "no harvest model configured — rl config, or hand the project to an agent with t"
+            )
+        if token.is_cancelled():
+            return HarvestEmpty()
         running = revalidate.running_reason(thread, presence(), "refuse")
         if running is not None:
             return HarvestBlocked(running)

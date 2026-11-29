@@ -26,6 +26,9 @@ pruning them before the GC clock deletes them.
   `rl roundup`, `rl prune` and the TUI purge but never compact; compacted sessions leave
   `rl usage --archived` and `rl analyze`. Tests inject a fake `CompletionPort` and never touch the
   real keychain or network. See `docs/tech/compaction.md` and ADRs 0017 and 0018.
+- **`ai=camlock` sends inference requests to OpenRouter.** Session and memory harvests,
+  enrichment (including roundup), and requested analysis labels use the shared connection.
+  Test with isolated state and a fake provider.
 - **`rl session finish` does not archive anything on its own.** It marks the session;
   `rl session sweep` archives it once the transcript is quiet, because moving a live
   transcript is undone by the agent's next write.
@@ -255,7 +258,7 @@ rl session complete <id>            # harvest, then archive (no-op archive if ha
 rl mem <sub>                        # native memory review, guarded removal and recovery
 rl data <sub>                       # export, tokens, migrate, presence
 rl data presence status [--json]    # is live-session presence wired up (install/uninstall too)
-rl config                           # select the AI engine for enrich (ai=claude/codex/llm); `connect` picks the compaction connection
+rl config                           # select the inference engine (ai=claude/codex/llm/camlock); `connect` configures OpenRouter
 rl config filter add '<glob>'       # hide sessions whose name matches (list/remove too)
 rl config set analyze.model <name>  # label model for rl analyze (default haiku on claude; `default` resets)
 just test                           # tests; pytest config lives in pyproject.toml now

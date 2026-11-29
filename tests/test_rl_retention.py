@@ -845,17 +845,18 @@ def test_project_scopes_grace_removal(reg_path, port, monkeypatch):
 
 
 def test_a_run_compacts_through_one_shared_http_client(reg_path, monkeypatch):
+    from ringleader import camlock_connection
     from ringleader.compaction import camlock_port
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-" + "0" * 64)
     clients: list[object] = []
-    real_client = camlock_port.camlock_client
+    real_client = camlock_connection.camlock_client
 
     def spy(**kwargs: Any) -> Any:
         clients.append(kwargs.get("http_client"))
         return real_client(**kwargs)
 
-    monkeypatch.setattr(camlock_port, "camlock_client", spy)
+    monkeypatch.setattr(camlock_connection, "camlock_client", spy)
     fake = FakePort()
     monkeypatch.setattr(camlock_port, "camlock_port", lambda *args, **kwargs: fake)
     _save(reg_path, [_archived("a", COMPACT_DUE), _archived("b", OLDER_COMPACT_DUE)])

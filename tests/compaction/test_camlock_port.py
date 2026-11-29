@@ -6,7 +6,8 @@ from typing import Any
 import camlock
 import httpx
 import pytest
-from ringleader.compaction.camlock_port import camlock_client, camlock_port, default_timeout_for
+from ringleader.camlock_connection import camlock_client
+from ringleader.compaction.camlock_port import camlock_port, default_timeout_for
 from ringleader.compaction.engine import (
     FatalError,
     Prompt,

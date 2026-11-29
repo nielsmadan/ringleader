@@ -17,7 +17,7 @@ See [native harness evidence](../reference/agent-memory-management.md).
 The bundled `ringleader-memory-triage` skill guides the same decisions in an agent.
 In the inbox, drafts and discovery run in the background. Read-only mode allows discovery,
 full detail and diagnostics while keeping persisted state unchanged. Automatic
-drafting supports a tool-free Claude CLI or direct `llm` completion. With Codex CLI
+drafting supports the tool-free Claude CLI, Camlock or direct `llm` completion. With Codex CLI
 or another backend that cannot establish tool-free completion, edit the native text
 with `e`, supply reviewed Markdown with `--from-file`, or choose the exact-entry
 skill handoff. A queued draft can contain up to 128 KiB of UTF-8 Markdown. If an

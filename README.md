@@ -278,19 +278,19 @@ That directory must contain all three of the tool's release binaries and `SHA256
 
 ## The AI engine
 
-`rl session enrich`, `rl session harvest` and `rl analyze` labels need a model. Ringleader's config **stores no secrets** — it
-drives an already-installed agent CLI one-shot (`claude`, then `codex`), reusing that CLI's own
-auth. `rl config set ai <claude|codex|llm>` pins a choice; the `llm` engine calls a provider API
-directly with your own key and is not a dependency. With nothing available, both verbs are clean
-no-ops and classifying stays a manual step in the triage skill. Enrich defaults to `haiku` on the
-`claude` engine; change it with `rl config set enrich.model <name>` (`default` restores `haiku`).
-`rl analyze` labels default to `haiku` the same way; `rl config set analyze.model <name>` changes
-them. If that CLI gets its
-credentials from a shell wrapper, `rl config set ai.command_prefix sops-exec` launches it through one.
+`rl session enrich`, session and memory harvests, and `rl analyze` labels use the selected
+AI engine. By default Ringleader tries an installed Claude CLI, then Codex, using the CLI's
+own login. Select an engine explicitly with `rl config set ai <claude|codex|llm|camlock>`.
 
-Compaction (`rl retention`) is the exception: it calls OpenRouter through camlock, with a key from
-`OPENROUTER_API_KEY` or the OS keychain that `rl config connect` selects. Ringleader never reads or
-stores that key ([ADR 0018](docs/decisions/0018-inference-credentials-through-camlock.md)).
+To use OpenRouter for these tasks, run `rl config connect`, then `rl config set ai camlock`.
+If you already connected for compaction, only the second command is needed. Camlock uses the
+selected environment or keychain credential and sends redacted prompts to OpenRouter.
+Compaction always uses that connection and has its own model setting.
+
+The optional `llm` engine calls a provider API through the separately installed `llm` library.
+With Claude, enrichment and analysis default to `haiku`. Use `rl config set enrich.model <name>`
+or `rl config set analyze.model <name>` to choose another model. If a CLI gets credentials
+from a shell wrapper, `rl config set ai.command_prefix sops-exec` launches it through one.
 
 ## Documentation
 

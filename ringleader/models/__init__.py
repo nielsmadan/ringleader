@@ -5,8 +5,10 @@ import shlex
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ..camlock_connection import camlock_client, connection_settings, inference_model_id
 from ..progress import CancelCheck
 from .base import CallStats, Model, ModelError, ModelTask
+from .camlock import CamlockModel
 from .claude_cli import ClaudeCliModel
 from .codex_cli import CodexCliModel
 from .llm import LlmModel
@@ -29,6 +31,7 @@ __all__ = [
     "ENRICH_DEFAULT_MODELS",
     "MODELS",
     "CallStats",
+    "CamlockModel",
     "ClaudeCliModel",
     "CodexCliModel",
     "LlmModel",
@@ -43,6 +46,9 @@ __all__ = [
 
 
 def model_name_for(cfg: Config, engine: str, task: ModelTask) -> str | None:
+    if engine == "camlock":
+        override = {"enrich": cfg.enrich_model, "analyze": cfg.analyze_model, "harvest": None}[task]
+        return override or cfg.model or ("standard" if task == "harvest" else "small")
     if task == "harvest":
         return cfg.model or None
     if task == "analyze":
@@ -52,6 +58,23 @@ def model_name_for(cfg: Config, engine: str, task: ModelTask) -> str | None:
 
 def active_model(cfg: Config, task: ModelTask = "harvest") -> Model | None:
     engine = getattr(cfg, "ai", None)
+    if engine == "camlock":
+        name = model_name_for(cfg, engine, task) or "standard"
+        try:
+            settings = connection_settings(cfg)
+            model_id = inference_model_id(name, task)
+        except ValueError:
+            return None
+        if settings is None:
+            return None
+        camlock_model = CamlockModel(
+            task,
+            model_id,
+            camlock_client(task=task, model=model_id),
+            settings,
+            CALL_TIMEOUT_SECONDS[task],
+        )
+        return camlock_model if camlock_model.available() else None
     if engine == "llm":
         llm_model = LlmModel(
             provider=getattr(cfg, "llm_provider", "anthropic"),
@@ -86,6 +109,6 @@ def describe(model: Model) -> str:
 
 
 def with_cancel(model: Model, cancelled: CancelCheck) -> Model:
-    if isinstance(model, ClaudeCliModel | CodexCliModel | LlmModel):
+    if isinstance(model, ClaudeCliModel | CodexCliModel | LlmModel | CamlockModel):
         return dataclasses.replace(model, cancelled=cancelled)
     return model

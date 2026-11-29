@@ -191,7 +191,6 @@ class ScanFailedMessage(Message):
 
 
 NOTHING_TO_HARVEST = "nothing worth harvesting — archive it with a if it is done"
-NO_HARVEST_MODEL = "no harvest model configured — rl config, or hand the project to an agent with t"
 _DECISION_WORDS: dict[Decision, str] = {
     "archive": "archive",
     "harvest": "harvest",
@@ -948,7 +947,6 @@ class InboxApp(App[ExitIntent | None]):
         identity = registry.identity(thread)
         if identity in self._state.overlay:
             return
-        model = self.model_for("harvest")
         refusal = (
             "read-only: harvest is disabled"
             if self.read_only
@@ -956,13 +954,15 @@ class InboxApp(App[ExitIntent | None]):
             if self._leaving
             else lifecycle_reason(thread, "harvest")
         )
-        if refusal is not None or model is None:
-            self._toast(refusal or NO_HARVEST_MODEL, warning=True)
+        if refusal is not None:
+            self._toast(refusal, warning=True)
             return
         ticket = self.jobs.start_harvest(
             label,
             revalidate.seen(thread),
-            harvest_job(thread, model, revalidate.probe(self._presence)),
+            harvest_job(
+                thread, lambda: self.model_for("harvest"), revalidate.probe(self._presence)
+            ),
         )
         self._set(overlay=overlay.held(self._state.overlay, identity, ticket))
         self._rerender()

@@ -11,34 +11,7 @@ from typing import Any
 from ..progress import CancelCheck, never_cancelled
 from . import proc as model_proc
 from .base import CallStats, ModelError
-
-
-def _inject_additional_properties_false(schema: Any) -> Any:
-    # OpenAI's structured-output backend rejects object schemas that omit
-    # additionalProperties; codex forwards the schema verbatim, so set it here on
-    # every nested object node ($defs/definitions, properties, items included) --
-    # not just the root -- since C2's richer schemas will nest objects.
-    if not isinstance(schema, dict):
-        return schema
-    schema = dict(schema)
-    if schema.get("type") == "object" and "additionalProperties" not in schema:
-        schema["additionalProperties"] = False
-    if "properties" in schema:
-        schema["properties"] = {
-            k: _inject_additional_properties_false(v) for k, v in schema["properties"].items()
-        }
-    if "items" in schema:
-        items = schema["items"]
-        if isinstance(items, list):
-            schema["items"] = [_inject_additional_properties_false(i) for i in items]
-        else:
-            schema["items"] = _inject_additional_properties_false(items)
-    for key in ("$defs", "definitions"):
-        if key in schema:
-            schema[key] = {
-                k: _inject_additional_properties_false(v) for k, v in schema[key].items()
-            }
-    return schema
+from .schema import strict_object_schema
 
 
 @dataclass
@@ -79,7 +52,7 @@ class CodexCliModel:
     def complete_json_with_stats(
         self, prompt: str, schema: dict[str, Any]
     ) -> tuple[dict[str, Any], CallStats]:
-        wire_schema = _inject_additional_properties_false(schema)
+        wire_schema = strict_object_schema(schema)
         started = time.perf_counter()
         with tempfile.TemporaryDirectory() as td:
             sf = Path(td) / "schema.json"

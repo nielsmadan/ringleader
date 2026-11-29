@@ -171,11 +171,8 @@ def pricing_transport() -> httpx.BaseTransport | None:
 def open_port(cfg: Config, *, http_client: httpx.Client | None = None) -> CompletionPort:
     import camlock  # noqa: PLC0415 -- lazy: camlock stays off the startup path
 
-    from ..compaction.camlock_port import (  # noqa: PLC0415 -- lazy, same reason
-        camlock_client,
-        camlock_port,
-        connection_settings,
-    )
+    from ..camlock_connection import camlock_client, connection_settings  # noqa: PLC0415
+    from ..compaction.camlock_port import camlock_port  # noqa: PLC0415
 
     try:
         settings = connection_settings(cfg)

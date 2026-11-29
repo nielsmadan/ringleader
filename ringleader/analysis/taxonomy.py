@@ -6,6 +6,7 @@ import re
 import shlex
 from pathlib import PurePosixPath
 
+from ..compaction.redact import redact
 from . import facts
 from .facts import ErrorCategory, MessageKind, MessageOrigin, ToolKind
 
@@ -573,6 +574,7 @@ def error_signature(
 
 
 def cap_error(text: str) -> str:
+    text = redact(text)[0]
     if len(text) <= facts.ERROR_HEAD_CHARS + facts.ERROR_TAIL_CHARS:
         return text
     return f"{text[: facts.ERROR_HEAD_CHARS]}\n…\n{text[-facts.ERROR_TAIL_CHARS :]}"

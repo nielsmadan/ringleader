@@ -18,19 +18,17 @@ wrong tool for it. Calling a provider API needs an API key.
   names a provider and a credential source; it holds no key.
 - Ringleader never reads, prints or stores the key. `rl config show` reports whether a key is
   available, not what it is.
-- camlock is used only for compaction. It is not an `ai` engine for `enrich`, `harvest` or
-  `rl analyze` labels.
 
 This supersedes the "store no secrets" decision of 0009. Ringleader's own config still stores no
 credential. What changes is that a credential now exists on the machine for ringleader to use, held
-by camlock. 0009's other decision stands: `enrich` and `harvest` reuse an installed agent CLI.
+by camlock. 0009's other decision stands: `enrich` and `harvest` default to an installed agent CLI.
 
 `rl usage token` and `rl usage subscription` authenticate as they did
 ([0016](0016-keep-local-and-provider-usage-scopes-separate.md)).
 
 ## Consequences
 
-- Compaction needs a key; deletion, preview and every other command do not.
+- Compaction and inference with the Camlock engine require a key.
 - A second credential path exists next to the agent CLIs' own logins and the usage tokens.
 - camlock is a dependency, imported lazily so it stays off the startup path.
 - One network call bypasses camlock: the price and context-window lookup that `rl retention` and
@@ -41,3 +39,11 @@ by camlock. 0009's other decision stands: `enrich` and `harvest` reuse an instal
   [the roadmap](../roadmap.md) and not decided here.
 
 See [tech/models.md](../tech/models.md) and [tech/compaction.md](../tech/compaction.md).
+
+
+## Amendment, 2026-11-29
+
+Selecting `ai=camlock` extends this connection to session and memory harvests, enrichment
+and requested analysis labels. Connecting for compaction alone leaves engine selection
+with the existing configuration. Camlock receives a redacted prompt and a task-specific
+JSON schema. The adapter records the resolved model ID for analysis labels.

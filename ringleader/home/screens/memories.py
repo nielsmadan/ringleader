@@ -24,6 +24,7 @@ from ...harvesting import tool_free_completion
 from ...memory_lifecycle import RemovalReview
 from ...memory_operations import RecoveryListing
 from ...memory_types import MemoryRecord
+from ...models import Model
 from ...tui.background import CancelToken, Done, Failed
 from ...tui.keys import nav_bindings
 from ...tui.modals import AgentPickModal, ConfirmModal
@@ -560,7 +561,7 @@ class MemoryDetailScreen(InboxScreen):
         ref, path = self.record.ref, Path(self.inbox.registry_path)
         service, projected = self.inbox.memory, self.decision
 
-        def read() -> RemovalReview:
+        def read() -> tuple[RemovalReview, Model | None]:
             review = service.review_removal(
                 ref, path, action, load_config().memory_recovery_retention_days
             )
@@ -568,9 +569,10 @@ class MemoryDetailScreen(InboxScreen):
                 raise ValueError("Saved decision changed; refresh Memories and review again")
             if native and review.route != "new":
                 raise ValueError("This entry has a saved decision; reopen it for review")
-            return review
+            needs_model = review.route == "new" and not native
+            return review, self.inbox.model_for("harvest") if needs_model else None
 
-        def loaded(result: Done[RemovalReview] | Failed) -> None:
+        def loaded(result: Done[tuple[RemovalReview, Model | None]] | Failed) -> None:
             if self._generation is not job or job.is_cancelled():
                 return
             self._generation = None
@@ -580,7 +582,7 @@ class MemoryDetailScreen(InboxScreen):
                 self.status(f"Cannot open approval: {result.error}")
                 return
             self.status("")
-            review = result.value
+            review, model = result.value
             if review.queue:
                 body, token = review.queue
                 if review.frozen:
@@ -596,14 +598,13 @@ class MemoryDetailScreen(InboxScreen):
             elif native:
                 self._edit(self.record.content, review)
             else:
-                self._generate(review)
+                self._generate(review, model)
 
         self.status("Checking saved approval…")
         job = self.inbox.run_job(lambda _t, _p: read(), name="rl-memory-approval", on_result=loaded)
         self._generation = job
 
-    def _generate(self, review: RemovalReview) -> None:
-        model = self.inbox.model_for("harvest")
+    def _generate(self, review: RemovalReview, model: Model | None) -> None:
         if model is None or not tool_free_completion(model):
             self.app.push_screen(
                 AgentPickModal(

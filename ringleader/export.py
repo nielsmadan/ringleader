@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -102,8 +102,8 @@ def _chunks(lines: Iterable[str]) -> Iterator[str]:
     )
 
 
-def _line_chunks(lines: Iterable[str]) -> list[str]:
-    return list(_chunks(lines))
+def _line_chunks(lines: Iterable[str], prepare: Callable[[str], str]) -> list[str]:
+    return [prepare(chunk) for chunk in _chunks(lines)]
 
 
 def _render_jsonl(path: str | Path) -> str:
@@ -119,13 +119,13 @@ def _decoded(data: bytes) -> list[str]:
     return [line.decode("utf-8", errors="replace") for line in data.split(b"\n")]
 
 
-def _streamed_tail(path: str | Path, max_chars: int) -> str:
+def _streamed_tail(path: str | Path, max_chars: int, prepare: Callable[[str], str]) -> str:
     """A compressed stream cannot seek, so read it through, keeping only the chunks
     the tail needs."""
     kept: deque[str] = deque()
     joined = -1  # len("\n".join(kept))
     with open_text(path, errors="replace") as fh:
-        for chunk in _chunks(fh):
+        for chunk in map(prepare, _chunks(fh)):
             kept.append(chunk)
             joined += len(chunk) + 1
             while len(kept) > 1 and joined - len(kept[0]) - 1 >= max_chars:
@@ -133,9 +133,9 @@ def _streamed_tail(path: str | Path, max_chars: int) -> str:
     return _last("\n".join(kept), max_chars)
 
 
-def _jsonl_tail(path: str | Path, max_chars: int) -> str:
+def _jsonl_tail(path: str | Path, max_chars: int, prepare: Callable[[str], str]) -> str:
     if is_zstd(path):
-        return _streamed_tail(path, max_chars)
+        return _streamed_tail(path, max_chars, prepare)
     chunks: list[str] = []
     window = TAIL_CHUNK_BYTES
     with Path(path).open("rb") as fh:
@@ -148,10 +148,10 @@ def _jsonl_tail(path: str | Path, max_chars: int) -> str:
             if start > 0:
                 cut = data.find(b"\n")
                 if cut >= 0:
-                    chunks = _line_chunks(_decoded(data[cut + 1 :])) + chunks
+                    chunks = _line_chunks(_decoded(data[cut + 1 :]), prepare) + chunks
                     end = start + cut + 1
             else:
-                chunks = _line_chunks(_decoded(data)) + chunks
+                chunks = _line_chunks(_decoded(data), prepare) + chunks
             text = "\n".join(chunks)
             if start == 0 or len(text) >= max_chars:
                 return _last(text, max_chars)
@@ -190,8 +190,10 @@ def render_conversation(
     return _render_jsonl(_jsonl_file(subject, source_name))
 
 
-def render_tail(thread: dict[str, Any], max_chars: int) -> str:
+def render_tail(
+    thread: dict[str, Any], max_chars: int, *, prepare: Callable[[str], str] = str
+) -> str:
     src = _native_renderer(thread, None)
     if src is not None:
-        return _last(render_conversation(thread, source=src), max_chars)
-    return _jsonl_tail(_jsonl_file(thread, source_of(thread)), max_chars)
+        return _last(prepare(render_conversation(thread, source=src)), max_chars)
+    return _jsonl_tail(_jsonl_file(thread, source_of(thread)), max_chars, prepare)

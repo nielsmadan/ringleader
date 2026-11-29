@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import namefilter, registry
-from ..compaction.camlock_port import camlock_client, connection_settings
+from ..camlock_connection import camlock_client, connection_settings, inference_model_id
 from ..compaction.engine import EFFORTS
 from ..config import (
     DEFAULT_COMPACT_EFFORT,
@@ -23,7 +23,7 @@ from ..durations import parse_duration
 from ..models import active_model, describe
 from . import default_registry
 
-_VALID_ENGINES = ("claude", "codex", "llm")
+_VALID_ENGINES = ("claude", "codex", "llm", "camlock")
 _SET_ARGC = 2
 _MEMORY_PATHS = {
     "memory.codex_sqlite_home": "memory_codex_sqlite_home",
@@ -88,7 +88,7 @@ def _show_connection(cfg: Config) -> None:
         print(f"connection: invalid ({error})")
         return
     if settings is None:
-        print("connection: not configured")
+        print("connection: not configured — run rl config connect")
         return
     print(f"connection: {settings.provider.value} via {settings.credential_source.value}")
     import camlock  # noqa: PLC0415 -- lazy: camlock stays off the startup path
@@ -231,7 +231,7 @@ def _set(args: list[str]) -> int:
             return 2
         cfg.ai = value
     elif key == "model":
-        cfg.model = value
+        cfg.model = None if cfg.ai == "camlock" and value == "default" else value
     elif key == "ai.command_prefix":
         try:
             words = shlex.split(value)
@@ -268,6 +268,26 @@ def _set(args: list[str]) -> int:
     else:
         print(f"rl config set: unknown key '{key}'", file=sys.stderr)
         return 2
+    return _save_settings(cfg, key, value)
+
+
+def _save_settings(cfg: Config, key: str, value: str) -> int:
+    if cfg.ai == "camlock" and key in {"ai", "model", "analyze.model", "enrich.model"}:
+        for label, name in (
+            ("model", cfg.model),
+            ("analyze.model", cfg.analyze_model),
+            ("enrich.model", cfg.enrich_model),
+        ):
+            if name is None or key not in {"ai", label}:
+                continue
+            try:
+                inference_model_id(name, label)
+            except ValueError:
+                print(
+                    f"rl config: set {label} to a Camlock level or an OpenRouter model ID",
+                    file=sys.stderr,
+                )
+                return 2
     save_config(cfg, pinned=_pinned(key, value))
     return 0
 

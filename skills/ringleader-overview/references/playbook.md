@@ -40,7 +40,7 @@ Flat commands:
   setting so live sessions aren't garbage-collected before you get to them.
 - `rl config show` / `rl config set …` — select the LLM backend used by
   `rl session enrich` and `rl session harvest`. Stores no secrets of its own.
-- `rl config connect` — choose the OpenRouter connection used for compaction (interactive terminal only).
+- `rl config connect` — choose the OpenRouter connection for compaction and the optional Camlock inference engine (interactive terminal only).
 - `rl config filter list|add|remove` — hide sessions whose name matches an anchored glob.
   A match is stamped `filteredBy` at scan time and drops the session out of `rl overview`,
   `rl triage` and `rl session enrich`, so a session you cannot find may be filtered rather

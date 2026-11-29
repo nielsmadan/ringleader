@@ -184,13 +184,13 @@ rl analyze --yes               # skip the confirmation
   stderr, so a redirected stderr is never asked. Only an explicit `--label`
   calls a model there. `--json` never calls a model without `--label`.
 - **Model.** `rl config set analyze.model <name>` overrides it. The default is `haiku` on the
-  `claude` engine, and the shared `model` setting on other engines. With no model available, labels
+  `claude` engine, and the shared `model` setting on other engines. Camlock defaults to `small` when the shared model is unset. With no model available, labels
   are skipped with a note. The engine is whichever `rl config set ai` selects.
 - **A failed explicit run exits 1.** An explicit `--label recent` or `--label all` that labels
   nothing because no model is available, the labels store cannot be written or was written by a
   newer rl, every call failed, or the breaker tripped, still prints the report and exits 1. A
   declined prompt exits 0.
-- **Ctrl-C stops at once.** In-flight model calls are cancelled. With the `llm` engine an HTTP
+- **Ctrl-C stops at once.** In-flight model calls are cancelled. With the Camlock and `llm` engines an HTTP
   request already sent is abandoned in the background rather than awaited.
 - **Stored once.** Labels persist across runs. A label is reused until its episode's content or
   the label prompt changes. Labels are model output: they are never rebuilt and never deleted.

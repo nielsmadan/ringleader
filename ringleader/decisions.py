@@ -775,5 +775,5 @@ def _worth_keeping(data: dict[str, Any]) -> bool:
 
 def harvest_markdown(thread: dict[str, Any], model: Model) -> str | None:
     text = export.render_conversation(thread)
-    data = model.complete_json(harvesting.build_prompt(thread, text), harvesting.HARVEST_SCHEMA)
+    data = harvesting.extract_session(model, thread, text)
     return harvesting.render_markdown(thread, data) if _worth_keeping(data) else None

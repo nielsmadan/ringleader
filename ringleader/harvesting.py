@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import harvests, registry
+from .compaction.redact import redact
 from .memory_types import MemoryRecord
 
 if TYPE_CHECKING:
@@ -32,6 +33,12 @@ def build_prompt(thread: dict[str, Any], condensed: str) -> str:
         "Return: summary (one paragraph), gotchas (non-obvious things), decisions "
         "(+rationale), whatChanged."
     )
+
+
+def extract_session(model: Model, thread: dict[str, Any], condensed: str) -> dict[str, Any]:
+    if getattr(model, "name", None) == "camlock":
+        condensed = redact(condensed)[0]
+    return model.complete_json(build_prompt(thread, condensed), HARVEST_SCHEMA)
 
 
 def render_markdown(thread: dict[str, Any], data: dict[str, Any]) -> str:
@@ -102,7 +109,7 @@ def tool_free_completion(model: Model | None) -> bool:
 def memory_harvest_markdown(record: MemoryRecord, model: Model) -> str | None:
     if not tool_free_completion(model):
         raise ValueError(
-            "Automatic memory drafting requires a tool-free model. Use --from-file, edit the native text in Memories, or choose Claude or llm."
+            "Automatic memory drafting requires a tool-free model. Use --from-file, edit the native text in Memories, or choose Claude, llm or Camlock."
         )
     result = model.complete_json(build_memory_prompt(record), MEMORY_HARVEST_SCHEMA)
     markdown = result.get("markdown") if isinstance(result, dict) else None
