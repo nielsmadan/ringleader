@@ -32,6 +32,7 @@ from ringleader.sources.claude_code import ClaudeCodeSource
 from ringleader.sources.codex import CodexSource
 from ringleader.tui.modals import ChoiceModal, ForkNameModal
 from textual.app import App
+from textual.events import Key
 from textual.geometry import Region
 from textual.widgets import Input, Label, ListView, OptionList
 
@@ -329,7 +330,10 @@ async def test_a_burst_of_keystrokes_filters_once_on_the_final_query(tmp_path, m
     async with app.run_test() as pilot:
         await _settle(app, pilot)
         queries.clear()
-        await pilot.press("b", "r", "a")
+        field = _screen(app).query_one("#filter", Input)
+        for char in "bra":
+            field.post_message(Key(char, char))
+        await until(pilot, lambda: field.value == "bra")
         await _filtered(app, pilot)
         assert queries == ["bra"]
         assert _ids(app) == ["s1"]

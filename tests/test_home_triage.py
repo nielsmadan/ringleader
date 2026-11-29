@@ -238,7 +238,7 @@ async def test_each_key_hides_its_row_before_the_writer_runs(tmp_path, keymap, k
     async with app.run_test(size=(100, 30)) as pilot:
         try:
             await _open_triage(app, pilot)
-            assert _ids(app) == ["claude-code:s1", "claude-code:s2"]
+            await until(pilot, lambda: _ids(app) == ["claude-code:s1", "claude-code:s2"])
             await _press(pilot, app, key, snooze_key=snooze_key)
             await until(pilot, lambda: _ids(app) == ["claude-code:s2"])
             assert execute.log == []
