@@ -14,6 +14,8 @@ docs/superpowers/
 dist/
 build/
 *.egg-info/
+# release verification output
+.cache/
 # throwaway world built by `just sandbox`
 .sandbox/
 # vendored hooklinesinker and slimetrail release artifacts (staged by scripts/vendor-binary.sh)

@@ -98,6 +98,13 @@ check-hooklinesinker:
 check-slimetrail:
     @curtains pins check slimetrail
 
+# Vendor the pinned binaries (replacing any staged in _vendor), build the wheel and sdist, assemble .cache/release/assets.
+check-dist:
+    @uv run python scripts/vendored.py vendor
+    @rm -rf dist .cache/release/assets
+    @uv build --sdist --wheel --out-dir dist
+    @uv run python scripts/release.py assets --dist dist --out .cache/release/assets
+
 uninstall:
     @uv tool uninstall ringleader
 

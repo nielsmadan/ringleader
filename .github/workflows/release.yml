@@ -63,15 +63,14 @@ jobs:
       - run: uv sync --locked
       - name: Tag matches the pyproject version
         run: uv run python scripts/release.py check-tag "$RELEASE_TAG"
-      # strict, unlike `just vendor`: a release wheel without the bundled binaries must fail here
-      - name: Vendor hooklinesinker and slimetrail
-        run: uv run python scripts/vendored.py vendor
+      - name: Vendor binaries, build and assemble release assets
+        run: just --justfile ../Justfile --working-directory . check-dist
       - run: just check
-      - run: uv build --sdist --wheel --out-dir dist
-      - name: Assemble release assets and notes
+      - name: Assemble release notes
         run: |
           BUNDLE="$RUNNER_TEMP/release-bundle"
-          uv run python scripts/release.py assets --dist dist --out "$BUNDLE/assets"
+          mkdir -p "$BUNDLE"
+          cp -R .cache/release/assets "$BUNDLE/assets"
           curtains ci notes --directory "$GITHUB_WORKSPACE" "$RELEASE_TAG" \
             > "$BUNDLE/release-notes.md"
       - uses: actions/upload-artifact@v7.0.2

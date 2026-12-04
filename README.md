@@ -342,8 +342,10 @@ entry lists the `feat`, `fix` and `perf` commits since the previous release, and
 `just release --dry-run` prints it. Earlier entries are never rewritten.
 
 The tag starts `.github/workflows/release.yml`. It validates the tag, refuses one that does not
-match the version, vendors the pinned hooklinesinker (failing, unlike `just vendor`, when the
-download does), runs `just check` and builds the wheel and sdist in a read-only job. A separate
+match the version, then runs `just check-dist`, which vendors the pinned hooklinesinker and
+slimetrail (failing, unlike `just vendor`, when a download does), builds the wheel and sdist and
+assembles the release assets in `.cache/release/assets`, and then `just check`, all in a read-only
+job. CI runs `just check-dist` before `just check` on every push to `main`. A separate
 job, holding the only write token, publishes a GitHub release with
 `ringleader-X.Y.Z-py3-none-any.whl`, `ringleader-X.Y.Z.tar.gz`, `contract-golden.tar.gz` (the `tests/golden/contract-*.json` documents, flat) and `SHA256SUMS`,
 assembled and checked by `scripts/release.py`. Its notes are the version's `CHANGELOG.md` entry as
