@@ -9,7 +9,8 @@ pre-commit:
       run: uv run ruff check {staged_files}
 
 pre-push:
+  piped: true
   commands:
     check:
-      run: just check
+      run: curtains run -- just check
 

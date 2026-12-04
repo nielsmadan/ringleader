@@ -322,7 +322,8 @@ just sync-playbook     # re-sync the bundled skill playbooks
 ```
 
 Hooks are defined in `lefthook.yml`: pre-commit lints and format-checks staged `*.py`;
-pre-push runs `ruff check`, `mypy`, and the suite.
+pre-push runs `ruff check`, `mypy`, and the suite through `curtains run`, so pushing needs
+`curtains` on `PATH` and `just release` skips the check a push already passed.
 
 **Releasing.** Install [curtaincall](https://github.com/nielsmadan/curtaincall) 2.4 or later, so
 `curtains` is on `PATH`, then from a clean, pushed `main`:
