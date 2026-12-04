@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: nielsmadan/curtaincall@v2.1.0
+      - uses: nielsmadan/curtaincall@v2.4.0
       - name: Validate the annotated tag and its ancestry
         id: identity
         working-directory: .
@@ -72,9 +72,8 @@ jobs:
         run: |
           BUNDLE="$RUNNER_TEMP/release-bundle"
           uv run python scripts/release.py assets --dist dist --out "$BUNDLE/assets"
-          uvx git-cliff@2.13.1 --config cliff.toml --current --strip all \
-            -o "$BUNDLE/release-notes.md"
-          test -s "$BUNDLE/release-notes.md"
+          curtains ci notes --directory "$GITHUB_WORKSPACE" "$RELEASE_TAG" \
+            > "$BUNDLE/release-notes.md"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-bundle
@@ -92,7 +91,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: nielsmadan/curtaincall@v2.1.0
+      - uses: nielsmadan/curtaincall@v2.4.0
       - name: Revalidate the release commit
         env:
           RELEASE_COMMIT: ${{ needs.build.outputs.release-commit }}

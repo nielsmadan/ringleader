@@ -210,12 +210,13 @@ pruning them before the GC clock deletes them.
 
 - **`just release` cuts a release; never tag by hand.** It runs `curtains` (installed globally,
   not a dependency) against `scripts/release.json`: `just check`, then `scripts/release.py prepare`
-  sets `pyproject.toml`'s `version` (the only version), `uv lock`, `just changelog` regenerates
-  `CHANGELOG.md` from feat/fix commits (`cliff.toml`), and it commits `chore: release X.Y.Z`,
+  sets `pyproject.toml`'s `version` (the only version), `uv lock`, curtains adds the release's
+  entry (feat/fix/perf commits and breaking changes) to the top of `CHANGELOG.md` without rewriting
+  earlier ones, and it commits `chore: release X.Y.Z`,
   creates an annotated `vX.Y.Z` tag and pushes branch and tag atomically. Agents cannot push, so the
   user runs it. The tag starts `.github/workflows/release.yml`, which validates the tag with
   `curtains ci`, checks it matches the version, and publishes the wheel, the sdist (which must
-  contain `uv.lock`), `contract-golden.tar.gz` and `SHA256SUMS` (`scripts/release.py`). It builds in a read-only job and publishes from a
+  contain `uv.lock`), `contract-golden.tar.gz` and `SHA256SUMS` (`scripts/release.py`), with the version's changelog entry (`curtains ci notes`) plus a compare link as notes. It builds in a read-only job and publishes from a
   separate one; its actions are locked to commits in `.github/workflows/actions.lock`. A failed publish is retried with
   `gh workflow run release.yml --ref main -f tag=vX.Y.Z`, never by re-tagging. The circus app pins a
   release by version and wheel hash, so release for anything it should pick up.

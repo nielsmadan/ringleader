@@ -19,5 +19,3 @@ build/
 # vendored hooklinesinker and slimetrail release artifacts (staged by scripts/vendor-binary.sh)
 ringleader/_vendor/*
 !ringleader/_vendor/.gitkeep
-# uv tool cache for `just changelog`
-.uv/

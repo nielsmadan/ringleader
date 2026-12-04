@@ -324,8 +324,8 @@ just sync-playbook     # re-sync the bundled skill playbooks
 Hooks are defined in `lefthook.yml`: pre-commit lints and format-checks staged `*.py`;
 pre-push runs `ruff check`, `mypy`, and the suite.
 
-**Releasing.** Install [curtaincall](https://github.com/nielsmadan/curtaincall), so `curtains` is
-on `PATH`, then from a clean, pushed `main`:
+**Releasing.** Install [curtaincall](https://github.com/nielsmadan/curtaincall) 2.4 or later, so
+`curtains` is on `PATH`, then from a clean, pushed `main`:
 
 ```sh
 just release --dry-run   # the proposed version and the commits it covers
@@ -335,15 +335,18 @@ just release minor       # or patch, major, or an explicit X.Y.Z
 
 `scripts/release.json` is the policy. The first release is `0.2.0`; later ones are proposed from
 the commit types since the last tag. `just release` runs `just check`, sets `pyproject.toml`'s
-`version` (the only version), relocks, regenerates `CHANGELOG.md` with git-cliff, commits
-`chore: release X.Y.Z`, then pushes `main` and an annotated `vX.Y.Z` tag together.
+`version` (the only version), relocks, adds the release's entry to the top of `CHANGELOG.md`,
+commits `chore: release X.Y.Z`, then pushes `main` and an annotated `vX.Y.Z` tag together. The
+entry lists the `feat`, `fix` and `perf` commits since the previous release, and breaking changes;
+`just release --dry-run` prints it. Earlier entries are never rewritten.
 
 The tag starts `.github/workflows/release.yml`. It validates the tag, refuses one that does not
 match the version, vendors the pinned hooklinesinker (failing, unlike `just vendor`, when the
 download does), runs `just check` and builds the wheel and sdist in a read-only job. A separate
 job, holding the only write token, publishes a GitHub release with
 `ringleader-X.Y.Z-py3-none-any.whl`, `ringleader-X.Y.Z.tar.gz`, `contract-golden.tar.gz` (the `tests/golden/contract-*.json` documents, flat) and `SHA256SUMS`,
-assembled and checked by `scripts/release.py`. If publishing fails after the tag is pushed, fix
+assembled and checked by `scripts/release.py`. Its notes are the version's `CHANGELOG.md` entry as
+tagged (`curtains ci notes`) plus a compare link. If publishing fails after the tag is pushed, fix
 `main` if needed and rerun it with `gh workflow run release.yml --ref main -f tag=vX.Y.Z`.
 
 See `AGENTS.md` for contributor and agent guidance.
