@@ -2,6 +2,25 @@
 
 User-facing changes to ringleader. While it is on `0.x`, a minor release may break things.
 
+## 0.5.0 - 2026-12-04
+
+### Features
+
+- Duration-based archive retention with legacy path repair
+- Camlock-backed compaction of archived sessions into digests
+- Rl retention compacts and deletes archived sessions
+- Support Camlock for harvests, enrichment and labels
+- Add usage accounts with keychain-stored keys
+- Report usage per account
+- Report droid and opencode go subscription usage
+- List every usage account in the inbox usage screen
+
+### Fixes
+
+- Reap tui runner children whose group kill races their exit
+- Keep usage account keys and caches consistent after failed updates and removes
+- Report an unwritable usage lock dir as list_failed
+
 ## 0.4.0 - 2026-11-27
 
 ### Features
