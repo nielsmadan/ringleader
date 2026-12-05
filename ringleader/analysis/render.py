@@ -29,7 +29,7 @@ from .rollups import (
 )
 from .taxonomy import printable
 
-SOURCES = ("claude", "codex", "droid", "opencode", "pi")
+SOURCES = ("claude", "codex", "devin", "droid", "opencode", "pi")
 ROW_LIMIT = 10
 SHORT_ID = 8
 TOP_PENALTIES = 2

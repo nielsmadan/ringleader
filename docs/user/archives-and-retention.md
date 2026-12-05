@@ -9,9 +9,9 @@ archiving as ending the thread.
 
 Archiving deletes nothing by itself. `rl session unarchive <id>` moves it back and drops the tombstone until a retention cutoff below passes.
 
-OpenCode sessions are rows rather than files. Ringleader opens that database read-only, so
-archive, unarchive, delete, prune, finish, complete and sweep explicitly decline OpenCode
-sessions instead of changing its archival timestamp or deleting rows.
+OpenCode and Devin CLI sessions are rows rather than files. Ringleader opens those databases
+read-only, so archive, unarchive, delete, prune, finish, complete and sweep explicitly decline
+their sessions instead of changing an archival timestamp or deleting rows.
 
 ## Retention: compact, then delete
 

@@ -143,7 +143,7 @@ rl uninstall skills    # remove only what this tool created
 ## Commands
 
 ```sh
-rl start <agent>                    # fresh conversation here: claude, codex, droid, opencode, pi, cursor
+rl start <agent>                    # fresh conversation here: claude, codex, droid, opencode, pi, cursor, devin
 rl start <agent> --worktree         # fresh conversation in a separate checkout
 rl resume [<query>]                 # TUI to re-enter a session, in its agent or another
 rl resume --last                    # re-enter the most recent session here, no picker
@@ -156,7 +156,7 @@ rl triage [--json]                  # sessions awaiting a decision
 rl prune [--delete]                 # delete tiny + stale sessions
 rl retention [--apply]              # delete old archives, compact mid-age ones into digests (previews)
 rl config connect                   # choose the OpenRouter connection compaction uses
-rl usage [--breakdown] [--by X]     # token usage across claude/codex/droid/opencode/pi
+rl usage [--breakdown] [--by X]     # token usage across claude/codex/devin/droid/opencode/pi
 rl usage local windows             # captured subscription windows from disk
 rl usage subscription [--cached]   # Claude and Codex quota windows
 rl usage token [--cached]          # OpenRouter key spend, activity, and credits

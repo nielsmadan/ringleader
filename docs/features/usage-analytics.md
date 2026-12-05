@@ -5,8 +5,8 @@
 
 ## Overview
 
-`rl usage` and `rl usage local` report token spend across **Claude Code, Codex, Droid, OpenCode
-and Pi**, read offline from local transcripts, sidecars and database rows.
+`rl usage` and `rl usage local` report token spend across **Claude Code, Codex, Devin CLI, Droid,
+OpenCode and Pi**, read offline from local transcripts, sidecars and database rows.
 
 ```sh
 rl usage                          # last 7 days, by project
@@ -94,6 +94,9 @@ with a machine id and de-duplicated on merge.
   report reads the full history. Normalized results over 1 MiB stream without a checkpoint.
   OpenCode keeps up to four cached filter combinations each for summaries and session lookups.
   It reruns queries when the database or its write-ahead log changes.
+- **Devin records are per request.** Every branch, revert and subagent run counts, and a request
+  that compaction or a fork copied counts once, in the oldest session holding it. Devin bills
+  Cognition ACUs, so its records are never priced.
 - **OpenCode records are per assistant response.** SQLite `message.data` retains the timestamp,
   model, cost and token buckets, while the owning `session` supplies project identity.
 - **Droid records are per session, not per turn**, because droid records no per-turn counts —

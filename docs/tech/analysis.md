@@ -205,7 +205,7 @@ does not empty the index.
   every record before `usage.codex.own_events_start`, the same helper `rl usage` uses, and
   filters events by `own_thread` where a thread id exists. A subagent's `session_id` is the root
   thread, and a fixpoint `UPDATE` after each refresh rolls depth-2 spawns up to it.
-- **Droid, OpenCode and Pi** have no extractor. They appear in totals and the `project`, `model`
+- **Devin, Droid, OpenCode and Pi** have no extractor. They appear in totals and the `project`, `model`
   and `agent` dimensions through the usage readers, tokens only, never in calls, signals or
   episodes. `coverage` in the JSON says which. With `--archived`, archived Droid sessions are read
   from the archive and deduped with the live ones, as `rl usage --archived` does.
@@ -255,7 +255,7 @@ call-only: they have no token columns.
   window as `null` (`unknown` in text) instead of dividing by it.
 - **Two hit rates.** `cache.hit_rate` is computed from the indexed requests only, like the rest of
   `CacheStats`. `cache_hit_rate` on the totals and on each rollup row is computed from that row's
-  tokens, which include the tokens-only agents. They differ whenever Droid, OpenCode or Pi records
+  tokens, which include the tokens-only agents. They differ whenever Devin, Droid, OpenCode or Pi records
   are in scope. The session document carries only `cache.hit_rate`.
 - `RollupRow.requests` exists so `totals.requests` has a source. Project selectors resolve against
   the registry through `scoping.scope_filter`, which every scan builds from the scope and the

@@ -160,7 +160,7 @@ def test_an_ambiguous_prefix_lists_matches_on_stderr_and_returns_one(corpus, ind
 
 
 NO_DATA = (
-    "no analysis data for session ffff; droid, opencode and pi sessions are counted for tokens"
+    "no analysis data for session ffff; devin, droid, opencode and pi sessions are counted for tokens"
     " only, see rl usage session ffff"
 )
 

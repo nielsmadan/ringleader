@@ -33,8 +33,8 @@ since selection` rather than deleted. Activity after the scan means the session 
 the dead end it looked like. `rl roundup` additionally skips a session presence reports as
 running.
 
-OpenCode's SQLite-backed sessions can appear in the preview but are skipped during deletion;
-ringleader never mutates `opencode.db`.
+OpenCode's and Devin's SQLite-backed sessions can appear in the preview but are skipped during
+deletion; ringleader never mutates `opencode.db` or Devin's `sessions.db`.
 
 Deleting a session removes its **companion files** with the transcript — Claude Code's
 `<sessionId>/` directory of subagent and tool-result payloads, droid's `<sessionId>.settings.json`

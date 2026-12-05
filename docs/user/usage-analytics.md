@@ -51,7 +51,7 @@ rl usage --breakdown              # add the input/output/cache split
 `rl usage local session`, `rl usage local windows` and `rl usage local export` commands
 are explicit local aliases. All of these commands work offline without provider credentials.
 
-Covers **Claude Code, Codex, Droid, OpenCode and Pi**. Default window is the trailing 7 days
+Covers **Claude Code, Codex, Devin CLI, Droid, OpenCode and Pi**. Default window is the trailing 7 days
 grouped by project; `--all`, `--days N` or `--since`/`--until` widen it. `--archived` also counts
 the transcripts `rl session archive` moved out of the agents' own stores.
 
@@ -76,9 +76,10 @@ differently. Read-only.
 ## Costs are estimates
 
 Tokens are the primary unit. A cost column appears only where cost is known — on disk for
-OpenCode and Pi, a list-price estimate for Claude. **Codex publishes no prices**, and **droid is
-never priced at all**: Factory routes your requests and bills its own credits, so the model
-vendor's list price would be a confident wrong number rather than an estimate. A scope mixing
+OpenCode and Pi, a list-price estimate for Claude. **Codex publishes no prices**, and **droid and
+Devin are never priced at all**: Factory and Cognition route your requests and bill their own
+credits, so the model vendor's list price would be a confident wrong number rather than an
+estimate. A scope mixing
 either with a priced source reports a floor, flagged `cost_partial` in JSON and `(partial: …)` in
 text. A scope with nothing priced reports `null`, never `0`.
 

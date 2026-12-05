@@ -58,7 +58,7 @@ capabilities — a rebinding source has its recorded cwd rewritten, a relocating
 transcript moved. Use `workspace retarget` for a whole directory. `--registry-only` re-points the
 record alone, for storage already moved by other means.
 
-A source with neither capability (opencode, pi) is not an error: the record is still worth
+A source with neither capability (opencode, pi, devin) is not an error: the record is still worth
 re-pointing, and the command says it went registry-only.
 
 ## Key entry points

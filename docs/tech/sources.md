@@ -16,8 +16,9 @@ native names from `~/.codex/session_index.jsonl`),
 `droid.py` (`~/.factory/sessions/<enc-cwd>/*.jsonl` plus `.settings.json` sidecars), `pi.py`
 (`~/.pi/agent/sessions/--<enc-cwd>--/<ts>_<uuid>.jsonl`, names via `session_info`), `cursor.py`
 (`~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` plus the chat store
-`~/.cursor/chats/<md5(cwd)>/<id>/`), and read-only `opencode.py` (rows in
-`$XDG_DATA_HOME/opencode/opencode.db`).
+`~/.cursor/chats/<md5(cwd)>/<id>/`), and the read-only `opencode.py` (rows in
+`$XDG_DATA_HOME/opencode/opencode.db`) and `devin.py` (rows in
+`$XDG_DATA_HOME/devin/cli/sessions.db`).
 
 ## How it works
 
@@ -26,7 +27,7 @@ native names from `~/.codex/session_index.jsonl`),
 - **`RawRef`** — what `discover()` yields: `source`, a stable source-owned `source_ref`, an
   optional filesystem `file`, `mtime`, `size_bytes`, and an optional `fingerprint`. JSONL
   sources use the transcript's session id as `source_ref` and retain its path separately;
-  OpenCode uses its session row id and has no file. File discovery stats each file; Codex
+  OpenCode and Devin use their session row id and have no file. File discovery stats each file; Codex
   and Droid also read the first record to drop subagent threads, memoized per stat
   fingerprint on the source instance. Each `discover()` pass keeps only the paths it saw, so a
   deleted or moved transcript drops out. The memo pays off only when the same instance scans
@@ -58,8 +59,8 @@ sessions span several trees also implements `SplitStoreSource`, whose `store_roo
 `delete` and `prune` confine a transcript and its companions to.
 `AvailabilitySource` optionally supplies an `available()` probe. `active_sources()` and
 `SourcePool` use those contracts; injected `scan(sources=...)` readers can still implement
-the minimal `Source` protocol. Recorded native roots are honored for all six agents,
-including Droid stores outside the current `FACTORY_HOME_OVERRIDE`.
+the minimal `Source` protocol. Recorded native roots are honored for every agent that conversion writes
+(all but Devin), including Droid stores outside the current `FACTORY_HOME_OVERRIDE`.
 
 The two-phase split is what makes incremental scans cheap: `discover()` computes lightweight
 refs and `parse()` runs only for refs the registry's fingerprint check rejects.
@@ -89,9 +90,9 @@ Each is `@runtime_checkable`. Protocols with a named capability require both the
 
 `filesystem_lifecycle` is a capability-only opt-in for sources whose sessions are movable files.
 Archive, delete, prune, finish, complete, sweep, and restore check it before constructing a
-`Path` or touching disk. Claude Code, Codex, Droid, Pi and Cursor opt in. OpenCode deliberately does
-not: its database is read-only to ringleader, so it supports scan, overview, triage, detail,
-export and harvest, while lifecycle verbs decline or skip it.
+`Path` or touching disk. Claude Code, Codex, Droid, Pi and Cursor opt in. OpenCode and Devin
+deliberately do not: their databases are read-only to ringleader, so they support scan, overview,
+triage, detail, export and harvest, while lifecycle verbs decline or skip them.
 
 **Companion files** are the per-transcript state an agent keeps *beside* the transcript: Claude
 Code's `<sessionId>/` directory of subagent and tool-result payloads, droid's
@@ -146,9 +147,10 @@ an explicit prompt preserves the seeded cross-agent handoff, including an explic
 string. OpenCode uses `--prompt` and Pi uses `--` for that prompted form.
 All return argv whose first element is the binary, and none carries a directory — every agent
 resolves a session id relative to the directory it is launched in, so the caller chdirs first and a path in argv would be a second, conflicting answer.
-All six sources opt in, including OpenCode, whose read-only store does not stop its CLI being
-launched. `forks_sessions` is separate because Cursor has no fork verb: its `fork_argv()` raises,
-the resume picker offers no fork or worktree row for it, and `rl resume` refuses one.
+All seven sources opt in, including OpenCode and Devin, whose read-only stores do not stop
+their CLIs being launched. `forks_sessions` is separate because Cursor and Devin have no fork verb
+(Devin's `/fork` exists only inside a session): their `fork_argv()` raises, the resume picker
+offers no fork or worktree row for them, and `rl resume` refuses one.
 `names_forks` marks an agent whose fork command takes a name (Claude Code and Pi pass
 `--name`); the picker's naming step and `rl resume --fork`'s numbered name check it through
 `resume.names_forks()` and build argv with `named_fork_argv()`, never by agent name. `worktrees.py` composes worktree flags and preparation around these argv builders;
@@ -231,6 +233,12 @@ does, and the session is not in it) need opposite handling from the caller, and
   Byte sizes come from `octet_length()`, which reads the record header; `length(CAST(... AS
   BLOB))` gives the same number but loads every payload page, and is only the fallback for
   SQLite older than 3.43.
+- **Devin's conversation is a path through a forest.** Every branch, revert, subagent run and
+  compaction copy stays in `message_nodes`. `DevinSource` walks from `sessions.main_chain_id`
+  to the root and expands each compaction node's `summarized_from` in front of it, dropping the
+  nodes `compact/prior_node_ids` marks as copies (`kept_order()`). Its fingerprint covers the
+  session row plus node count, highest node and row ids, newest node time and payload bytes.
+  Subagents live in the parent's forest, so one `sessions` row is one ref.
 - **Unavailable stores retain their cached sessions.** A locked or schema-incompatible store is
   omitted from that scan, but its previous registry records are not mistaken for deleted rows or
   classified without a readable transcript tail.

@@ -31,8 +31,9 @@ def model_family(model: str | None) -> str | None:
 
 
 # a router bills its own units, so the model vendor's list price says nothing about what
-# the session cost: droid on claude-opus-5 is spent Factory credits, not Anthropic dollars
-ROUTED_PROVIDERS = frozenset({"factory"})
+# the session cost: droid on claude-opus-5 is spent Factory credits, not Anthropic dollars,
+# and devin bills Cognition ACUs
+ROUTED_PROVIDERS = frozenset({"factory", "devin"})
 
 
 def estimate(rec: UsageRecord) -> float | None:

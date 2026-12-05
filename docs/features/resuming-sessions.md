@@ -6,7 +6,7 @@ in its own agent or another one.
 ## Starting fresh
 
 `rl start <agent> [--worktree] [--dry-run]` requires an explicit agent: `claude` (or
-`claude-code`), `codex`, `droid`, `opencode`, `pi`, or `cursor`. No arguments prints help. It launches
+`claude-code`), `codex`, `droid`, `opencode`, `pi`, `cursor`, or `devin`. No arguments prints help. It launches
 from the current directory with no history or opening prompt, and has no picker or
 pass-through flags. It neither scans nor writes the registry. Plain launch needs no Git
 checkout; the agent binary must be on `PATH`.
@@ -168,6 +168,7 @@ source or a reused target is running before proceeding.
 | `opencode` | `opencode --session <id>` |
 | `pi` | `pi --session <id>` |
 | `cursor` | `cursor-agent --resume <id>` |
+| `devin` | `devin -r <id>` |
 
 **Fork in the same agent** — the second entry creates a fresh session continuing from the
 source's current conversation state. The original is preserved, and the fork starts in the
@@ -183,8 +184,10 @@ uses the agent's native command:
 | `opencode` | `opencode --session <id> --fork` |
 | `pi` | `pi --fork <id>` |
 
-Cursor CLI has no fork verb, so a Cursor session offers neither a fork nor a worktree row, and
-`rl resume --fork` and `--worktree` refuse one. `rl start cursor --worktree` is refused too.
+Cursor CLI and Devin CLI have no fork verb (Devin's `/fork` works only inside a running
+session), so their sessions offer neither a fork nor a worktree row, and `rl resume --fork` and
+`--worktree` refuse one. `rl start cursor --worktree` and `rl start devin --worktree` are refused
+too.
 
 **Naming a fork.** Claude Code and Pi take a name on the fork command (`--name`), so their
 forks are named as they are created. The picker asks for the name with a suggestion already

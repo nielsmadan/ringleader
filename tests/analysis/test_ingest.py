@@ -552,7 +552,7 @@ def test_the_adapter_list_derives_the_archive_globs_and_token_only_sources():
         "*/*.jsonl.zst",
         "*/*/subagents/**/agent-*.jsonl",
     )
-    assert adapters.TOKENS_ONLY_SOURCES == ("droid", "opencode", "pi")
+    assert adapters.TOKENS_ONLY_SOURCES == ("devin", "droid", "opencode", "pi")
     assert [a.agent for a in adapters.ADAPTERS] == ["claude-code", "codex"]
 
 

@@ -168,8 +168,8 @@ pruning them before the GC clock deletes them.
 - **Scanning goes through a `Source` seam.** `ringleader/sources/` defines the
   `discover()`/`parse()` protocol plus opt-in capability protocols (native rename, picker
   hiding, companion files, workspace relocation, workspace rebinding, session launching); all
-  six of `claude_code.py`, `codex.py`, `cursor.py`, `droid.py`, `opencode.py` and `pi.py`
-  implement it.
+  seven of `claude_code.py`, `codex.py`, `cursor.py`, `devin.py`, `droid.py`, `opencode.py` and
+  `pi.py` implement it.
   Registry/overview/triage code talks to `Source`, never to a transcript format.
   `companion_files` is the one to remember when writing a lifecycle verb: per-transcript state
   lives beside the transcript (Claude Code's `<sessionId>/` dir, droid's `.settings.json`
@@ -198,6 +198,13 @@ pruning them before the GC clock deletes them.
   hooks are read from `$HOME/.cursor/hooks.json` regardless. Cursor has no fork verb (so
   `forks_sessions` is a capability of its own), no rename verb and no stored token counts, so
   `rl usage` reports nothing for it. See `docs/reference/agent-session-management.md`.
+- **Devin CLI is read-only, like OpenCode.** Its sessions are rows in
+  `$XDG_DATA_HOME/devin/cli/sessions.db`, a WAL database Devin owns, so lifecycle verbs decline
+  them. Devin has no store variable of its own: `XDG_DATA_HOME` is what isolates it. A session is
+  a forest of `message_nodes`, and the conversation is the path from `main_chain_id` with
+  compaction expanded (`sources/devin.py:kept_order`). Usage counts each `request_id` once
+  store-wide, because compaction and forks copy assistant nodes, and is never priced: Devin bills
+  ACUs.
 - **Self-verifying a conversion target records its state outside the registry.**
   `rl doctor --verify-conversion [AGENT]` runs an offline harness per agent (a fake-provider
   capture for claude-code/codex/pi/droid, a CLI-acceptance check for opencode) against whatever
@@ -239,7 +246,7 @@ rl overview [<selector>] [--json]   # the view; project rollup by default
 rl triage [--json]                  # sessions awaiting a decision
 rl prune [--delete]                 # delete tiny + stale sessions
 rl retention [--apply]              # delete + compact old archived sessions; preview unless --apply
-rl usage [--breakdown] [--by X]     # token usage across claude/codex/droid/opencode/pi
+rl usage [--breakdown] [--by X]     # token usage across claude/codex/devin/droid/opencode/pi
 rl usage session <id>               # where one session's tokens went
 rl usage windows                    # 5h/weekly limits: codex from disk, claude if captured
 rl usage subscription [--cached]    # Claude and Codex subscription quotas

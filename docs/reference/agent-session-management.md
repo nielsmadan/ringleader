@@ -13,21 +13,26 @@ Droid storage and CLI: verified 2026-09-23 against droid 0.218.2.
 
 Cursor CLI storage, CLI and hooks: verified 2026-11-11 against cursor-agent 2026.11.05-86047df.
 
+Devin CLI storage and tokens: verified 2026-12-05 against the local `sessions.db` at schema
+migration 21 (`window_tools`, applied 2026-11-26). The CLI version is *(unverified)*: the sandbox
+can neither run `devin` nor read its install tree. Its verbs come from the published commands
+reference.
+
 For worktree creation, setup, isolation, session binding, and cleanup, see
 [Agent worktree management](agent-worktrees.md), surveyed separately on 2026-11-01.
 
 ## Summary
 
-| | Claude Code | Codex | Droid | OpenCode | Pi | Cursor CLI |
-|---|---|---|---|---|---|---|
-| Transcript | `~/.claude/projects/<enc-cwd>/<uuid>.jsonl` | `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`, compressed in place to `.jsonl.zst` once idle 7 days | `~/.factory/sessions/<enc-cwd>/<uuid>.jsonl` + `.settings.json` sidecars | rows in `~/.local/share/opencode/opencode.db` | `~/.pi/agent/sessions/--<enc-cwd>--/<ts>_<uuid>.jsonl` | `~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` + `~/.cursor/chats/<md5(cwd)>/<id>/` store |
-| Picker index | none — scans the project dir | `~/.codex/state_5.sqlite` `threads` | none — scans the session dir | same DB (`session` table) | none — scans the session dir | none — scans the chats dir for the cwd |
-| Scoped to cwd | yes | yes (`--all` to disable) | yes (`--cwd` to point elsewhere) | yes (by `project_id`) | yes | yes (`chats/<md5(cwd)>`) |
-| Fork | `--fork-session`, `forkSession` API | `codex fork` | `--fork <id>`, `resume --fork` | `--fork` | `--fork`, `/fork`, `/clone`, `/tree` | — |
-| Rename | `custom-title` record | `threads.name`, `session_index.jsonl` | — (title is on line 1) | `session.slug` / `title` | `--name`, `/name` | — (`title` in `meta.json`) |
-| Archive | — | `codex archive` / `unarchive` | — | `session.time_archived` | — | — |
-| Delete | `claude project purge <path>` (whole project) | `codex delete <id\|name>` | — | `opencode session delete <id>` | Ctrl+D in `/resume` | — |
-| Index drifts from files | n/a (no index) | **yes — badly** | unverified (see Droid) | n/a (DB is the store) | n/a (no index) | n/a (no separate index) |
+| | Claude Code | Codex | Droid | OpenCode | Pi | Cursor CLI | Devin CLI |
+|---|---|---|---|---|---|---|---|
+| Transcript | `~/.claude/projects/<enc-cwd>/<uuid>.jsonl` | `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`, compressed in place to `.jsonl.zst` once idle 7 days | `~/.factory/sessions/<enc-cwd>/<uuid>.jsonl` + `.settings.json` sidecars | rows in `~/.local/share/opencode/opencode.db` | `~/.pi/agent/sessions/--<enc-cwd>--/<ts>_<uuid>.jsonl` | `~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` + `~/.cursor/chats/<md5(cwd)>/<id>/` store | rows in `~/.local/share/devin/cli/sessions.db` |
+| Picker index | none — scans the project dir | `~/.codex/state_5.sqlite` `threads` | none — scans the session dir | same DB (`session` table) | none — scans the session dir | none — scans the chats dir for the cwd | same DB (`sessions` table) |
+| Scoped to cwd | yes | yes (`--all` to disable) | yes (`--cwd` to point elsewhere) | yes (by `project_id`) | yes | yes (`chats/<md5(cwd)>`) | no — all sessions; `Alt+G` narrows to the cwd |
+| Fork | `--fork-session`, `forkSession` API | `codex fork` | `--fork <id>`, `resume --fork` | `--fork` | `--fork`, `/fork`, `/clone`, `/tree` | — | `/fork` (in-session only) |
+| Rename | `custom-title` record | `threads.name`, `session_index.jsonl` | — (title is on line 1) | `session.slug` / `title` | `--name`, `/name` | — (`title` in `meta.json`) | `/rename` (in-session only) |
+| Archive | — | `codex archive` / `unarchive` | — | `session.time_archived` | — | — | — |
+| Delete | `claude project purge <path>` (whole project) | `codex delete <id\|name>` | — | `opencode session delete <id>` | Ctrl+D in `/resume` | — | `/rm-session <id>` (in-session only) |
+| Index drifts from files | n/a (no index) | **yes — badly** | unverified (see Droid) | n/a (DB is the store) | n/a (no index) | n/a (no separate index) | n/a (DB is the store) |
 
 The headline for ringleader: **Claude Code and Pi have no index, so deleting a file is a
 complete delete. Codex has one, and deleting the rollout file leaves a live picker entry behind.
@@ -470,6 +475,86 @@ Skills are read from `.cursor/skills` and `.agents/skills` as first-party, from 
 There is **no fork, rename, archive or delete verb**, and the agent exports no chat id into its
 shells (`CURSOR_AGENT` and `CURSOR_PROJECT_DIR` are set; `CURSOR_CONVERSATION_ID` is read only
 on the cloud path). Hooklinesinker reports live Cursor sessions as `cursor`.
+
+## Devin CLI
+
+### Storage: one database Devin owns
+
+Every local session is rows in `~/.local/share/devin/cli/sessions.db`, a WAL-mode SQLite database
+(32 sessions and 59,646 message nodes locally). Ringleader resolves it under
+`${XDG_DATA_HOME:-~/.local/share}`, as slimetrail does. Devin documents no variable that moves
+it, and whether Devin itself honours `XDG_DATA_HOME` is *(unverified)*. The rest of
+`~/.local/share/devin` (the install tree) and all of `~/.config/devin` (config, hooks,
+skills) are unreadable under this machine's sandbox, so they are *(unverified)*, not empty.
+Cloud sessions (`devin --cloud`) are hosted and not on disk.
+
+`sessions` columns that matter: `id` (a two-word slug such as `serious-camp`),
+`working_directory` (absolute; storage is not keyed by it), `title` (set on 32 of 32),
+`created_at` and `last_activity_at` (integer epoch **seconds**), `main_chain_id`, `hidden` (0 on
+32 of 32), `backend_type` (`windsurf` on all 32), `model`, `agent_mode`, and `metadata` with
+`total_credit_cost` and `total_acu_cost`.
+
+### The message forest
+
+`message_nodes(session_id, node_id, parent_node_id, chat_message, created_at, metadata)` holds
+a forest per session. `chat_message` is JSON: `role` (`system`, `user`, `assistant`, `tool`),
+`content` (a string on every row locally), `tool_calls`, and `metadata` with `is_user_input`,
+`telemetry.source`, `request_id`, `metrics`, `generation_model` and an ISO `created_at`.
+
+- **The kept conversation** runs from `main_chain_id` up the `parent_node_id` links to a root
+  (reached on 32 of 32). Reverted and abandoned branches stay in the table off that chain.
+  `main_chain_id` can stop short of a last unanswered prompt: 3 local sessions whose prompts got
+  no assistant reply have their final user node one past the head.
+- **Compaction** starts a new chain off the shared system prefix. Its compaction node's row
+  `metadata.summarized_from` names the old head, and nodes re-sent after it carry
+  `metadata.extensions["compact/prior_node_ids"]`, naming the nodes they copy. Reading the
+  conversation means expanding the old chain in front of the compaction node and dropping the
+  copies. slimetrail's `src/sources/devin.rs` does the same.
+- **A real prompt** is a `user` node with `telemetry.source == "user"` and `is_user_input`
+  set. Subagent tasks (`telemetry.source == "subagent_task"`) also set `is_user_input`, and
+  compaction's summarizer calls send `user` nodes without it.
+- **Subagents are not sessions.** Their nodes live in the parent's forest, and
+  `subagent_heads(session_id, agent_id, chain_node_id, updated_at)` points at each one's head
+  (206 heads across 11 sessions).
+- **Print-mode runs are not marked.** `devin -p` sessions started by advisor consultations have
+  the same `prompt_history`, `metadata`, `agent_mode` and `cogs_json` shapes as interactive
+  ones.
+
+### What the picker shows
+
+The picker reads the same `sessions` table: `/resume` opens it on "all sessions, newest first",
+and `Alt+G` narrows it to the current directory. Whether it filters on `hidden` is
+*(unverified)*. Ringleader never writes this database, so `DevinSource` declines archive,
+delete, prune, picker hiding, renaming and workspace moves, as `OpenCodeSource` does.
+
+### Tokens
+
+Every assistant node carries `metadata.metrics` with `input_tokens` (the uncached part:
+`context_input_tokens` is input plus cache read), `output_tokens`, `cache_read_tokens` and
+`cache_creation_tokens` (null on about half). Nodes are copied heavily. Locally, 24,197 assistant
+nodes hold only 6,944 distinct `request_id`s (`request_id` and `message_id` are 1:1), and a fork
+shares 2 requests with its origin. The copies carry identical token counts and differ only in
+timing fields. Count each `request_id` once and attribute it to the oldest session holding it.
+Devin bills in credits and ACUs, while `generation_model` names vendor models
+(`claude-opus-5-5-high`), so a list price says nothing about what a session cost.
+
+### Commands
+
+From the published commands reference, fetched 2026-12-05:
+
+- `devin [prompt]`: start interactive, optionally with an opening prompt.
+- `devin -r <SESSION_ID>`: resume by id; without one, the interactive picker. `devin -c` resumes
+  the most recent session in the current directory.
+- `devin -p [PROMPT]`: non-interactive.
+- `devin list --format json|csv`: list sessions *(not run: the sandbox cannot execute
+  `devin`)*.
+
+`/fork`, `/rename`, `/revert` and `/rm-session` exist only as slash commands inside a session.
+There is no fork, rename, archive or cwd flag. None of the 59k nodes of tool output shows a
+session id exported into the agent's shells. Hooks get `session_id` in the payload and
+`DEVIN_PROJECT_DIR` in the environment. Hooklinesinker reports live Devin sessions as `devin`.
+*(Unverified: that its `session_id` equals the `sessions.id` slug. No live Devin session was
+running during the survey.)*
 
 ## Implications for ringleader
 

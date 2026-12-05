@@ -12,6 +12,7 @@ from typing import Any, TextIO
 from .base import UsageReader, UsageRecord, record_day
 from .claude import ClaudeUsageReader
 from .codex import CodexUsageReader
+from .devin import DevinUsageReader
 from .droid import DroidUsageReader
 from .opencode import OpenCodeUsageReader
 from .pi import PiUsageReader
@@ -24,6 +25,7 @@ from .pricing import estimate
 READERS: dict[str, Callable[..., UsageReader]] = {
     "claude": ClaudeUsageReader,
     "codex": CodexUsageReader,
+    "devin": DevinUsageReader,
     "droid": DroidUsageReader,
     "opencode": OpenCodeUsageReader,
     "pi": PiUsageReader,

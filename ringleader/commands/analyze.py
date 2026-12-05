@@ -27,7 +27,7 @@ from ..usage import aggregate
 DEFAULT_ISSUES = 5
 DEFAULT_ISSUE_LIMIT = 20
 DEFAULT_DAYS = 7
-_AGENTS = (CLAUDE_CODE, "codex", "droid", "opencode", "pi")
+_AGENTS = (CLAUDE_CODE, "codex", "devin", "droid", "opencode", "pi")
 DECLINED_NOTE = "labels skipped (declined)"
 STALE_NOTICE = (
     "analysis: another rl process is updating the index; results may be partially refreshed"

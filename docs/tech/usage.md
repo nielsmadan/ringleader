@@ -32,6 +32,7 @@ its reader, and is the authority for `--source`'s valid values.
 |---|---|
 | `claude.py` | `~/.claude/projects/*.jsonl` usage records |
 | `codex.py` | `~/.codex/sessions/**/*.jsonl` and `.jsonl.zst` (plain wins when both exist); record ids keep the plain path, so compression changes no id |
+| `devin.py` | `$XDG_DATA_HOME/devin/cli/sessions.db` assistant `message_nodes`, SQLite read-only |
 | `droid.py` | `~/.factory/sessions/*/<uuid>.settings.json` sidecars, not the transcripts |
 | `opencode.py` | `$XDG_DATA_HOME/opencode/opencode.db` in SQLite read-only mode |
 | `pi.py` | `~/.pi/agent/sessions/**` |
@@ -113,7 +114,8 @@ load with it at 0.
 
 `ROUTED_PROVIDERS` is the short-circuit before the table is consulted at all: a provider that
 routes requests and bills its own units cannot be priced from the model vendor's list price.
-`factory` is the only member, so every droid record reports no cost.
+`factory` and `devin` are the members, so no droid or devin record reports a cost, even when
+Devin names a Claude model (`claude-opus-5-5-high`): Cognition bills ACUs.
 
 ### Droid, and its two approximations
 
@@ -406,6 +408,13 @@ manual checks, see [provider usage](../reference/provider-usage.md).
   fork filed there is never re-filed under a launch-dir slug, so its tokens are left out for good
   rather than counted later. Droid's third layout, `sessions/<uuid>.jsonl` at the global root, is
   read like any project directory.
+- **Devin usage is one record per request, counted once store-wide.** Compaction re-sends
+  assistant nodes and a fork copies its origin's, so one `request_id` can sit on many nodes and in
+  two sessions (24,197 nodes, 6,944 requests locally). The reader reads every branch and subagent
+  in `ORDER BY` session age and keeps each request's first row, so a copy lands on the older
+  session. Filtering by `--since` or a session prefix happens after that, so a fork made after the
+  window opens cannot claim a request its origin paid for. The one query is checkpointed whole and
+  reruns when the database or its WAL changes.
 - **OpenCode usage comes from assistant message rows.** The reader emits one immutable record per
   response so date windows and model grouping reflect when each response happened. It joins the
   owning session's opaque `project_id` to `project.worktree`, and includes child/sub-agent rows

@@ -33,14 +33,14 @@ what changed. See [tech/analysis.md](../tech/analysis.md#performance) for timing
   health, signals, episodes with evidence, user messages, compactions, context growth, skills,
   tools and subagents. `issues` lists the ids of the recurring issues, over all history, whose
   signatures the session hit. An ambiguous prefix lists its matches and exits 1. An id with no
-  analysis data exits 1 and points to `rl usage session <id>`, since Droid, OpenCode and Pi
-  sessions are counted for tokens only.
+  analysis data exits 1 and points to `rl usage session <id>`, since Devin, Droid, OpenCode
+  and Pi sessions are counted for tokens only.
 - **Issues** (`rl analyze issues`): error signatures that recur across sessions, most sessions
   first, up to `--limit` (default 20).
 - **Reports** (`rl analyze reports`): the saved reports, newest first.
 
 Scope flags are shared by the corpus and issues views: a `<selector>` or `--project` (a git-project
-label or a cwd path), `--source` (`claude` or `claude-code`, `codex`, `droid`, `opencode`, `pi`),
+label or a cwd path), `--source` (`claude` or `claude-code`, `codex`, `devin`, `droid`, `opencode`, `pi`),
 `--days N` (default 7), `--since`/`--until`, `--all`, `--archived`. The default window ends at the
 latest day in the data of the chosen sources, not at today. `--until` alone reads all history up to
 that day. `--all` cannot combine with `--since` or `--until`, `--days` cannot combine with any of
@@ -134,7 +134,7 @@ commands agree. A non-Claude model run through Claude Code appears in neither.
 
 The corpus JSON has two hit rates. `cache.hit_rate` covers the indexed Claude Code and Codex
 requests, like the rest of `cache`. `totals.cache_hit_rate`, and the `cache_hit_rate` of each
-rollup row, also count the tokens-only agents (Droid, OpenCode, Pi), so the two differ when those
+rollup row, also count the tokens-only agents (Devin, Droid, OpenCode, Pi), so the two differ when those
 are in scope. The session document has only `cache.hit_rate`.
 
 ## Coverage by agent
@@ -143,9 +143,9 @@ are in scope. The session document has only `cache.hit_rate`.
 |---|---|---|
 | Claude Code | yes, including subagents and workflow agents | yes |
 | Codex | yes, forked and spawned rollouts counted once | yes |
-| Droid, OpenCode, Pi | no | tokens only, through the `rl usage` readers |
+| Devin, Droid, OpenCode, Pi | no | tokens only, through the `rl usage` readers |
 
-`coverage` in the JSON says which. Droid, OpenCode and Pi appear in totals and in the `project`,
+`coverage` in the JSON says which. Devin, Droid, OpenCode and Pi appear in totals and in the `project`,
 `model` and `agent` rollups, and nowhere that needs calls.
 
 ## Recurring issues

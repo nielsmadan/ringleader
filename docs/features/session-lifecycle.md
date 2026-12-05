@@ -23,9 +23,9 @@ that reaches each:
 classification.
 
 These file lifecycle states apply to Claude Code, Codex, Droid, Pi and Cursor CLI — every source whose
-sessions are files. OpenCode support is read-only: scan, classify, snooze, keep, detail, export
-and harvest work, while verbs that would archive or delete a session decline it without mutating
-`opencode.db`.
+sessions are files. OpenCode and Devin CLI support is read-only: scan, classify, snooze, keep,
+detail, export and harvest work, while verbs that would archive or delete a session decline it
+without mutating `opencode.db` or Devin's `sessions.db`.
 
 Archiving and deleting carry a session's **companion files** with the transcript — Claude Code's
 `<sessionId>/` directory, droid's `<sessionId>.settings.json` sidecars, Cursor's chat

@@ -35,6 +35,7 @@
   "sources": [
     "claude",
     "codex",
+    "devin",
     "droid",
     "opencode",
     "pi"

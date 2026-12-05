@@ -24,8 +24,8 @@ These installers **detect** the agents present, **preview** their edits, and ski
 binary and installs its status hooks. `status` reports the wiring and running-session count;
 `uninstall` removes only Ringleader's registration. Hooks remain while another consumer needs them.
 
-Presence supports Claude Code, Codex, OpenCode, Pi, Factory Droid, Qwen Code, Kimi Code, and Cursor
-CLI.
+Presence supports Claude Code, Codex, OpenCode, Pi, Factory Droid, Qwen Code, Kimi Code, Cursor
+CLI, and Devin CLI.
 Installation names the detected agents and confirms before changing their configuration;
 repeat `--agent` to choose explicitly, or use `--yes` for unattended setup.
 `just install` and `just install-editable` run that setup too.

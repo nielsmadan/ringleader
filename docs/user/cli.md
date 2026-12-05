@@ -17,7 +17,7 @@ rl
 ├── triage                      sessions awaiting a decision
 ├── prune                       delete tiny + stale sessions (preview by default)
 ├── retention                   delete and compact old archived sessions (preview unless --apply)
-├── usage                       token usage across claude/codex/droid/opencode/pi
+├── usage                       token usage across claude/codex/devin/droid/opencode/pi
 │   ├── local [session|windows|export] explicit local accounting and nested aliases
 │   ├── subscription            Claude and Codex quota windows
 │   ├── token                   OpenRouter key spend, activity, and credits
@@ -91,8 +91,8 @@ parse, the index is unreadable, the index dir cannot be written and holds no cur
 session is missing or ambiguous, `--download-embed-model` could not load the model, or an explicit
 `--label recent|all` did not complete: no model, a labels store it cannot write or that a newer rl
 wrote, every call failed, or the breaker tripped. A missing or ambiguous session is reported on
-stderr; a missing one points to `rl usage session <id>`, since Droid, OpenCode and Pi sessions have
-no analysis data.
+stderr; a missing one points to `rl usage session <id>`, since Devin, Droid, OpenCode and Pi
+sessions have no analysis data.
 It exits 2 on a usage error before any refresh: `--rebuild` with `--no-refresh`, `--days` with
 `--all`, `--since` or `--until`, `--since` later than `--until`, or a bare-word selector that
 matches no registered project (a word close to a subcommand, such as `issue`, gets a "did you

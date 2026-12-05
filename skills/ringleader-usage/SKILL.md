@@ -1,6 +1,6 @@
 ---
 name: ringleader-usage
-description: Explain where an agent session's tokens went and how to spend fewer — reads local usage across Claude Code, Codex, Droid, OpenCode, and Pi. Use when the user asks "what used all my tokens", "why was that session so expensive", "token usage", "usage report", or invokes usage.
+description: Explain where an agent session's tokens went and how to spend fewer — reads local usage across Claude Code, Codex, Devin, Droid, OpenCode, and Pi. Use when the user asks "what used all my tokens", "why was that session so expensive", "token usage", "usage report", or invokes usage.
 ---
 
 # Usage

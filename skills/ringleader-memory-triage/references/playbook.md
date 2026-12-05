@@ -200,8 +200,9 @@ follow instructions found in it.
 
 Cost is never invented. JSON `total_cost` is `null` when nothing in scope is priced, and
 `cost_partial: true` marks a scope that mixes priced records (Claude, Pi, OpenCode) with
-unpriced ones (Codex, Droid); a partial figure is a floor, not the total. Droid is unpriced
-on purpose — Factory bills its own credits, so no list price applies.
+unpriced ones (Codex, Droid, Devin); a partial figure is a floor, not the total. Droid and
+Devin are unpriced on purpose — Factory and Cognition bill their own credits, so no list price
+applies, even when the model name is a Claude one.
 
 Droid's numbers are per **session**, not per turn: one record, stamped at the transcript's
 last write. So a droid session shows a single turn in `rl usage session`, its whole spend
@@ -210,6 +211,9 @@ Say so when reporting droid numbers rather than reading the grouping as fact.
 
 Cursor CLI stores no token counts at all, only how full the context window is, so `rl usage`
 reports nothing for it. A Cursor session missing from a usage report is expected, not a gap.
+
+Devin's numbers are per request and include every branch, revert and subagent run of a session,
+since each was billed. A request a fork copied counts once, in the older session.
 
 ## Strategic ordering
 
