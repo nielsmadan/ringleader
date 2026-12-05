@@ -9,6 +9,7 @@ RESUME = {
     "opencode": ("opencode", "--session", "SID"),
     "pi": ("pi", "--session", "SID"),
     "cursor": ("cursor-agent", "--resume", "SID"),
+    "devin": ("devin", "-r", "SID"),
 }
 
 LAUNCH = {
@@ -18,6 +19,7 @@ LAUNCH = {
     "opencode": ("opencode", "--prompt", "read the file"),
     "pi": ("pi", "--", "read the file"),
     "cursor": ("cursor-agent", "read the file"),
+    "devin": ("devin", "read the file"),
 }
 
 
@@ -120,6 +122,7 @@ def test_the_fork_naming_capability_matches_the_named_fork_table(name):
     assert resume.names_forks(name) == (name in NAMED_FORK)
 
 
-def test_cursor_has_no_fork_verb():
+@pytest.mark.parametrize("name", ["cursor", "devin"])
+def test_an_agent_without_a_fork_verb_refuses_to_build_one(name):
     with pytest.raises(RuntimeError, match="cannot fork"):
-        _sources()["cursor"].fork_argv("SID")
+        _sources()[name].fork_argv("SID")

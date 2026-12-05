@@ -746,6 +746,7 @@ async def test_enter_opens_the_agent_modal_with_the_sessions_own_agent_first(tmp
             AgentChoice("opencode"),
             AgentChoice("pi"),
             AgentChoice("cursor"),
+            AgentChoice("devin"),
         ]
         agents = modal.query_one("#agents", ListView)
         assert agents.index == 0
@@ -1635,10 +1636,11 @@ async def test_preset_worktree_action_skips_action_and_running_modals(tmp_path):
     assert app.return_value.confirmed is False
 
 
-def test_the_agent_modal_offers_an_agent_that_cannot_fork_only_its_resume():
-    assert AgentModal(_thread("s0", source="cursor"))._choices == [
-        AgentChoice("cursor"),
-        *(AgentChoice(a) for a in launchable_agents() if a != "cursor"),
+@pytest.mark.parametrize("source", ["cursor", "devin"])
+def test_the_agent_modal_offers_an_agent_that_cannot_fork_only_its_resume(source):
+    assert AgentModal(_thread("s0", source=source))._choices == [
+        AgentChoice(source),
+        *(AgentChoice(a) for a in launchable_agents() if a != source),
     ]
 
 

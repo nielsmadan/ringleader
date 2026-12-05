@@ -33,11 +33,20 @@ from .sources.base import (
 from .sources.claude_code import ClaudeCodeSource
 from .sources.codex import CodexSource
 from .sources.cursor import CursorSource
+from .sources.devin import DevinSource
 from .sources.droid import DroidSource
 from .sources.opencode import OpenCodeSource
 from .sources.pi import PiSource
 
-SOURCE_TYPES = (ClaudeCodeSource, CodexSource, DroidSource, OpenCodeSource, PiSource, CursorSource)
+SOURCE_TYPES = (
+    ClaudeCodeSource,
+    CodexSource,
+    DroidSource,
+    OpenCodeSource,
+    PiSource,
+    CursorSource,
+    DevinSource,
+)
 
 
 def _new_sources() -> list[StoredSource]:
