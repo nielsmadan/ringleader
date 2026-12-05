@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from .devin_db import default_devin_db
 from .paths import cursor_dir
 
 PROTOCOL = 1
@@ -25,7 +26,7 @@ CONSUMER = "ringleader"
 SETUP_COMMAND = "rl data presence install"
 VENDOR_COMMAND = "just install"
 CHECKSUM_MANIFEST = "checksums.txt"
-AGENTS = ("claude", "codex", "opencode", "pi", "droid", "qwen", "kimi", "cursor")
+AGENTS = ("claude", "codex", "opencode", "pi", "droid", "qwen", "kimi", "cursor", "devin")
 
 _ARTIFACTS = {
     ("Darwin", "arm64"): "macos-universal",
@@ -172,6 +173,7 @@ def detected_agents(home: Path | None = None) -> tuple[str, ...]:
         "qwen": _agent_home_override(root, "QWEN_HOME", ".qwen"),
         "kimi": _agent_home_override(root, "KIMI_CODE_HOME", ".kimi-code"),
         "cursor": cursor_dir(root) / "cli-config.json",
+        "devin": default_devin_db(root),
     }
     return tuple(agent for agent in AGENTS if homes[agent].exists())
 

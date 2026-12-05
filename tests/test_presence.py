@@ -825,8 +825,10 @@ def test_detected_agents_orders_new_agents_after_the_original_four(tmp_path, mon
         (home / probe).mkdir(parents=True)
     (home / ".cursor").mkdir()
     (home / ".cursor" / "cli-config.json").write_text("{}")
+    (home / ".local/share/devin/cli").mkdir(parents=True)
+    (home / ".local/share/devin/cli/sessions.db").write_bytes(b"")
     monkeypatch.setenv("HOME", str(home))
-    for name in ("FACTORY_HOME_OVERRIDE", "CURSOR_CONFIG_DIR"):
+    for name in ("FACTORY_HOME_OVERRIDE", "CURSOR_CONFIG_DIR", "XDG_DATA_HOME"):
         monkeypatch.delenv(name, raising=False)
     assert presence.detected_agents() == presence.AGENTS
 
@@ -922,3 +924,29 @@ def test_a_presence_answer_with_problems_is_not_complete_enough_to_move_a_sessio
     assert client.require_running_session_ids() == frozenset()
     with pytest.raises(PresenceUnavailable, match="skipped an unreadable status record"):
         client.require_complete_running_session_ids()
+
+
+def test_detected_agents_finds_devin_by_its_sessions_database(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".local/share/devin/cli").mkdir(parents=True)
+    (home / ".local/share/devin/cli/sessions.db").write_bytes(b"")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    assert presence.detected_agents() == ("devin",)
+
+
+def test_detected_agents_follows_xdg_data_home_to_devin(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (data / "devin/cli").mkdir(parents=True)
+    (data / "devin/cli/sessions.db").write_bytes(b"")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    assert presence.detected_agents() == ("devin",)
+
+
+def test_detected_agents_skips_a_devin_dir_without_a_sessions_database(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (data / "devin/cli/_versions").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    assert presence.detected_agents() == ()

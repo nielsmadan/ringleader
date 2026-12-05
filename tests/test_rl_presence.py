@@ -201,7 +201,7 @@ def test_install_accepts_the_new_agents(world, monkeypatch, capsys):
     runner = FakeRunner(
         results={
             f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("droid", "qwen", "kimi"),
+            **installed_hooks("droid", "qwen", "kimi", "devin"),
         }
     )
     bind(monkeypatch, install_client(world, runner))
@@ -219,13 +219,15 @@ def test_install_accepts_the_new_agents(world, monkeypatch, capsys):
                 "qwen",
                 "--agent",
                 "kimi",
+                "--agent",
+                "devin",
             ]
         )
         == 0
     )
 
     agents = [c[-1] for c in runner.calls if c[1:3] == ["hooks", "install"]]
-    assert agents == ["droid", "qwen", "kimi"]
+    assert agents == ["droid", "qwen", "kimi", "devin"]
     capsys.readouterr()
 
 
