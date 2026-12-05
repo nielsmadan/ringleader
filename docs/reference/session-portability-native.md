@@ -84,7 +84,7 @@ The reader selects a main-chain terminal, walks UUID parents, excludes sidechain
 and follows compact boundaries' logical parents to retain historical messages.
 The active context starts at the latest boundary summary. Progress and identified
 telemetry do not become messages. Meta messages stay in context, outside visible
-history; their combination with compaction currently fails explicitly. Branch IDs
+history, including inside a compaction's retained segment and after its boundary. Branch IDs
 can select an earlier or alternate valid chain. Duplicate IDs, forward/missing
 parents, cycles, incomplete tools, and unknown conversational payloads fail.
 Unknown standalone record types (no `uuid`, `parentUuid`, `logicalParentUuid`, or
@@ -173,9 +173,19 @@ source), `docs/session-format.md`, `dist/core/session-manager.js`, `dist/core/me
 The reader requires a v3 header, follows the selected entry's `parentId` chain,
 and defaults to the last persisted entry. Extension state entries do not enter
 context; `custom_message` and branch summaries do. A custom message with
-`display=false` stays context-only. The canonical model cannot currently combine
-that visibility split with a checkpoint, so that case fails explicitly. Both
-`firstKeptEntryId` and documented embedded `retainedTail` checkpoints are readable.
+`display=false` stays context-only. Across a compaction it follows the installed
+runtime's `buildContextEntries` (read in 1.7.0): only the latest compaction counts,
+and the model sees its summary, the entries from `firstKeptEntryId` up to it, and
+everything after it. Hidden entries in those two ranges stay in the latest
+checkpoint's retained and following context, marked hidden, as do hidden messages in
+an embedded `retainedTail`; hidden entries before the kept range leave the context
+with the rest. Earlier checkpoints record only their retained history entries,
+without hidden notes or synthetic tool results.
+Targets without a hidden form (Pi, Codex, OpenCode) write the hidden notes as
+ordinary messages under their declared `model-view-history` normalization, and Pi
+also flattens the checkpoint; Claude keeps them as `isMeta` rows and Droid as
+`llm_only` ones. Both `firstKeptEntryId` and
+documented embedded `retainedTail` checkpoints are readable.
 
 `role: "system"` message entries are dropped unconditionally: Pi recomputes its
 leading system message fresh every turn from the live environment
@@ -188,7 +198,9 @@ ignored. A `context_edit {targetId, replacement}` entry replaces or removes its
 target's model-context content exactly as the installed runtime's
 `buildSessionProjection`/`projectContextEntry` do: a `null` replacement drops the
 target from `context` only, and a non-null one substitutes its content, while
-`history` keeps the original entry unedited.
+`history` keeps the original entry unedited. An edit of either kind that targets an
+aborted or errored assistant turn changes nothing: `projectContextEntry` keeps the
+turn's `stopReason`, so `transformMessages` drops it whatever its content.
 
 The installed runtime's `buildContextEntries` and `sessionEntryToContextMessages`
 ignore `retainedTail`, despite the package documentation describing it. The smoke
@@ -210,8 +222,7 @@ multiple results or mixed results/prose within one canonical message, shell
 `bashExecution` messages with either `excludeFromContext` value, assistant
 `errorMessage` payloads, assistant images, pending assistant states, missing or
 unknown assistant stop reasons, interrupted pending tool exchanges, unknown
-roles/blocks, non-image attachments, and visibility splits that would promote
-hidden context into visible history.
+roles/blocks, and non-image attachments.
 
 Pi tool results must follow their calling assistant contiguously. Prose within
 that assistant and several contiguous results are supported; `_validate_replay`
@@ -222,7 +233,9 @@ unanswered when a later user/assistant/`custom_message`/`branch_summary`/
 synthetic `ToolResult(is_error=True, output=[Text("No result provided")])` with
 harness provenance, matching the installed runtime's own orphan-call synthesis —
 this fires on every one of those later-entry kinds, not only ahead of a dropped
-aborted turn. A call answered instead by a later result in the file has nothing to
+aborted turn. `transformMessages` synthesizes over the edited, compacted context, so
+a synthetic result whose call a `context_edit` removed is left out of `context`, and
+one inside the kept range stays in the checkpoint's retained messages. A call answered instead by a later result in the file has nothing to
 pair with once that earlier context is resolved, so that shape still fails
 explicitly ("Pi tool call was interrupted and answered later in the session;
 cannot import safely") rather than importing a contradictory transcript.

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from uuid import uuid4
 
 from . import native
@@ -135,6 +136,8 @@ def _append_synthetic(
     context_by_id: dict[str, Message],
     context_order: list[str],
 ) -> tuple[list[Message], dict[str, Message], list[str]]:
+    if not synthetics:
+        return history, context_by_id, context_order
     history = [*history, *synthetics]
     context_by_id = {**context_by_id, **{synthetic.id: synthetic for synthetic in synthetics}}
     context_order = [*context_order, *(synthetic.id for synthetic in synthetics)]
@@ -157,13 +160,13 @@ def _close_pending(
 
 def _context_entry(
     kind: str, row: dict[str, Any], identity: Identity, assets: list[Attachment]
-) -> tuple[Message, bool]:
+) -> Message:
     message = _message(row, identity, assets)
     payload = row if kind == "custom_message" else row.get("message", {})
     hidden = (kind == "custom_message" or payload.get("role") == "custom") and payload.get(
         "display"
     ) is False
-    return (replace(message, hidden=True), True) if hidden else (message, False)
+    return replace(message, hidden=True) if hidden else message
 
 
 def _pending_after(
@@ -183,18 +186,24 @@ def _pending_after(
 
 
 def _context_edit_update(
-    row: dict[str, Any], context_by_id: dict[str, Message], assets: list[Attachment]
+    row: dict[str, Any],
+    context_by_id: dict[str, Message],
+    dropped: set[str],
+    assets: list[Attachment],
 ) -> tuple[str, Message | None]:
     target = row.get("targetId")
-    if not isinstance(target, str) or target not in context_by_id:
+    if not isinstance(target, str) or (target not in context_by_id and target not in dropped):
         raise PreservationError("Pi context_edit targets an unknown entry")
     if "replacement" not in row:
         raise PreservationError("Invalid Pi context_edit")
     replacement = row["replacement"]
-    if replacement is None:
-        return target, None
-    if not isinstance(replacement, dict) or "content" not in replacement:
+    if replacement is not None and (
+        not isinstance(replacement, dict) or "content" not in replacement
+    ):
         raise PreservationError("Invalid Pi context_edit replacement")
+    # transformMessages drops an aborted/error turn whatever an edit puts in it
+    if replacement is None or target in dropped:
+        return target, None
     original = context_by_id[target]
     parsed = native.blocks(replacement["content"], assets, "pi")
     new_content: tuple[Content, ...]
@@ -305,7 +314,8 @@ def _checkpoint(
             raise PreservationError("Invalid Pi retainedTail")
         retained_context = native.linked(
             [
-                _message(
+                _context_entry(
+                    "message",
                     {
                         "type": "message",
                         "id": f"{row['id']}:tail:{i}",
@@ -337,14 +347,70 @@ def _checkpoint(
     return Checkpoint(row["id"], after, (summary,), retained_ids, retained_context)
 
 
-def _entries(
-    path: list[dict[str, Any]], identity: Identity, assets: list[Attachment]
-) -> tuple[list[Message], list[Message], list[Checkpoint], bool, dict[str, Message], set[str]]:
+class _Window(NamedTuple):
+    kept: int
+    boundary: int
+
+
+@dataclass(frozen=True)
+class _Entries:
+    history: tuple[Message, ...]
+    checkpoints: tuple[Checkpoint, ...]
+    context_by_id: Mapping[str, Message]
+    context_order: tuple[str, ...]
+    removed_from_context: frozenset[str]
+    synthetic: frozenset[str]
+    latest_window: _Window | None
+
+    def context(self, start: int = 0, end: int | None = None) -> tuple[Message, ...]:
+        live = [key for key in self.context_order[start:] if key not in self.removed_from_context]
+        calls = {
+            item.call_id
+            for key in live
+            for item in self.context_by_id[key].content
+            if isinstance(item, ToolCall)
+        }
+        selected = set(self.context_order[start:end])
+        # Pi synthesizes no-result answers after edits, so none exists for an edited-away call
+        return tuple(
+            self.context_by_id[key]
+            for key in live
+            if key in selected
+            and (
+                key not in self.synthetic
+                or cast(ToolResult, self.context_by_id[key].content[0]).call_id in calls
+            )
+        )
+
+
+def _kept_start(first: Any, earlier_ids: list[str], context_order: tuple[str, ...]) -> int:
+    kept = set(earlier_ids[earlier_ids.index(first) :]) if first in earlier_ids else set()
+    return next(
+        (position for position, key in enumerate(context_order) if key in kept),
+        len(context_order),
+    )
+
+
+def _latest_window(
+    path: list[dict[str, Any]],
+    latest_compaction: tuple[Any, int, int] | None,
+    context_order: tuple[str, ...],
+) -> _Window | None:
+    if latest_compaction is None:
+        return None
+    first, index, boundary = latest_compaction
+    earlier_ids = [item["id"] for item in path[:index]]
+    return _Window(_kept_start(first, earlier_ids, context_order), boundary)
+
+
+def _entries(path: list[dict[str, Any]], identity: Identity, assets: list[Attachment]) -> _Entries:
     history: list[Message] = []
     context_by_id: dict[str, Message] = {}
     context_order: list[str] = []
     removed_from_context: set[str] = set()
-    hidden_context = False
+    dropped: set[str] = set()
+    synthetic: set[str] = set()
+    latest_compaction: tuple[Any, int, int] | None = None
     checkpoints: list[Checkpoint] = []
     entry_messages: dict[str, str] = {}
     pending_calls: set[str] = set()
@@ -362,11 +428,10 @@ def _entries(
             "branch_summary",
             "compaction",
         ):
+            closing = _close_pending(path, index, row, pending_calls - pending_resolved, identity)
+            synthetic |= {message.id for message in closing}
             history, context_by_id, context_order = _append_synthetic(
-                _close_pending(path, index, row, pending_calls - pending_resolved, identity),
-                history,
-                context_by_id,
-                context_order,
+                closing, history, context_by_id, context_order
             )
             pending_calls = set()
             pending_resolved = set()
@@ -380,20 +445,20 @@ def _entries(
                 path, index + 1
             ):
                 raise PreservationError(ANSWERED_LATER)
+            dropped.add(row["id"])
             continue
         if kind in ("message", "custom_message", "branch_summary"):
-            message, hidden = _context_entry(kind, row, identity, assets)
+            message = _context_entry(kind, row, identity, assets)
             context_by_id[row["id"]] = message
             context_order.append(row["id"])
-            hidden_context = hidden_context or hidden
-            if not hidden:
+            if not message.hidden:
                 history.append(message)
                 entry_messages[row["id"]] = message.id
             pending_calls, pending_resolved = _pending_after(
                 role, message, message_data, pending_calls, pending_resolved
             )
         elif kind == "context_edit":
-            target, edited = _context_edit_update(row, context_by_id, assets)
+            target, edited = _context_edit_update(row, context_by_id, dropped, assets)
             if edited is None:
                 removed_from_context.add(target)
             else:
@@ -405,25 +470,25 @@ def _entries(
             checkpoints.append(
                 _checkpoint(row, identity, assets, path[:index], entry_messages, history[-1].id)
             )
+            latest_compaction = (row.get("firstKeptEntryId"), index, len(context_order))
         else:
             raise PreservationError(f"Unsupported Pi conversational entry: {kind}")
     if path:
-        history, context_by_id, context_order = _append_synthetic(
-            _close_pending(path, len(path), path[-1], pending_calls - pending_resolved, identity),
-            history,
-            context_by_id,
-            context_order,
+        closing = _close_pending(
+            path, len(path), path[-1], pending_calls - pending_resolved, identity
         )
-    uncompacted_context = [
-        context_by_id[row_id] for row_id in context_order if row_id not in removed_from_context
-    ]
-    return (
-        history,
-        uncompacted_context,
-        checkpoints,
-        hidden_context,
-        context_by_id,
-        removed_from_context,
+        synthetic |= {message.id for message in closing}
+        history, context_by_id, context_order = _append_synthetic(
+            closing, history, context_by_id, context_order
+        )
+    return _Entries(
+        history=tuple(history),
+        checkpoints=tuple(checkpoints),
+        context_by_id=context_by_id,
+        context_order=tuple(context_order),
+        removed_from_context=frozenset(removed_from_context),
+        synthetic=frozenset(synthetic),
+        latest_window=_latest_window(path, latest_compaction, tuple(context_order)),
     )
 
 
@@ -440,47 +505,34 @@ def read(data: bytes, identity: Identity, branch_id: str | None = None) -> Conve
         raise PreservationError("Pi requires a matching v3 session header")
     path = native.chain(rows[1:], "id", "parentId", branch_id)
     assets: list[Attachment] = []
-    (
-        history,
-        uncompacted_context,
-        checkpoints,
-        hidden_context,
-        context_by_id,
-        removed_from_context,
-    ) = _entries(path, identity, assets)
-    history_tuple = native.linked(history)
-    context = native.linked(uncompacted_context)
-    if checkpoints and hidden_context:
-        raise PreservationError(
-            "Pi hidden custom context combined with compaction requires unsupported visibility semantics"
-        )
-    if checkpoints:
+    entries = _entries(path, identity, assets)
+    checkpoints = entries.checkpoints
+    history_tuple = native.linked(entries.history)
+    context = native.linked(entries.context())
+    if entries.latest_window is not None:
         latest = checkpoints[-1]
+        kept, boundary = entries.latest_window
         positions = {item.id: i for i, item in enumerate(history_tuple)}
-
         if latest.retained_context is not None:
             retained = latest.retained_context
         else:
-            plain_retained = tuple(
-                history_tuple[positions[key]] for key in latest.retained_message_ids
+            visible = tuple(key for key in entries.context_order[kept:boundary] if key in positions)
+            plain_retained = tuple(history_tuple[positions[key]] for key in visible)
+            retained = entries.context(kept, boundary)
+            latest = (
+                replace(latest, retained_message_ids=visible)
+                if native.unparented(retained) == native.unparented(plain_retained)
+                else replace(
+                    latest,
+                    retained_message_ids=(),
+                    retained_context=native.linked(retained) if retained else None,
+                )
             )
-            retained = tuple(
-                context_by_id[key]
-                for key in latest.retained_message_ids
-                if key not in removed_from_context
-            )
-            if native.unparented(retained) != native.unparented(plain_retained):
-                latest = replace(latest, retained_message_ids=(), retained_context=retained)
-        if latest.following_context is not None:
-            tail = latest.following_context
-        else:
-            plain_tail = history_tuple[positions[latest.after_message_id] + 1 :]
-            tail = tuple(
-                context_by_id[item.id] for item in plain_tail if item.id not in removed_from_context
-            )
-            if native.unparented(tail) != native.unparented(plain_tail):
-                latest = replace(latest, following_context=tail)
-        checkpoints[-1] = latest
+        plain_tail = history_tuple[positions[latest.after_message_id] + 1 :]
+        tail = entries.context(boundary)
+        if native.unparented(tail) != native.unparented(plain_tail):
+            latest = replace(latest, following_context=native.linked(tail))
+        checkpoints = (*checkpoints[:-1], latest)
         context = native.linked((*latest.summary, *retained, *tail))
     names = [
         row.get("name")
@@ -493,7 +545,7 @@ def read(data: bytes, identity: Identity, branch_id: str | None = None) -> Conve
         path[-1]["id"],
         history_tuple,
         context,
-        tuple(checkpoints),
+        checkpoints,
         tuple(assets),
         names[-1] if names else None,
         source_created_at=native.timestamp(header.get("timestamp"), provenance),

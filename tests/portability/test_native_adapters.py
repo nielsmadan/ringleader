@@ -964,6 +964,326 @@ def test_pi_context_edit_applies_to_retained_window_and_tail_after_checkpoint(tm
     assert conversation.history[1].content == (Text("retained"),)
 
 
+def read_pi_chain(tmp_path, entries):
+    rows = pi_records(tmp_path, [{"role": "user", "content": "root"}])
+    parent = rows[-1]["id"]
+    for entry in entries:
+        rows.append({"parentId": parent, "timestamp": TIMESTAMP, **entry})
+        parent = entry["id"]
+    return read_pi(native.jsonl(rows), Identity("pi", SESSION_ID))
+
+
+def pi_user(key, text):
+    return {"type": "message", "id": key, "message": {"role": "user", "content": text}}
+
+
+def pi_hidden(key, text):
+    return {
+        "type": "custom_message",
+        "id": key,
+        "customType": "notify",
+        "content": text,
+        "display": False,
+    }
+
+
+def pi_call(key, call_id, reason="toolUse"):
+    block = {"type": "toolCall", "id": call_id, "name": "read", "arguments": {}}
+    return {
+        "type": "message",
+        "id": key,
+        "message": {"role": "assistant", "content": [block], "stopReason": reason},
+    }
+
+
+def pi_compaction(first_kept=None, key="compacted", **extra):
+    return {
+        "type": "compaction",
+        "id": key,
+        "summary": key,
+        "tokensBefore": 42,
+        **({"firstKeptEntryId": first_kept} if first_kept else {}),
+        **extra,
+    }
+
+
+def pi_edit(key, target, replacement=None):
+    return {"type": "context_edit", "id": key, "targetId": target, "replacement": replacement}
+
+
+def text_visibility(messages):
+    return [(message.content[0].text, message.hidden) for message in messages]
+
+
+def summary_of(key):
+    return (SUMMARY_PREFIX + key + SUMMARY_SUFFIX, False)
+
+
+def test_pi_hidden_custom_context_follows_the_checkpoint_model_view(tmp_path):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_hidden("early", "early note"),
+            pi_user("old", "old"),
+            pi_user("kept", "retained"),
+            pi_hidden("kept-note", "kept note"),
+            pi_compaction("kept"),
+            pi_user("after", "after"),
+            pi_hidden("after-note", "after note"),
+        ],
+    )
+    assert text_visibility(conversation.history) == [
+        ("root", False),
+        ("old", False),
+        ("retained", False),
+        ("after", False),
+    ]
+    assert text_visibility(conversation.context) == [
+        summary_of("compacted"),
+        ("retained", False),
+        ("kept note", True),
+        ("after", False),
+        ("after note", True),
+    ]
+    checkpoint = conversation.checkpoints[-1]
+    assert text_visibility(checkpoint.retained_context) == [
+        ("retained", False),
+        ("kept note", True),
+    ]
+    assert text_visibility(checkpoint.following_context) == [("after", False), ("after note", True)]
+
+
+def test_pi_checkpoint_kept_from_a_hidden_custom_message(tmp_path):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_user("old", "old"),
+            pi_hidden("first", "first note"),
+            pi_user("kept", "kept"),
+            pi_compaction("first"),
+            pi_user("after", "after"),
+        ],
+    )
+    assert text_visibility(conversation.context) == [
+        summary_of("compacted"),
+        ("first note", True),
+        ("kept", False),
+        ("after", False),
+    ]
+
+
+def test_pi_latest_checkpoint_keeps_hidden_context_from_its_own_window(tmp_path):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_hidden("early", "early note"),
+            pi_user("a", "a"),
+            pi_compaction("a", key="first"),
+            pi_hidden("between", "between note"),
+            pi_user("b", "b"),
+            pi_compaction("between", key="second"),
+            pi_user("after", "after"),
+        ],
+    )
+    assert text_visibility(conversation.context) == [
+        summary_of("second"),
+        ("between note", True),
+        ("b", False),
+        ("after", False),
+    ]
+
+
+def test_pi_embedded_retained_tail_keeps_hidden_flags(tmp_path):
+    tail = [
+        {"role": "user", "content": "embedded"},
+        {"role": "custom", "customType": "notify", "content": "tail note", "display": False},
+    ]
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_hidden("before", "before note"),
+            pi_user("old", "old"),
+            pi_compaction(retainedTail=tail),
+            pi_user("after", "after"),
+            pi_hidden("after-note", "after note"),
+        ],
+    )
+    checkpoint = conversation.checkpoints[-1]
+    assert text_visibility(checkpoint.retained_context) == [
+        ("embedded", False),
+        ("tail note", True),
+    ]
+    assert text_visibility(checkpoint.following_context) == [("after", False), ("after note", True)]
+    assert text_visibility(conversation.context)[1:] == [
+        ("embedded", False),
+        ("tail note", True),
+        ("after", False),
+        ("after note", True),
+    ]
+
+
+@pytest.mark.parametrize("replacement", [None, {"content": "edited note"}])
+def test_pi_context_edit_of_a_retained_hidden_note(tmp_path, replacement):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_user("kept", "retained"),
+            pi_hidden("note", "kept note"),
+            pi_compaction("kept"),
+            pi_user("after", "after"),
+            pi_edit("edit", "note", replacement),
+        ],
+    )
+    edited = [] if replacement is None else [("edited note", True)]
+    assert text_visibility(conversation.context)[1:] == [
+        ("retained", False),
+        *edited,
+        ("after", False),
+    ]
+
+
+def test_pi_retained_window_emptied_by_an_edit_keeps_nothing(tmp_path):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_user("old", "old"),
+            pi_hidden("note", "kept note"),
+            pi_compaction("note"),
+            pi_user("after", "after"),
+            pi_edit("edit", "note"),
+        ],
+    )
+    checkpoint = conversation.checkpoints[-1]
+    assert (checkpoint.retained_message_ids, checkpoint.retained_context) == ((), None)
+    assert text_visibility(conversation.context) == [summary_of("compacted"), ("after", False)]
+
+
+def hidden_compacted(tmp_path):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_user("old", "old"),
+            pi_user("kept", "retained"),
+            pi_hidden("kept-note", "kept note"),
+            pi_compaction("kept"),
+            pi_user("after", "after"),
+            pi_hidden("after-note", "after note"),
+        ],
+    )
+    return replace(conversation, title="Compacted")
+
+
+def test_pi_hidden_checkpoint_context_converts_to_claude_natively(tmp_path):
+    original = hidden_compacted(tmp_path)
+    adapter = ClaudeAdapter()
+    stage = stage_for(adapter, CLAUDE_PROFILE, tmp_path, original)
+    readback = adapter.read_stage(stage)
+    compare(original, readback, stage.normalizations)
+    assert len(readback.checkpoints) == 1
+    assert text_visibility(readback.context)[1:] == text_visibility(original.context)[1:]
+    rows = native.records(stage.files[0].data)
+    meta = [
+        row["message"]["content"][0]["text"]
+        for row in rows
+        if row.get("isMeta") and row.get("type") == "user"
+    ]
+    assert meta == ["kept note", "after note"]
+
+
+def test_pi_hidden_checkpoint_context_roundtrips_through_pi_as_its_model_view(tmp_path):
+    original = hidden_compacted(tmp_path)
+    adapter = PiAdapter()
+    stage = stage_for(adapter, PI_PROFILE, tmp_path, original)
+    readback = adapter.read_stage(stage)
+    compare(original, readback, stage.normalizations)
+    assert "flattened-checkpoint" in [item.kind for item in stage.normalizations]
+    assert [item.content[0].text for item in readback.history[-4:]] == [
+        "retained",
+        "kept note",
+        "after",
+        "after note",
+    ]
+
+
+def test_pi_retained_window_keeps_the_synthetic_result_of_an_unanswered_call(tmp_path):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_user("old", "old"),
+            pi_call("call", "a"),
+            pi_user("next", "next"),
+            pi_compaction("call"),
+            pi_user("after", "after"),
+        ],
+    )
+    assert [message.role for message in conversation.context[1:]] == [
+        "assistant",
+        "tool",
+        "user",
+        "user",
+    ]
+    assert conversation.context[2].content == (
+        ToolResult("a", (Text("No result provided"),), True),
+    )
+    assert conversation.checkpoints[-1].retained_message_ids == (
+        "call",
+        "no-result-a",
+        "next",
+    )
+    stage = stage_for(PiAdapter(), PI_PROFILE, tmp_path, replace(conversation, title="Compacted"))
+    assert len(PiAdapter().read_stage(stage).checkpoints) == 1
+
+
+def test_pi_removing_an_unanswered_call_leaves_no_synthetic_result(tmp_path):
+    conversation = read_pi_chain(
+        tmp_path,
+        [
+            pi_user("old", "old"),
+            pi_call("call", "a"),
+            pi_user("next", "next"),
+            pi_compaction("call"),
+            pi_user("after", "after"),
+            pi_edit("edit", "call"),
+        ],
+    )
+    assert [message.role for message in conversation.context[1:]] == ["user", "user"]
+    assert [message.role for message in conversation.history] == [
+        "user",
+        "user",
+        "assistant",
+        "tool",
+        "user",
+        "user",
+    ]
+
+
+@pytest.mark.parametrize("reason", ["aborted", "error"])
+@pytest.mark.parametrize("replacement", [None, {"content": "revived"}])
+def test_pi_context_edit_of_a_dropped_turn_is_a_no_op(tmp_path, reason, replacement):
+    failed = {
+        "type": "message",
+        "id": "failed",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "partial"}],
+            "stopReason": reason,
+        },
+    }
+    edited = read_pi_chain(
+        tmp_path, [failed, pi_edit("edit", "failed", replacement), pi_user("next", "next")]
+    )
+    plain = read_pi_chain(tmp_path, [failed, pi_user("next", "next")])
+    expected = [("root", False), ("next", False)]
+    assert text_visibility(edited.context) == text_visibility(plain.context) == expected
+    assert text_visibility(edited.history) == text_visibility(plain.history) == expected
+
+
+@pytest.mark.parametrize("target", [[], {"id": "x"}])
+def test_pi_context_edit_with_a_malformed_target_fails_explicitly(tmp_path, target):
+    with pytest.raises(PreservationError, match="context_edit targets an unknown entry"):
+        read_pi_chain(tmp_path, [pi_edit("edit", target)])
+
+
 @pytest.mark.parametrize(("adapter", "profile"), ADAPTERS)
 @pytest.mark.parametrize("with_text", [True, False])
 def test_assistant_images_fail_before_staging(adapter, profile, tmp_path, with_text):
