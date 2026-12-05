@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -217,7 +218,7 @@ def cmd_overview(argv: list[str]) -> int:
     else:
         reg, note = refresh.auto_refresh(args.registry, now)
         if note:
-            print(note + "\n")
+            print(note + "\n", file=sys.stderr if args.json else sys.stdout)
 
     if args.cwd:
         reg = _scope_to_cwd(reg, now, args)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import UTC, datetime
 
 from .. import jsonout, overview, projects, refresh, registry
@@ -68,7 +69,7 @@ def cmd_triage(argv: list[str]) -> int:
     else:
         reg, note = refresh.auto_refresh(args.registry, now)
         if note:
-            print(note + "\n")
+            print(note + "\n", file=sys.stderr if args.json else sys.stdout)
     threads = projects.filter_by_projects(reg["threads"], args.project)
     if args.source:
         wanted = set(args.source)

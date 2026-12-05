@@ -2,6 +2,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 
 def test_triage_json_is_valid_and_shaped(tmp_path):
     reg = tmp_path / "r.json"
@@ -188,3 +190,24 @@ def test_filtered_json_reports_only_filtered_sessions_with_their_pattern():
     rows = jsonout.filtered_json(threads, now)
 
     assert [(r["session_id"], r["filtered_by"]) for r in rows] == [("noise", "[cadet-city]*")]
+
+
+@pytest.mark.parametrize("command", ["triage", "overview"])
+def test_a_scan_note_goes_to_stderr_so_json_stays_parseable(tmp_path, monkeypatch, capsys, command):
+    from ringleader import refresh, registry
+    from ringleader.commands.overview import cmd_overview
+    from ringleader.commands.triage import cmd_triage
+
+    reg = _two_thread_registry(tmp_path)
+    monkeypatch.setattr(
+        refresh,
+        "auto_refresh",
+        lambda path, _now, **_kw: (registry.load_registry(path), "(scanning… 2 new)"),
+    )
+    run = {"triage": cmd_triage, "overview": cmd_overview}[command]
+
+    assert run(["--registry", str(reg), "--json"]) == 0
+    captured = capsys.readouterr()
+
+    assert json.loads(captured.out)
+    assert captured.err == "(scanning… 2 new)\n\n"
