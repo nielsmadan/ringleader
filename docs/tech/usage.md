@@ -96,7 +96,8 @@ intact. See the [repeatable checkpoint benchmark](../tests/local-usage-checkpoin
 
 `rollup(records, key)` buckets a record stream by any key function into `Bucket` totals;
 `base.record_day()` and the `_KEYS` map in `commands/usage.py` supply the `--by day|model|project|
-session|source` options. `in_window()` applies `--since` / `--until`, which argparse parses into
+session|source` options; `--by repo` resolves each distinct working directory once through
+`gitinfo.resolve_many` and keeps the directory when the lookup fails. `in_window()` applies `--since` / `--until`, which argparse parses into
 `date`s at the CLI edge (anything but `YYYY-MM-DD` exits 2); readers' `records(since=...)` take
 that `date`, never a string. `record_day()` is the date part of the record's UTC timestamp, so
 every day here is a UTC date.

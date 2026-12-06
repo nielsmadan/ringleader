@@ -40,6 +40,7 @@ source each time.
 
 ```sh
 rl usage                          # last 7 days, by project
+rl usage --by repo                # by git repository, its subdirectories merged
 rl usage --by day                 # day by day
 rl usage --by model --all         # all time, by model
 rl usage --by session --limit 5   # the five most expensive sessions

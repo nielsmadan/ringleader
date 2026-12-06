@@ -602,7 +602,7 @@ rl usage account unhide --json -- ID
 rl usage account sign-in -- ID                             terminal only; no document
 rl usage subscription --json --account=ID [--cached|--refresh]
 rl usage token        --json --account=ID [--report=all|key|activity|credits] [--days=1..30] [--cached|--refresh]
-rl usage local        --json [--since=YYYY-MM-DD|--all] [--until=YYYY-MM-DD] [--by=project|model|day|session|source] [--breakdown]
+rl usage local        --json [--since=YYYY-MM-DD|--all] [--until=YYYY-MM-DD] [--by=project|repo|model|day|session|source] [--breakdown]
 ```
 
 Without `--account`, `rl usage subscription` and `rl usage token` keep their earlier documents
@@ -809,6 +809,12 @@ wanting a period ending today passes today's UTC date, not its local one. `--all
 
 `cost` is present when some record in the row was priced; `cost_partial` when some was not; the
 five token fields only with `--breakdown`.
+
+A row's `key` follows `by`. For `project` it is the session's working directory. For `repo` it is
+the git remote of that directory's repository, normalized to `host/owner/name` (for example
+`github.com/nielsmadan/circus`); without a remote, the repository's root. A directory that is not
+in a repository, no longer exists, or whose git lookup failed keeps the directory itself, and a
+record with no working directory is `(unknown)`, as under `project`.
 
 ### Usage goldens
 

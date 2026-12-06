@@ -1,8 +1,10 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 from ringleader.commands import usage as usage_cmd
+from ringleader.gitinfo import GitLookupFailedError, GitProject
 from ringleader.usage.base import UsageRecord
 
 
@@ -619,3 +621,53 @@ def test_usage_paths_are_enumerated_and_visible_in_help(capsys):
     assert text.startswith("usage: rl data tokens ")
     assert "Commands:" not in text
     assert "--source" in text
+
+
+def _git(*args):
+    subprocess.run(["git", *args], check=True, capture_output=True)
+
+
+def test_by_repo_groups_directories_by_their_remote(fake_records, tmp_path, capsys):
+    circus, scratch, plain = tmp_path / "circus", tmp_path / "scratch", tmp_path / "plain"
+    _git("init", "-q", str(circus))
+    _git("-C", str(circus), "remote", "add", "origin", "git@github.com:nielsmadan/circus.git")
+    (circus / "app").mkdir()
+    _git("init", "-q", str(scratch))
+    plain.mkdir()
+    fake_records += [
+        _rec(project=str(circus), inp=1, out=0, cr=0, cw=0),
+        _rec(project=str(circus / "app"), inp=2, out=0, cr=0, cw=0),
+        _rec(project=str(scratch / "."), inp=4, out=0, cr=0, cw=0),
+        _rec(project=str(plain), inp=8, out=0, cr=0, cw=0),
+        _rec(project=str(tmp_path / "gone"), inp=16, out=0, cr=0, cw=0),
+        _rec(project=None, inp=32, out=0, cr=0, cw=0),
+    ]
+
+    usage_cmd.cmd_usage(["--all", "--by", "repo", "--json"])
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["by"] == "repo"
+    assert {r["key"]: r["tokens"] for r in out["rows"]} == {
+        "github.com/nielsmadan/circus": 3,
+        str(scratch.resolve()): 4,
+        str(plain): 8,
+        str(tmp_path / "gone"): 16,
+        "(unknown)": 32,
+    }
+
+
+def test_by_repo_looks_each_directory_up_once_and_survives_a_failed_lookup():
+    asked = []
+
+    def resolver(cwd):
+        asked.append(cwd)
+        if cwd == "/slow":
+            raise GitLookupFailedError(cwd)
+        return GitProject(root=cwd, remote=None, key=f"repo:{cwd}", label=cwd)
+
+    records = [_rec(project="/a"), _rec(project="/a"), _rec(project="/slow")]
+
+    key = usage_cmd._grouping("repo", records, resolver)
+
+    assert [key(r) for r in records] == ["repo:/a", "repo:/a", "/slow"]
+    assert sorted(asked) == ["/a", "/slow"]

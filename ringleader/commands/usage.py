@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from .. import gitinfo
 from ..paths import archive_root
 from ..usage import aggregate
 from ..usage.base import UsageReader, UsageRecord, WindowSnapshot, record_day, window_is_current
@@ -22,6 +23,27 @@ _KEYS = {
     "model": lambda r: r.model or "(unknown)",
     "source": lambda r: r.source,
 }
+_BY_CHOICES = sorted([*_KEYS, "repo"])
+
+
+def _repo_keys(
+    records: Iterable[UsageRecord], resolver: gitinfo.GitResolver
+) -> Callable[[UsageRecord], str]:
+    resolved = gitinfo.resolve_many((r.project for r in records if r.project), resolver)
+
+    def key(record: UsageRecord) -> str:
+        project = resolved.get(record.project) if record.project else None
+        return project.key if project else record.project or "(unknown)"
+
+    return key
+
+
+def _grouping(
+    by: str,
+    records: Sequence[UsageRecord],
+    resolver: gitinfo.GitResolver = gitinfo.lookup_git_project,
+) -> Callable[[UsageRecord], str]:
+    return _repo_keys(records, resolver) if by == "repo" else _KEYS[by]
 
 
 def _records_from(
@@ -501,7 +523,7 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
     ap.add_argument("--until", type=aggregate.parse_day)
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--archived", action="store_true")
-    ap.add_argument("--by", choices=sorted(_KEYS), default="project")
+    ap.add_argument("--by", choices=_BY_CHOICES, default="project")
     ap.add_argument("--breakdown", action="store_true")
     ap.add_argument("--limit", type=int, default=15)
     ap.add_argument("--json", action="store_true")
@@ -539,7 +561,7 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
         return 0
 
     per_day = aggregate.rollup(scoped, key=record_day)
-    rows = aggregate.rollup(scoped, key=_KEYS[args.by])
+    rows = aggregate.rollup(scoped, key=_grouping(args.by, scoped))
     total_tokens = sum(b.total for b in rows.values())
     total_cost = sum(b.cost for b in rows.values())
     priced = sum(b.priced_records for b in rows.values())
