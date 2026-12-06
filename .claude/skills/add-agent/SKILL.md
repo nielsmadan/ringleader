@@ -63,9 +63,9 @@ files over any write-up; droid's detailed third-party report gave a path that di
 Success: a facts list in which every item is either observed (with evidence) or marked
 unverified.
 
-### Step 3: Write the plan
+### Step 3: Present the plan
 
-Write `docs/plans/YYYY-MM-DD-<agent>-support.md` in the shape of the droid plan:
+Present the plan in the conversation, not as a file in the repo:
 
 - Goal, and the tiers in scope.
 - Verified facts.
@@ -123,7 +123,7 @@ Never run `rl prune --delete`, archive or delete against the real `~/.<agent>` s
 
 Follow the docs section of `references/integration-points.md`: the dated reference section, the
 summary-table column, every agent list and count, `PLAYBOOK.md` with `just sync-playbook`, and
-a `SMOKE.md` row. Mark the plan **Status: Complete** with the date.
+a `SMOKE.md` row.
 
 ## Examples
 
@@ -137,7 +137,7 @@ Actions:
 2. Verify: storage layout, `QWEN_HOME`, record shapes, subagent marker, CLI resume and fork
    verbs, token location, and any index in the binary. Mark a sandbox-denied cache as
    unverified.
-3. Write `docs/plans/2026-11-10-qwen-support.md`; the user approves it.
+3. Present the plan; the user approves it.
 4. Add `QWEN_HOME` to `AGENT_STORE_VARS`.
 5. Add `QwenSource` with `launches_sessions`, `filesystem_lifecycle` and `relocates_workspace`.
    Decline `applies_names`, since there is no rename record. Then the usage reader, then hooks
