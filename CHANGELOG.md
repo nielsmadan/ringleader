@@ -2,6 +2,20 @@
 
 User-facing changes to ringleader. While it is on `0.x`, a minor release may break things.
 
+## 0.6.0 - 2026-12-06
+
+### Features
+
+- Show live devin sessions
+- Scan devin sessions
+- Count devin usage
+- Group usage by git repository
+
+### Fixes
+
+- Keep scan notes out of triage and overview json
+- Update slimetrail to 0.2.0
+
 ## 0.5.0 - 2026-12-04
 
 ### Features
