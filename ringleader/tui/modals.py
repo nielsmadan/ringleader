@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
@@ -13,7 +14,14 @@ from textual.widgets import Input, Label, ListItem, ListView, OptionList
 
 from .. import fuzzytime
 from ..agents import source_of
-from ..resume import SessionAction, agent_name, forks_sessions, launchable_agents
+from ..launchers import Launcher
+from ..resume import (
+    SessionAction,
+    agent_name,
+    forks_sessions,
+    launch_executable,
+    launchable_agents,
+)
 from .keys import nav_bindings
 from .types import Clock
 
@@ -35,6 +43,7 @@ _BOX_CSS = """
 class AgentChoice:
     target: str
     action: SessionAction = "resume"
+    launcher: Launcher | None = None
 
 
 def agent_row_text(choice: AgentChoice, *, original: bool) -> Text:
@@ -43,7 +52,10 @@ def agent_row_text(choice: AgentChoice, *, original: bool) -> Text:
         suffix = "fork into new session"
     elif choice.action == "worktree":
         suffix = "fork into new worktree"
-    return Text(f"{agent_name(choice.target):<9} ({suffix})")
+    if choice.launcher is None:
+        return Text(f"{agent_name(choice.target):<9} ({suffix})")
+    command = shlex.join((launch_executable(choice.launcher.agent), *choice.launcher.args))
+    return Text.assemble(f"{choice.launcher.name:<9} ({suffix}) ", (command, "dim"))
 
 
 class AgentModal(ModalScreen[AgentChoice | None]):
@@ -65,9 +77,13 @@ class AgentModal(ModalScreen[AgentChoice | None]):
         height: auto;
         max-height: 100%;
     }}
+    #agents Label {{
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
+    }}
     """
 
-    def __init__(self, thread: dict[str, Any]) -> None:
+    def __init__(self, thread: dict[str, Any], launchers: Sequence[Launcher] = ()) -> None:
         super().__init__()
         self._source = source_of(thread)
         agents = launchable_agents()
@@ -77,7 +93,11 @@ class AgentModal(ModalScreen[AgentChoice | None]):
             else []
         )
         own = [AgentChoice(self._source), *forks] if self._source in agents else []
-        self._choices = [*own, *(AgentChoice(a) for a in agents if a != self._source)]
+        self._choices = [
+            *own,
+            *(AgentChoice(a) for a in agents if a != self._source),
+            *(AgentChoice(item.agent, launcher=item) for item in launchers),
+        ]
 
     def compose(self) -> ComposeResult:
         yield Grid(

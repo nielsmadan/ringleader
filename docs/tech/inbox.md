@@ -307,7 +307,10 @@ and runs as one `PruneOp` in batches.
 Resume, "triage with an agent" and "publish with an agent" end in an `ExitIntent`
 (`ResumeIntent` or `AgentHandoffIntent`), returned from `App.run()`. Only after the app has
 exited does `launch.run_intent` act: a resume goes through `cmd_resume` with the chosen `Choice`,
-exactly as `rl resume` would; a handoff checks the agent is installed and the directory exists,
+exactly as `rl resume` would, including a launcher picked from the agent menu (`InboxApp`
+parses `config.launchers` once, passes them to the hosted picker and `ask_resume_choice`, and
+toasts invalid entries when a resume menu opens; see
+[resume.md](resume.md#launchers-launcherspy)); a handoff checks the agent is installed and the directory exists,
 then `exec`s the agent's `launch_argv(prompt)` there. Publish-all runs in the common ancestor of
 the harvests' folders and asks first when that is `$HOME` or above.
 

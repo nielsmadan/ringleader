@@ -7,7 +7,8 @@ edits and deletes this state from the outside and therefore has to know what the
 Surveyed on 2026-08-15 against: Claude Code 2.1.232, codex-cli 0.147.0, opencode 1.18.15, pi 0.84.1.
 Facts below were verified against local state and CLI help unless marked *(unverified)*.
 
-OpenCode storage: verified 2026-08-31 against opencode 1.18.25.
+OpenCode storage: verified 2026-08-31 against opencode 1.18.25; the 2.x `session_v2` tables
+verified 2026-12-07 against opencode 2.4.5.
 
 Droid storage and CLI: verified 2026-09-23 against droid 0.218.2.
 
@@ -352,6 +353,13 @@ Commands: `opencode session list`, `opencode session delete <sessionID>`, `openc
 [sessionID] [--sanitize]`, `opencode import <file>`, `-c/--continue`, `-s/--session <id>`, and
 `--fork` (used with `--continue` or `--session`) to branch instead of appending. Sub-agent lineage is
 `parent_id`; archival is a timestamp column with no CLI verb exposed for it.
+
+OpenCode 2.x moved sessions to new tables (verified 2026-12-07 against opencode 2.4.5): a fresh
+database keeps them in `session_v2`, `session_message` and `session_part` and has no `session`
+table. The columns above describe the legacy `session` table, which is all ringleader's scanner
+reads, so sessions created after the move are not seen. Its CLI session commands also start a
+background managed service (`opencode service`) on a fixed port that outlives the call;
+`opencode session list --standalone` runs without it.
 
 Note: `opencode --help` crashes with `EEXIST … mkdir '~/.local/state/opencode'` in this sandbox;
 setting `XDG_STATE_HOME` to a writable path works around it.

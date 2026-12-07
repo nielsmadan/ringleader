@@ -77,6 +77,7 @@ def test_config_set_and_show_roundtrip(tmp_path):
         "memory_codex_sqlite_home": None,
         "memory_claude_trust_file": None,
         "session_filters": [],
+        "launchers": {},
         "inbox_keys": "vim",
         "usage_claude_auth": "env",
         "usage_codex_auth": "disabled",
@@ -445,3 +446,84 @@ def test_config_set_delete_after_keeps_compaction_off_for_a_legacy_short_retenti
     assert "archive.delete_after: 12mo" in r.stdout
     data = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert (data["archive_compact_after"], data["archive_delete_after"]) == ("0", "12mo")
+
+
+def test_config_launcher_add_list_and_remove(tmp_path):
+    env = _env(tmp_path)
+
+    r = _run("config", "launcher", "add", "pix", "pi", "--", "--provider", "openai", env=env)
+    assert (r.returncode, r.stdout) == (0, "added launcher pix: pi --provider openai\n")
+    data = json.loads((tmp_path / "ringleader" / "config.json").read_text(encoding="utf-8"))
+    assert data["launchers"] == {"pix": {"agent": "pi", "args": ["--provider", "openai"]}}
+
+    r = _run("config", "launcher", "list", env=env)
+    assert r.stdout == "pix: pi --provider openai\n"
+
+    r = _run("config", "launcher", "add", "pix", "pi", env=env)
+    assert (r.returncode, r.stderr) == (2, "rl config launcher add: 'pix' is already a launcher\n")
+
+    r = _run("config", "launcher", "remove", "pix", env=env)
+    assert (r.returncode, r.stdout) == (0, "removed launcher 'pix'\n")
+    r = _run("config", "launcher", "list", env=env)
+    assert r.stdout == "no launchers\n"
+
+
+def test_config_launcher_add_refuses_an_unknown_agent(tmp_path):
+    r = _run("config", "launcher", "add", "ed", "emacs", env=_env(tmp_path))
+    assert r.returncode == 2
+    assert "unknown agent 'emacs'" in r.stderr
+
+
+def test_config_launcher_lists_and_removes_an_invalid_entry(tmp_path):
+    env = _env(tmp_path)
+    path = tmp_path / "ringleader" / "config.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"launchers": {"bad": {"agent": "emacs"}}}), encoding="utf-8")
+
+    r = _run("config", "launcher", "list", env=env)
+    assert r.stdout.startswith("bad: invalid — launcher 'bad': unknown agent 'emacs'")
+
+    r = _run("config", "launcher", "remove", "bad", env=env)
+    assert (r.returncode, r.stdout) == (0, "removed launcher 'bad'\n")
+    assert json.loads(path.read_text(encoding="utf-8"))["launchers"] == {}
+
+
+def test_config_show_names_valid_launchers_and_the_invalid_ones(tmp_path):
+    env = _env(tmp_path)
+    path = tmp_path / "ringleader" / "config.json"
+    path.parent.mkdir(parents=True)
+    launchers = {"pix": {"agent": "pi"}, "bad": {"agent": "emacs"}}
+    path.write_text(json.dumps({"launchers": launchers}), encoding="utf-8")
+
+    line = next(
+        row for row in _run("config", "show", env=env).stdout.splitlines() if "launchers" in row
+    )
+    assert line.startswith("launchers: pix (invalid: launcher 'bad': unknown agent 'emacs'")
+
+
+def test_config_launcher_add_takes_the_args_without_a_separator(tmp_path):
+    r = _run(
+        "config", "launcher", "add", "cl-opus", "claude", "--model", "opus", env=_env(tmp_path)
+    )
+    assert (r.returncode, r.stdout) == (0, "added launcher cl-opus: claude --model opus\n")
+
+
+def test_config_launcher_reports_an_unknown_subcommand_and_a_short_add(tmp_path):
+    env = _env(tmp_path)
+    r = _run("config", "launcher", "frob", env=env)
+    assert (r.returncode, r.stderr) == (2, "rl config launcher: unknown subcommand 'frob'\n")
+    r = _run("config", "launcher", "add", "pix", env=env)
+    assert (r.returncode, r.stderr) == (
+        2,
+        "usage: rl config launcher add <name> <agent> [--] [args...]\n",
+    )
+
+
+def test_config_launcher_explains_launchers_that_are_not_an_object(tmp_path):
+    env = _env(tmp_path)
+    path = tmp_path / "ringleader" / "config.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"launchers": []}), encoding="utf-8")
+    r = _run("config", "launcher", "list", env=env)
+    assert r.returncode == 2
+    assert f'"launchers" in {path} must be an object' in r.stderr

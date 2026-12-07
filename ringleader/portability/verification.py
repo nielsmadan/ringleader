@@ -10,13 +10,14 @@ from typing import Any, Literal
 from ..stateio import atomic_write_bytes, registry_lock
 from .model import PreservationError
 
-Tier = Literal["model-request-capture", "cli-acceptance"]
+Tier = Literal["model-request-capture", "cli-acceptance", "user-override"]
+USER_OVERRIDE: Tier = "user-override"
 HARNESS_VERSION: dict[str, int] = {
-    "claude-code": 3,
-    "codex": 4,
-    "pi": 1,
-    "opencode": 2,
-    "droid": 2,
+    "claude-code": 4,
+    "codex": 5,
+    "pi": 2,
+    "opencode": 3,
+    "droid": 3,
 }
 TIERS: dict[str, Tier] = {
     "claude-code": "model-request-capture",
@@ -94,6 +95,8 @@ def load_verified(path: Path) -> tuple[VerificationRecord, ...]:
 
 
 def record_verified(path: Path, record: VerificationRecord) -> None:
+    if record.tier == USER_OVERRIDE:
+        raise PreservationError("a user override is never recorded as a verification")
     with registry_lock(path):
         kept = [
             item
@@ -106,7 +109,19 @@ def record_verified(path: Path, record: VerificationRecord) -> None:
 
 
 def local_versions(records: tuple[VerificationRecord, ...], agent: str) -> tuple[str, ...]:
-    return tuple(record.version for record in records if record.agent == agent)
+    return tuple(
+        record.version
+        for record in records
+        if record.agent == agent and record.tier != USER_OVERRIDE
+    )
+
+
+def overridden_versions(records: tuple[VerificationRecord, ...], agent: str) -> tuple[str, ...]:
+    return tuple(
+        record.version
+        for record in records
+        if record.agent == agent and record.tier == USER_OVERRIDE
+    )
 
 
 def local_schemas(records: tuple[VerificationRecord, ...], agent: str) -> dict[str, str]:

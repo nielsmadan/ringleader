@@ -42,6 +42,7 @@ from ringleader.portability.opencode_state import (
     insert,
     normalized_remote,
     resolve_project,
+    schema_fingerprint,
     schema_identity,
 )
 from ringleader.portability.verify.fixtures import opencode_conversation as shared_conversation
@@ -1279,3 +1280,10 @@ def test_legacy_schema_identity_still_usable_for_reuse_and_recovery(roots):
     assert adapter.registration_status(legacy) == "absent"
     assert adapter.register_stage(legacy, recover=True) is True
     assert adapter.registration_status(legacy) == "owned"
+
+
+def test_session_v2_storage_is_named_in_the_schema_refusal(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "opencode.db")) as connection:
+        connection.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY)")
+        with pytest.raises(PreservationError, match="keeps sessions in session_v2"):
+            schema_fingerprint(connection)

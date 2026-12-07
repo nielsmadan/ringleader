@@ -85,7 +85,10 @@ assert(providerResult.type === 'tool_result' && providerResult.tool_use_id === p
 assert(providerResult.content[1].source.data === process.env.SMOKE_IMAGE, 'provider tool image');
 assert(payload.messages[3].content[0].text === 'Final answer', 'provider answer order');
 const failed = await payloadFor(context.map(x => x.role === 'toolResult' ? {...x,isError:true} : x));
-assert(failed.messages[2].content[0].is_error === true && failed.messages[2].content[0].content[1].source.data === process.env.SMOKE_IMAGE, 'Pi failed tool image preserved');
+const [failedResult, caption, relocated] = failed.messages[2].content;
+// Pi 1.7 moves images out of an error tool result into blocks after the turn's results.
+const failedImage = Array.isArray(failedResult.content) ? failedResult.content[1] : caption?.text?.includes(failedResult.tool_use_id) && relocated;
+assert(failedResult.is_error === true && failedImage?.source?.data === process.env.SMOKE_IMAGE, 'Pi failed tool image preserved');
 const plainUser = {role:'user',content:'question',timestamp:1577934245000};
 const plainAssistant = {...historical[3]};
 for (const stopReason of ['aborted','error']) {

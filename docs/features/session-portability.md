@@ -33,7 +33,12 @@ effective recorded cwd; only a fork may name another workspace, which `rl resume
 - Each target version is pinned from upstream source research or self-verified on
   this machine (`rl doctor --verify-conversion`); an unknown, unverified version
   refuses with the command to run instead of converting silently against an
-  unproven writer. See [ADR 0013](../decisions/0013-native-conversion-behind-resume.md).
+  unproven writer. When an interactive `rl resume --to` (or "fork it here")
+  self-verification fails for Claude Code, Pi or Droid, rl asks whether to convert
+  anyway; yes converts once, labelled "not verified" in the stored warnings, and the
+  next conversion asks again. Codex and OpenCode, which register the session in the
+  agent's own database, are never offered this, nor is a run off a TTY or inside an
+  agent session. See [ADR 0013](../decisions/0013-native-conversion-behind-resume.md).
 - When a target cannot express a checkpoint natively — a foreign summary, an
   independent post-checkpoint context the writer has no slot for — it writes the
   checkpoint's model view as an ordinary stream instead of refusing, recorded as a

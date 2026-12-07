@@ -86,7 +86,8 @@ rl install             # skills, session-end hook, statusline capture
   ([benchmark](docs/tests/compaction/README.md)).
 - **Start** — `rl start <agent>` opens a fresh conversation in the current directory.
   Add `--worktree` for a separate checkout: native agent worktrees where supported,
-  or a persistent Git checkout for Pi.
+  or a persistent Git checkout for Pi. Name a saved launcher instead of the agent to start it
+  with extra flags (`rl config launcher add cl-opus claude --model opus`).
   → [Starting a fresh session](docs/user/cli.md#starting-a-fresh-session)
 - **Resume** — `rl resume` is one picker over every agent's sessions, filtered as you type.
   Pick one to resume it or fork a new session with that agent, in the right directory,
@@ -143,12 +144,13 @@ rl uninstall skills    # remove only what this tool created
 ## Commands
 
 ```sh
-rl start <agent>                    # fresh conversation here: claude, codex, droid, opencode, pi, cursor, devin
+rl start <agent>                    # fresh conversation here: claude, codex, droid, opencode, pi, cursor, devin, or a launcher
 rl start <agent> --worktree         # fresh conversation in a separate checkout
 rl resume [<query>]                 # TUI to re-enter a session, in its agent or another
 rl resume --last                    # re-enter the most recent session here, no picker
 rl resume --last --fork             # fork it into a new session with its own agent
 rl resume --last --worktree         # fork it into a separate checkout with its own agent
+rl resume --to <agent|launcher>     # continue it in another agent, or the same one with saved flags
 rl inbox [--read-only]              # the daily home TUI; bare `rl` in a terminal opens it
 rl roundup [--enrich all|recent|none] [--preview] [--yes] # refresh + sweep + prune (deletes) + enrich, plan first
 rl overview [<selector>] [--json]   # the view; project rollup by default
@@ -175,6 +177,7 @@ rl data presence status [--json]    # is live-session presence wired up
 rl workspace move <old> <new>       # move a checkout without stranding its sessions
 rl shell init zsh                   # the rl shell function: lets rl resume cd your shell
 rl config show | set <key> <value>  # the AI engine, retention, label model
+rl config launcher add <name> <agent> [--] [args]  # an agent plus saved flags, for rl start and --to
 ```
 
 A `<selector>` is a git-project label (`ringleader`) or a cwd path — **not** a session id.
@@ -204,7 +207,8 @@ Targets are Claude Code, Codex, OpenCode, Pi, and Droid. Each converts when its
 installed version is either pinned from upstream research or self-verified on
 this machine — `rl doctor --verify-conversion [AGENT]`, a one-time offline check
 that `rl resume --to` also runs itself, interactively, the first time it needs an
-unverified target. Codex/OpenCode require initialized compatible databases;
+unverified target. If that check fails for Claude Code, Pi or Droid, an interactive
+`rl resume --to` asks whether to convert anyway; the answer is never saved. Codex/OpenCode require initialized compatible databases;
 OpenCode also requires supported explicit model configuration, and its native
 runtime request construction remains unverified (CLI-acceptance tier only).
 Ordinary sessions with unsupported context, compaction, tools, or attachments

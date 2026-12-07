@@ -75,7 +75,8 @@ class Client:
         )
         for directory in ("home", "store", "cwd", "config", "cache", "tmp", "data", "state"):
             (base / directory).mkdir(parents=True, exist_ok=True)
-        config = "[analytics]\nenabled=false\n"
+        config = 'model_provider="smoke"\n' if url else ""
+        config += "[analytics]\nenabled=false\n"
         if url:
             config += (
                 f'\n[model_providers.smoke]\nname="smoke"\nbase_url="{url}"\nwire_api="responses"\n'
@@ -481,8 +482,27 @@ def _model_body(capture: Capture) -> dict[str, Any]:
         raw = subprocess.run(
             ["zstd", "-d", "-c"], input=raw, capture_output=True, check=True
         ).stdout
-    body: dict[str, Any] = json.loads(raw)
-    return body
+    return with_base_instructions(json.loads(raw))
+
+
+# Codex 0.172 sends base instructions as a leading developer message instead of `instructions`.
+def with_base_instructions(body: dict[str, Any]) -> dict[str, Any]:
+    if "instructions" in body:
+        return body
+    items = body.get("input")
+    if not isinstance(items, list) or not items:
+        raise VerificationFailed("self-verification failed: model request carries no input items")
+    first, *rest = items
+    content = first.get("content")
+    require(
+        first.get("type") == "message"
+        and first.get("role") == "developer"
+        and isinstance(content, list)
+        and len(content) == 1
+        and content[0].get("type") == "input_text",
+        "base instructions lead the model request",
+    )
+    return {**body, "instructions": content[0]["text"], "input": rest}
 
 
 def verify_native_sources(executable: str, base: Path, target: Candidate) -> None:

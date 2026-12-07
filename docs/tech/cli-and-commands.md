@@ -78,7 +78,7 @@ The `usage` and `config` handlers dispatch on `argv[0]` inside their modules. `u
 `local`, `subscription`, `token` and the legacy `session`, `windows` and `export` aliases.
 `usage.SUBCOMMANDS` enumerates the inventory, including `local session`, `local windows` and
 `local export` as explicit suffixes because `command_paths()` expands it one level.
-`config.SUBCOMMANDS` lists `show`, `set` and `filter`.
+`config.SUBCOMMANDS` is `tuple(_ACTIONS)`: `show`, `set`, `filter`, `launcher` and `connect`.
 
 ## Key entry points
 

@@ -1,6 +1,7 @@
 # Native session portability profiles
 
-Measured on 2026-09-22, extended 2026-10-08 with self-verification and Droid. These are deep
+Measured on 2026-09-22, extended 2026-10-08 with self-verification and Droid, and re-verified
+2026-12-07 against newer agent versions. These are deep
 portability adapters, separate from the cheap discovery `Source` implementations. Staging
 returns owned bytes and writes nothing. Native publication and CLI commands are implemented
 separately.
@@ -43,8 +44,9 @@ git root, which breaks destination-instruction assertions — and runs with disp
 HOME/XDG/config/cache/state/TMP/cwd roots and an allowlisted environment: no inherited
 authentication, hooks, extensions, or project files.
 
-Measured 2026-10-08 on this machine: Claude Code 2.1.294, Codex 0.161.0, Pi 1.0.1,
-OpenCode 1.18.33, and Droid 0.228.0 each self-verify (none matched a pinned version).
+Verified 2026-12-07 on this machine: Claude Code 2.1.337, Codex 0.174.0, Pi 1.8.0 and
+Droid 1.28.0 each self-verify (none matched a pinned version); OpenCode 2.4.5 refuses, because it
+keeps sessions in a table this adapter cannot write (see OpenCode below).
 
 ## Roots and subprocess contracts
 
@@ -74,7 +76,7 @@ provider requests or real tool execution occur.
 ## Claude Code
 
 Self-verified writer: pinned known-good versions `2.1.278` and `2.1.283`; any other installed
-version (2.1.294, measured here) self-verifies via `rl doctor --verify-conversion claude-code`
+version (2.1.337, verified 2026-12-07) self-verifies via `rl doctor --verify-conversion claude-code`
 before conversion — see Self-verification above. The reader supports the verified JSONL parent
 graph independently of installed CLI version. The official reference is
 [`claude-agent-sdk-python` v0.2.156](https://github.com/anthropics/claude-agent-sdk-python/tree/v0.2.156),
@@ -163,7 +165,7 @@ before the writer restores the canonical `logicalParentUuid` reference.
 ## Pi
 
 Self-verified writer: pinned known-good versions `0.85.1` and `0.87.1`; any other installed
-version (1.0.1, measured here) self-verifies first — see Self-verification above. The v3 session
+version (1.8.0, verified 2026-12-07) self-verifies first — see Self-verification above. The v3 session
 format is required regardless of version. References are the originally pinned package
 `@earendil-works/pi-coding-agent@0.85.1` (the design's source of record for the format;
 behavior at newer self-verified versions is proven by the harness itself, not re-read from
@@ -309,7 +311,9 @@ roles/text, instructions, tool names/arguments/pairing/error flags and exact ima
 bytes/MIME. Positive provider image blocks have native schema fields only.
 Negative fixtures prove the CLI drops failed-result images and the adapter refuses
 them. Each request receives HTTP400 from the local mock; subprocess exit1 is
-expected capture completion, not API success or model inference.
+expected capture completion, not API success or model inference. Claude Code 2.1.337 retries
+that 400 itself and sends three requests per case (verified 2026-12-07); the harness accepts
+any number of requests as long as every retry carries the same messages as the first.
 
 Isolation uses `--bare`, `CLAUDE_CODE_SIMPLE=1`, disabled nonessential traffic and
 official marketplace auto-install, loopback `ANTHROPIC_BASE_URL`, a fake API key,
@@ -334,6 +338,10 @@ context through `convertToLlm`. `transformMessages` and the installed Anthropic
 provider's `onPayload` callback independently capture full/checkpoint payloads,
 throwing before transport. Text/tools/arguments/pairs/errors/images/order and native
 launch arguments pass, including both successful and failed-result images.
+Pi 1.7 and later moves a failed tool result's images out of the `tool_result` into blocks after
+the turn's tool results, behind a caption `Images from the error result of tool call <id>
+(<tool>):`, and the result text says `(image attached after the tool results)` (verified
+2026-12-07 against Pi 1.8.0); the harness accepts the image in either place.
 Negative probes reproduce ignored embedded `retainedTail`, dropped aborted/error
 turns, discarded assistant images, and synthetic results after interrupted tools.
 Historical timestamps and the Pi picker recency limitation are asserted separately.
@@ -378,7 +386,7 @@ stores afterward. These fault hooks are Python test inputs, not CLI flags.
 ## Codex
 
 Self-verified writer: pinned known-good versions `0.155.1` and `0.157.0`; any other installed
-version (0.161.0, measured here) self-verifies first — see Self-verification above, including
+version (0.174.0, verified 2026-12-07) self-verifies first — see Self-verification above, including
 the gated `state_5.sqlite` schema identity recorded alongside the version. The reader recognizes
 legacy JSONL independently of the installed executable. References are pinned to [Codex rust-v0.155.1](https://github.com/openai/codex/tree/rust-v0.155.1/codex-rs):
 `protocol/src/{models,protocol,dynamic_tools,items}.rs`,
@@ -389,6 +397,15 @@ Source snapshots read the rollout and native `session_index.jsonl` together unde
 stability checks. The latest matching name row overrides transcript annotations;
 that selected title participates in reuse identity. Unrelated name-index changes
 do not invalidate an otherwise unchanged source snapshot.
+
+Codex 0.172 and later refuses to resume a thread under a model provider other than the one it
+was saved with (verified 2026-12-07 against Codex 0.174.0). The writer therefore stamps
+`model_provider` in `session_meta` and the state-db row from the target's
+`$CODEX_HOME/config.toml`: the selected `profile`'s `model_provider`, else the top-level
+`model_provider`, else `openai`. Only that file is read, not project or system config layers. A
+non-default provider is part of the target configuration, so it enters the conversion's reuse
+key and the pre-publish drift check: a conversion made under another provider is not reused, and
+`rl resume --to codex` converts afresh after a provider switch.
 
 Visible `event_msg` history and model `response_item` context are independent.
 Function/custom call kinds, arguments, paired full outputs, embedded image bytes,
@@ -591,7 +608,21 @@ No inherited credentials, hooks, extensions, external inference or tool executio
 are used. The run validates app-server views/model requests; interactive TUI
 rendering is not separately exercised.
 
+The self-verification harness makes its loopback mock the isolated home's default
+`model_provider`, since Codex 0.172 and later will not resume a thread under another provider.
+Codex 0.172 and later also sends base instructions as a leading `developer` input message with
+one `input_text` block instead of the request's `instructions` field (verified 2026-12-07
+against Codex 0.174.0); the oracle accepts either form.
+
 ## OpenCode 1.18.30–1.18.33 (structural schema gate; CLI-acceptance self-verified)
+
+OpenCode 2.x is not a supported target (verified 2026-12-07 against OpenCode 2.4.5). It keeps
+sessions in `session_v2`, `session_message` and `session_part`, and a fresh database has no
+`session` table at all, so the schema gate refuses conversion to it with "OpenCode SQLite schema
+lacks table session: this OpenCode keeps sessions in session_v2, which ringleader cannot write
+yet". Its `--version` prints `opencode v2.4.5`, which the harness accepts. Its CLI session
+commands start a background managed service on a fixed port that outlives the call, so the
+harness passes `--standalone` to `session list` whenever `opencode session --help` offers it.
 
 The `opencode-1.18.30-v1` adapter targets the legacy `session`/`message`/`part`
 graph in an already initialized native `opencode.db`. The pinned sources are
@@ -802,7 +833,7 @@ actual resumed provider request construction remain unverified.
 ## Droid
 
 Self-verified writer: no version is pinned from upstream research; every installed version
-(0.228.0, measured here) self-verifies via `rl doctor --verify-conversion droid` before
+(1.28.0, verified 2026-12-07) self-verifies via `rl doctor --verify-conversion droid` before
 conversion — see Self-verification above. References are droid 0.228.0's own
 `src/services/sessionJsonl.ts` and offline `/v1/messages` captures of `droid exec --fork`; there
 is no public source checkout to pin against.
@@ -828,15 +859,22 @@ machine's store, plain-UUID interrupt markers ("Request interrupted by user") an
 carried as hidden user-role text. A tool call left unanswered when a later
 message arrives, or answered out of order, fails to import (`"Droid tool call was answered after
 an intervening message; cannot import safely"`); a call whose result was dropped entirely reads
-back as droid's own synthetic cancellation text (`"Error: Tool execution was cancelled"`), not a
-fabricated error.
+back as droid's own synthetic result for it, `"Error: Tool execution was interrupted"` with
+`is_error` true. Droid 1.28.0 sends exactly that (verified 2026-12-07); older droid sent
+`"Error: Tool execution was cancelled"` as a non-error result.
 
 Two compaction kinds are native-expressible and round-trip exactly: `llm_summary` (droid's own
 model-written recap) and `provider_switch_serialization` (its model-provider-compatibility
 serialization, confirmed to replay correctly). Each requires its summary message to carry
 droid's literal wrapper text — a fixed prefix/suffix the reader strips and the writer
 regenerates — plus a contiguous preceding retained tail; writing recovers the kind from the
-wrapper text and fails (`CheckpointShape`) if it does not match either one. Any other
+wrapper text and fails (`CheckpointShape`) if it does not match either one. Droid 1.28.0 changed
+the `llm_summary` wrapper (verified 2026-12-07): it now reads "You summarized the conversation
+thus far earlier in this session, as follows:" around a `<summary>` block, closing with
+"IMPORTANT: You wrote this summary earlier in this session. …", where older droid said "A
+previous instance of Droid has summarized the conversation thus far as follows:" and "This
+summary was created by a previous instance of Droid." The writer emits the 1.28.0 form and the
+reader accepts both. Any other
 checkpoint — a foreign agent's summary, or one that does not carry droid's own wrapper — is
 flattened to an ordinary stream instead of refused, the same model-view rule as every other
 writer. Opaque content (another agent's untranslatable payload) is rejected outright; it must
@@ -856,15 +894,17 @@ not Claude Code's.
 uv run rl doctor --verify-conversion droid --verified /absolute/new/verified-targets.json
 ```
 
-The harness stages a representative conversation (plain, a failed tool result, a cancelled
-unanswered call, each compaction kind, and a foreign/model-view summary) into a disposable
+The harness stages a representative conversation (plain, a failed tool result, a call
+whose result was dropped, each compaction kind, and a foreign/model-view summary) into a disposable
 `~/.factory`-shaped store with a seeded owner session, then runs `droid exec --fork <id> -m
 custom:<mock-model> OFFLINE_CAPTURE_ONLY` against a loopback HTTP mock that returns HTTP 400
 before any inference. It asserts the single captured `/v1/messages` request: role order, the
 historical instruction and image content, tool call/result pairing and error flags, the
-cancellation text, hidden `llm_only` context replayed in place, and the native summary wrapper
-for each compaction kind, then checks `droid exec` never starts Factory's login flow and that
+synthetic result for the dropped call, hidden `llm_only` context replayed in place, and the
+native summary wrapper for each compaction kind, then checks `droid exec` never starts Factory's login flow and that
 the staged file bytes are untouched. No external inference and no real tool execution occur.
+For the dropped call and the `llm_summary` wrapper it accepts either droid's 1.28.0 form or the
+older one, so the same harness passes on both sides of that change.
 
 ## Limits
 
@@ -885,7 +925,7 @@ on the journal being present until a human or `rl data transaction` acts on it.
 
 ## Final pairwise conversion sweep
 
-Measured 2026-10-08 against the self-verified versions above: Claude Code 2.1.294, Codex
+Measured 2026-10-08 against the versions that self-verified then: Claude Code 2.1.294, Codex
 0.161.0, Pi 1.0.1, OpenCode 1.18.33, Droid 0.228.0. `scripts/conversion-sweep.py --source
 <agent> --all-targets` dry-run-converts every eligible real local session (most recent 200 each
 for Claude Code and Codex, every available session for Pi, OpenCode, and Droid) against every

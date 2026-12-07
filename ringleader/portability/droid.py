@@ -39,7 +39,7 @@ from .model import (
     validate,
 )
 from .snapshot import SourceSnapshot, snapshot_files
-from .verification import VerificationRecord, local_versions
+from .verification import VerificationRecord, local_versions, overridden_versions
 from .versions import check_version
 
 SESSION_VERSION = 2
@@ -56,10 +56,17 @@ PROFILE = FormatProfile(
 LLM_SUMMARY = "llm_summary"
 PROVIDER_SWITCH = "provider_switch_serialization"
 LLM_PREFIX = (
+    "You summarized the conversation thus far earlier in this session, as follows:\n\n<summary>\n"
+)
+LLM_SUFFIX = (
+    "\n</summary>\n\nIMPORTANT: You wrote this summary earlier in this session. "
+    "Files referenced in the summary may not be available until you explicitly view them again."
+)
+OLDER_LLM_PREFIX = (
     "A previous instance of Droid has summarized the conversation thus far as follows:\n\n"
     "<summary>\n"
 )
-LLM_SUFFIX = (
+OLDER_LLM_SUFFIX = (
     "\n</summary>\n\nIMPORTANT: This summary was created by a previous instance of Droid. "
     "Files referenced in the summary may not be available until you explicitly view them again."
 )
@@ -71,7 +78,8 @@ SWITCH_SUFFIX = (
     "\n\nWhen making tool calls, always use your native tool calling schema — do not "
     "replicate the text format shown in the transcript above."
 )
-CANCELLED = "Error: Tool execution was cancelled"
+INTERRUPTED = "Error: Tool execution was interrupted"
+OLDER_INTERRUPTED = "Error: Tool execution was cancelled"
 # id prefixes of droid's regenerated injections: session context, system reminders, todo nags
 BOOTSTRAP_PREFIXES = ("context-", "__internal__system-reminder__", "todo-stale-", "todo-suggest-")
 ANSWERED_LATER = "Droid tool call was answered after an intervening message; cannot import safely"
@@ -128,13 +136,18 @@ def summary_text(kind: str, text: str) -> str:
     return f"{SWITCH_PREFIX}{fence}text\n{text}\n{fence}{SWITCH_SUFFIX}"
 
 
+def older_summary_text(text: str) -> str:
+    return OLDER_LLM_PREFIX + text + OLDER_LLM_SUFFIX
+
+
 def parse_summary(text: str) -> tuple[str, str]:
-    if (
-        text.startswith(LLM_PREFIX)
-        and text.endswith(LLM_SUFFIX)
-        and len(text) >= len(LLM_PREFIX) + len(LLM_SUFFIX)
-    ):
-        return LLM_SUMMARY, text[len(LLM_PREFIX) : -len(LLM_SUFFIX)]
+    for prefix, suffix in ((LLM_PREFIX, LLM_SUFFIX), (OLDER_LLM_PREFIX, OLDER_LLM_SUFFIX)):
+        if (
+            text.startswith(prefix)
+            and text.endswith(suffix)
+            and len(text) >= len(prefix) + len(suffix)
+        ):
+            return LLM_SUMMARY, text[len(prefix) : -len(suffix)]
     match = re.fullmatch(
         re.escape(SWITCH_PREFIX) + r"(`{3,})text\n(.*)\n\1" + re.escape(SWITCH_SUFFIX),
         text,
@@ -289,7 +302,7 @@ class _Reader:
             Message(
                 f"cancelled-{call}",
                 "tool",
-                (ToolResult(call, (Text(CANCELLED),), False),),
+                (ToolResult(call, (Text(INTERRUPTED),), True),),
                 provenance,
                 timestamp=native.timestamp(row.get("timestamp"), provenance),
             )
@@ -517,6 +530,7 @@ class DroidAdapter:
     ) -> None:
         self.executable = executable
         self.verified = local_versions(verified, "droid")
+        self.overridden = overridden_versions(verified, "droid")
 
     def inspect_source(self, request: SourceRequest) -> Compatibility:
         try:
@@ -543,7 +557,12 @@ class DroidAdapter:
         compatibility = native.version_compatibility(
             "Droid writer",
             PROFILE,
-            check_version(output if result.returncode == 0 else "", PINNED, self.verified),
+            check_version(
+                output if result.returncode == 0 else "",
+                PINNED,
+                local=self.verified,
+                overridden=self.overridden,
+            ),
             output,
         )
         if not compatibility.supported:

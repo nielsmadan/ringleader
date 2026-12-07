@@ -5,7 +5,7 @@ import os
 import queue
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +38,14 @@ def require(condition: object, label: str) -> None:
 def require_equal(actual: object, expected: object, label: str) -> None:
     if actual != expected:
         detail = repr({"expected": expected, "actual": actual})
+        if len(detail) > REPR_LIMIT:
+            detail = detail[:REPR_LIMIT] + "..."
+        raise VerificationFailed(f"self-verification failed: {label}: {detail}")
+
+
+def require_one_of(actual: object, accepted: Sequence[object], label: str) -> None:
+    if actual not in accepted:
+        detail = repr({"accepted": list(accepted), "actual": actual})
         if len(detail) > REPR_LIMIT:
             detail = detail[:REPR_LIMIT] + "..."
         raise VerificationFailed(f"self-verification failed: {label}: {detail}")

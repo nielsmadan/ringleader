@@ -35,6 +35,7 @@ from ringleader.portability.serialization import encode_value
 from ringleader.portability.service import ConversionService
 from ringleader.portability.verification import (
     HARNESS_VERSION,
+    USER_OVERRIDE,
     VerificationRecord,
     harness_inputs,
     load_verified,
@@ -86,10 +87,11 @@ def test_parse_version_reads_dotted_numbers():
     assert parse_version("2.1.278") == (2, 1, 278)
     assert parse_version(" v0.85.1\n") == (0, 85, 1)
     assert parse_version("2.1.278 (Claude Code)") is None
+    assert parse_version("opencode v2.4.5") is None
 
 
 def test_check_version_accepts_pinned_without_warning():
-    verdict = check_version("2.1.283", ("2.1.278", "2.1.283"), ())
+    verdict = check_version("2.1.283", ("2.1.278", "2.1.283"))
     assert (verdict.accepted, verdict.basis, verdict.message) == (
         True,
         "2.1.283",
@@ -98,7 +100,7 @@ def test_check_version_accepts_pinned_without_warning():
 
 
 def test_check_version_accepts_local_with_a_message():
-    verdict = check_version("2.1.293", ("2.1.278",), ("2.1.293",))
+    verdict = check_version("2.1.293", ("2.1.278",), local=("2.1.293",))
     assert (verdict.accepted, verdict.basis, verdict.needs_verification) == (
         True,
         "2.1.293",
@@ -108,7 +110,7 @@ def test_check_version_accepts_local_with_a_message():
 
 
 def test_check_version_unknown_needs_verification():
-    verdict = check_version("2.1.300", ("2.1.278",), ("2.1.293",))
+    verdict = check_version("2.1.300", ("2.1.278",), local=("2.1.293",))
     assert (verdict.accepted, verdict.needs_verification) == (False, True)
     assert verdict.message == (
         "2.1.300 is not a verified version (verified: 2.1.278, 2.1.293); it needs self-verification"
@@ -116,7 +118,7 @@ def test_check_version_unknown_needs_verification():
 
 
 def test_check_version_unparseable_cannot_be_verified():
-    verdict = check_version("command not found", ("2.1.278",), ())
+    verdict = check_version("command not found", ("2.1.278",))
     assert (verdict.accepted, verdict.needs_verification) == (False, False)
     assert verdict.message == "unrecognised version 'command not found'"
 
@@ -516,3 +518,28 @@ def test_verification_records_never_import_the_harnesses_they_record():
     imported = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     # the harnesses import these records, so importing them back is a cycle
     assert {module for module in imported if module.partition(".")[0] == "verify"} == set()
+
+
+@pytest.mark.parametrize(
+    ("adapter", "unknown", "agent", "label"),
+    [
+        (ClaudeAdapter, "2.1.299 (Claude Code)", "claude-code", "Claude"),
+        (PiAdapter, "1.4.0", "pi", "Pi"),
+    ],
+)
+def test_a_user_override_lets_the_writer_accept_its_version_and_says_so(
+    tmp_path, adapter, unknown, agent, label
+):
+    version = unknown.split()[0]
+    override = replace(record(agent, version), tier=USER_OVERRIDE)
+    accepted = adapter(verified=(override,)).inspect_target(roots(tmp_path), VersionRunner(unknown))
+    assert accepted.supported
+    reason = "self-verification failed; converting anyway at the user's request"
+    assert accepted.warnings == (f"{label} writer {version} not verified ({reason})",)
+
+
+def test_a_user_override_is_never_recorded_as_a_verification(tmp_path):
+    path = tmp_path / "verified.json"
+    with pytest.raises(PreservationError, match="never recorded"):
+        record_verified(path, replace(record("pi", "1.4.0"), tier=USER_OVERRIDE))
+    assert load_verified(path) == ()

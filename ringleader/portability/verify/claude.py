@@ -184,9 +184,20 @@ def _request(
         result.returncode == 1 and "offline capture complete" in result.stdout,
         f"claude exits on the mock's HTTP 400 ({label}, exit {result.returncode})",
     )
-    require_equal(len(bodies), 1, f"one model request ({label})")
-    require(bodies[0]["path"].startswith("/v1/messages"), "request reaches /v1/messages")
+    return retried_messages(bodies, label)
+
+
+def retried_messages(bodies: list[dict[str, Any]], label: str) -> list[dict[str, Any]]:
+    require(bodies, f"a model request ({label})")
+    require(
+        all(body["path"].startswith("/v1/messages") for body in bodies),
+        "request reaches /v1/messages",
+    )
     messages: list[dict[str, Any]] = bodies[0]["body"]["messages"]
+    require(
+        all(body["body"]["messages"] == messages for body in bodies[1:]),
+        f"client retries resend the same messages ({label}, {len(bodies)} requests)",
+    )
     return messages
 
 
@@ -519,7 +530,9 @@ def native_case(original: Conversation, compact: bool, executable: str, base: Pa
     compare(original, adapter.read_stage(stage), adapter.normalizations(PROFILE))
     for variant in VARIANTS:
         capture_case(stage, compact, executable, base / variant, variant)
-    launch = adapter.launch_request(identity, roots)
+    # the success-image capture left the staged transcript, unchanged, where launch looks for it
+    published = replace(isolated_roots(base / VARIANTS[0]), cwd=roots.cwd)
+    launch = adapter.launch_request(identity, published)
     require_equal(launch.argv[:3], (executable, "--resume", identity.native_id), "launch argv")
     require_equal(launch.argv[3], "--model", "launch names the configured model")
     require_equal(launch.cwd, roots.cwd, "launch cwd")

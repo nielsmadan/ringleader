@@ -26,6 +26,14 @@ FAILED = "✖"
 Report = Callable[[str], None]
 
 
+class RecordingFailed(PreservationError):
+    pass
+
+
+class HarnessFailed(PreservationError):
+    pass
+
+
 class NotInstalled(PreservationError):
     def __init__(self, executable: str) -> None:
         super().__init__(f"{executable} is not installed; cannot self-verify it")
@@ -97,14 +105,14 @@ def verify_and_record(
             evidence = preserve_evidence(verified, agent, Path(workdir))
             suffix = f" (evidence kept at {evidence})" if evidence else ""
             report(f"{FAILED} {name}: {exc}{suffix}")
-            raise
+            raise HarnessFailed(str(exc)) from exc
     try:
         record_verified(verified, record)
-    except PreservationError as exc:
+    except (PreservationError, OSError) as exc:
         report(
             f"{FAILED} {name} {record.version}: verified ({record.tier}) but "
             f"failed to record in {verified}: {exc}"
         )
-        raise
+        raise RecordingFailed(str(exc)) from exc
     report(f"{PASSED} {name} {record.version}: verified ({record.tier}); recorded in {verified}")
     return record

@@ -5,6 +5,7 @@ import shlex
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -24,12 +25,28 @@ from .service import (
     ConversionService,
     PreparedConversion,
 )
-from .verification import load_verified
-from .verify.workflow import Report, verify_and_record
+from .verification import (
+    HARNESS_VERSION,
+    USER_OVERRIDE,
+    VerificationRecord,
+    harness_inputs,
+    load_verified,
+)
+from .verify.workflow import HarnessFailed, Report, verify_and_record
 
 Outcome = Literal["converted", "reused", "forked", "refused", "would-convert", "would-verify"]
 _ERRORS = (OSError, ValueError, RuntimeError, TypeError, LookupError, AttributeError)
 _REFUSALS = (PreservationError, OSError)
+_UNKNOWN_VERSION = "(unknown version)"
+
+type ConfirmUnverified = Callable[[str, str], bool]
+
+
+@dataclass(frozen=True)
+class _Ready:
+    worker: ConversionService
+    prepared: PreparedConversion
+    overridden: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,9 +71,9 @@ class _Paths:
     verified: Path
 
 
-def _service(paths: _Paths) -> ConversionService:
+def _service(paths: _Paths, extra: tuple[VerificationRecord, ...] = ()) -> ConversionService:
     return ConversionService(
-        builtin_adapters(load_verified(paths.verified)),
+        builtin_adapters((*load_verified(paths.verified), *extra)),
         ProbeRunner(),
         registry_path=paths.registry,
         operations_path=paths.operations,
@@ -88,13 +105,26 @@ def _recovery(paths: _Paths, operation_id: str) -> str:
     return f"transaction {operation_id}; finish it with `{resume}` or undo it with `{rollback}`"
 
 
-def _failure(paths: _Paths, target: str, error: Exception, operation_id: str | None) -> str:
+def _failure(
+    paths: _Paths,
+    target: str,
+    error: Exception,
+    operation_id: str | None,
+    *,
+    overridden: bool = False,
+) -> str:
     where = (
         _recovery(paths, operation_id)
         if operation_id
         else f"inspect `rl data transaction list --operations {shlex.quote(str(paths.operations))}`"
     )
-    return f"native conversion to {display_agent(target)} failed: {error}; {where}"
+    note = (
+        "; this conversion skipped self-verification, so finishing it needs that agent "
+        "verified first: roll it back, or rerun rl resume and convert anyway again"
+        if overridden and operation_id
+        else ""
+    )
+    return f"native conversion to {display_agent(target)} failed: {error}; {where}{note}"
 
 
 def _operation_id(worker: ConversionService, key: str, before: frozenset[str]) -> str | None:
@@ -111,9 +141,9 @@ def _installed_version(executable: str, agent: str) -> str:
     try:
         result = native.probe_version(executable, agent, ProbeRunner())
     except (OSError, subprocess.SubprocessError, KeyError):
-        return "(unknown version)"
+        return _UNKNOWN_VERSION
     match = re.search(r"\d+(?:\.\d+)+", result.stdout.decode(errors="replace"))
-    return match.group(0) if match else "(unknown version)"
+    return match.group(0) if match else _UNKNOWN_VERSION
 
 
 def _would_verify(worker: ConversionService, target: str) -> NativeResume:
@@ -213,7 +243,11 @@ def _attempt[T](target: str, action: Callable[[], T]) -> T | NativeResume:
 
 
 def _publish(
-    worker: ConversionService, prepared: PreparedConversion, paths: _Paths
+    worker: ConversionService,
+    prepared: PreparedConversion,
+    paths: _Paths,
+    *,
+    overridden: bool = False,
 ) -> ConversionResult:
     before = frozenset(worker.store.ids())
     try:
@@ -221,8 +255,9 @@ def _publish(
     except (*_ERRORS, subprocess.SubprocessError) as exc:
         key = prepared.artifacts.key()
         target = prepared.target.agent
+        operation = _operation_id(worker, key, before)
         raise ConversionFailure(
-            _failure(paths, target, exc, _operation_id(worker, key, before))
+            _failure(paths, target, exc, operation, overridden=overridden)
         ) from exc
 
 
@@ -268,6 +303,39 @@ def _preview(
     return NativeResume("reused", result.target, planned, None, result.diagnostics)
 
 
+def _override_record(agent: str, version: str, now: datetime) -> VerificationRecord:
+    return VerificationRecord(
+        agent,
+        version,
+        HARNESS_VERSION[agent],
+        USER_OVERRIDE,
+        now.isoformat(timespec="seconds"),
+        inputs=harness_inputs(),
+    )
+
+
+def _without_verification(
+    worker: ConversionService,
+    request_for: _RequestFor,
+    target: str,
+    paths: _Paths,
+    refusal: NativeResume,
+    confirm: ConfirmUnverified | None,
+) -> _Ready | NativeResume:
+    # Codex and OpenCode register into the agent's own database, so they never skip verification
+    if confirm is None or worker.adapters.get(target).registration is not None:
+        return refusal
+    version = _installed_version(worker.adapters.verifier(target).executable, target)
+    if version == _UNKNOWN_VERSION or not confirm(target, version):
+        return refusal
+
+    def prepared() -> _Ready:
+        fresh = _service(paths, (_override_record(target, version, datetime.now(UTC)),))
+        return _Ready(fresh, _prepare(fresh, request_for(fresh)), overridden=True)
+
+    return _attempt(target, prepared)
+
+
 def _prepare_or_verify(  # noqa: PLR0913
     worker: ConversionService,
     request_for: _RequestFor,
@@ -277,9 +345,10 @@ def _prepare_or_verify(  # noqa: PLR0913
     dry_run: bool,
     allow_verify: bool,
     report: Report,
-) -> tuple[ConversionService, PreparedConversion] | NativeResume:
+    confirm_unverified: ConfirmUnverified | None,
+) -> _Ready | NativeResume:
     try:
-        return worker, _prepare(worker, request_for(worker))
+        return _Ready(worker, _prepare(worker, request_for(worker)))
     except NeedsVerification as exc:
         if dry_run:
             return _attempt(target, lambda: _would_verify(worker, target))
@@ -292,10 +361,20 @@ def _prepare_or_verify(  # noqa: PLR0913
     except _ERRORS as exc:
         raise _unexpected(target, exc) from exc
 
-    def verified() -> tuple[ConversionService, PreparedConversion]:
+    try:
         verify_and_record(worker.adapters, target, paths.verified, report)
+    except HarnessFailed as exc:
+        return _without_verification(
+            worker, request_for, target, paths, _refused(str(exc)), confirm_unverified
+        )
+    except (PreservationError, OSError) as exc:
+        return _refused(str(exc))
+    except _ERRORS as exc:
+        raise _unexpected(target, exc) from exc
+
+    def verified() -> _Ready:
         fresh = _service(paths)
-        return fresh, _prepare(fresh, request_for(fresh))
+        return _Ready(fresh, _prepare(fresh, request_for(fresh)))
 
     return _attempt(target, verified)
 
@@ -324,6 +403,7 @@ def _publish_new(  # noqa: PLR0913
     dry_run: bool,
     allow_verify: bool,
     report: Report,
+    confirm_unverified: ConfirmUnverified | None,
 ) -> _Published | NativeResume:
     ready = _prepare_or_verify(
         worker,
@@ -333,16 +413,17 @@ def _publish_new(  # noqa: PLR0913
         dry_run=dry_run,
         allow_verify=allow_verify,
         report=report,
+        confirm_unverified=confirm_unverified,
     )
     if isinstance(ready, NativeResume):
         return ready
-    worker, prepared = ready
+    worker, prepared = ready.worker, ready.prepared
     if dry_run:
         return _preview(worker, source, prepared, paths)
     refusal = _attempt(target, lambda: _validate(worker, target, cwd))
     if isinstance(refusal, NativeResume):
         return refusal
-    return worker, prepared, _publish(worker, prepared, paths)
+    return worker, prepared, _publish(worker, prepared, paths, overridden=ready.overridden)
 
 
 def native_resume(  # noqa: PLR0913
@@ -356,6 +437,7 @@ def native_resume(  # noqa: PLR0913
     allow_verify: bool,
     report: Report,
     strict: bool = False,
+    confirm_unverified: ConfirmUnverified | None = None,
 ) -> NativeResume:
     paths = _Paths(registry_path, operations_path, verified_path)
     started = _worker(paths, target_agent)
@@ -375,6 +457,7 @@ def native_resume(  # noqa: PLR0913
         dry_run=dry_run,
         allow_verify=allow_verify,
         report=report,
+        confirm_unverified=confirm_unverified,
     )
     if isinstance(published, NativeResume):
         return published
@@ -406,6 +489,7 @@ def native_fork(  # noqa: PLR0913
     allow_verify: bool,
     report: Report,
     strict: bool = False,
+    confirm_unverified: ConfirmUnverified | None = None,
 ) -> NativeResume:
     paths = _Paths(registry_path, operations_path, verified_path)
     started = _worker(paths, source.identity.agent)
@@ -424,10 +508,15 @@ def native_fork(  # noqa: PLR0913
         dry_run=dry_run,
         allow_verify=allow_verify,
         report=report,
+        confirm_unverified=confirm_unverified,
     )
     if isinstance(published, NativeResume):
         return published
     worker, _, result = published
     return NativeResume(
-        "forked", result.target, _launch(worker, result, paths), None, result.diagnostics
+        "forked",
+        result.target,
+        _launch(worker, result, paths),
+        None,
+        result.diagnostics,
     )

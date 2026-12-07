@@ -289,3 +289,78 @@ def test_cancel_reports_only_relevant_retained_resources(repo, capsys, in_worktr
         assert "is retained" in message
     else:
         assert message == "rl-start: cancelled\n"
+
+
+def test_start_with_a_launcher_adds_its_args(tmp_path, monkeypatch):
+    from ringleader.config import Config, save_config
+
+    save_config(Config(launchers={"pix": {"agent": "pi", "args": ["--model", "gpt-6.2-sol:max"]}}))
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    assert (
+        cmd_start(
+            ["pix"],
+            runner=lambda argv, cwd: calls.append((argv, cwd)) or 0,
+            which=lambda _: "/bin/agent",
+        )
+        == 0
+    )
+    assert calls == [(("pi", "--model", "gpt-6.2-sol:max"), str(tmp_path))]
+
+
+def test_start_with_an_invalid_launcher_config_still_starts_an_agent(tmp_path, monkeypatch, capsys):
+    from ringleader.config import Config, save_config
+
+    save_config(Config(launchers={"bad": {"agent": "emacs"}}))
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    assert cmd_start(["pi"], runner=lambda argv, cwd: calls.append(argv) or 0, which=str) == 0
+    assert calls == [("pi",)]
+    assert "ignoring launcher 'bad'" in capsys.readouterr().err
+
+
+def test_a_launcher_dry_run_shows_its_args(tmp_path, monkeypatch, capsys):
+    from ringleader.config import Config, save_config
+
+    save_config(Config(launchers={"pix": {"agent": "pi", "args": ["--model", "gpt-6.2-sol:max"]}}))
+    monkeypatch.chdir(tmp_path)
+    assert (
+        cmd_start(["pix", "--dry-run"], runner=lambda *_: pytest.fail("launched"), which=str) == 0
+    )
+    assert "argv: pi --model gpt-6.2-sol:max" in capsys.readouterr().out
+
+
+def test_a_launcher_worktree_start_keeps_its_args(repo, monkeypatch):
+    from ringleader.config import Config, save_config
+
+    save_config(Config(launchers={"cl-opus": {"agent": "claude", "args": ["--model", "opus"]}}))
+    launches = []
+    prepare = worktrees.prepare
+    monkeypatch.setattr(
+        worktrees, "prepare", lambda value: prepare(value, run=lambda *_a, **_k: "--worktree")
+    )
+    assert (
+        cmd_start(
+            ["cl-opus", "--worktree"],
+            runner=lambda argv, cwd: launches.append(argv) or 0,
+            which=lambda _: "/bin/agent",
+        )
+        == 0
+    )
+    assert launches == [("claude", "--worktree", "--model", "opus")]
+
+
+@pytest.mark.parametrize("document", ["{", "[]", '{"ai_command_prefix": 5}'])
+def test_an_unreadable_config_still_starts_an_agent(tmp_path, monkeypatch, capsys, document):
+    from ringleader import paths
+
+    paths.config_path().parent.mkdir(parents=True, exist_ok=True)
+    paths.config_path().write_text(document)
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    assert cmd_start(["pi"], runner=lambda argv, cwd: calls.append(argv) or 0, which=str) == 0
+    assert calls == [("pi",)]
+    assert "ignoring all launchers: cannot read" in capsys.readouterr().err

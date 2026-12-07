@@ -5,7 +5,8 @@ import time
 from pathlib import Path
 
 import pytest
-from ringleader.portability.verify.codex import Client, client
+from ringleader.portability.verify.claude import retried_messages
+from ringleader.portability.verify.codex import Client, client, with_base_instructions
 from ringleader.portability.verify.common import VerificationFailed, require_outside_checkout
 
 FAKE_CODEX = """#!/usr/bin/env python3
@@ -112,3 +113,51 @@ def test_require_outside_checkout_refuses_a_path_inside_a_git_tree(tmp_path):
         require_outside_checkout(inside)
     outside = tmp_path / "scratch" / "verify"
     assert require_outside_checkout(outside) == outside.resolve()
+
+
+def _messages_request(text):
+    return {
+        "path": "/v1/messages?beta=true",
+        "body": {"messages": [{"role": "user", "content": text}]},
+    }
+
+
+def test_claude_retries_of_the_same_request_count_as_one_capture():
+    bodies = [_messages_request("hi"), _messages_request("hi"), _messages_request("hi")]
+    assert retried_messages(bodies, "native") == [{"role": "user", "content": "hi"}]
+
+
+def test_claude_retries_that_change_the_messages_fail_verification():
+    with pytest.raises(VerificationFailed, match="client retries resend the same messages"):
+        retried_messages([_messages_request("hi"), _messages_request("bye")], "native")
+
+
+def _developer(text):
+    return {
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": text}],
+    }
+
+
+def test_codex_base_instructions_are_read_from_a_leading_developer_message():
+    prompt = {"type": "message", "role": "user", "content": []}
+    body = {"model": "m", "input": [_developer("BASE"), prompt]}
+    assert with_base_instructions(body) == {"model": "m", "instructions": "BASE", "input": [prompt]}
+
+
+def test_codex_top_level_instructions_are_kept_as_sent():
+    body = {"instructions": "BASE", "input": [_developer("history")]}
+    assert with_base_instructions(body) == body
+
+
+def test_codex_request_without_base_instructions_fails_verification():
+    with pytest.raises(VerificationFailed, match="base instructions lead the model request"):
+        with_base_instructions({"input": [{"type": "message", "role": "user", "content": []}]})
+
+
+def test_opencode_runs_a_private_server_when_the_cli_offers_one():
+    from ringleader.portability.verify.opencode import standalone_flags
+
+    assert standalone_flags("  --standalone   Run with a private server") == ("--standalone",)
+    assert standalone_flags("  --format string") == ()

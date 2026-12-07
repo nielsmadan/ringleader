@@ -21,6 +21,7 @@ from textual.widgets.option_list import Option
 
 from .. import contract, overview, refresh, registry, resume, scanner
 from ..agents import source_of
+from ..launchers import Launcher
 from ..presence import SETUP_COMMAND, PresenceClient
 from ..resume import Haystack, Placement, Scope, SessionAction, agent_name, launchable_agents
 from ..sources.base import WorkspaceRelocatingSource
@@ -74,6 +75,7 @@ class Choice:
     action: SessionAction = "resume"
     name: str | None = None
     placement: Placement = "there"
+    launcher: Launcher | None = None
 
 
 type Where = Literal["there", "follow", "move-here", "fork-here"]
@@ -288,13 +290,14 @@ async def _ask_agent(  # noqa: PLR0913 -- the flow ask_resume_choice hands on
     threads: tuple[dict[str, Any], ...],
     pool: Sequence[dict[str, Any]],
     placement: Literal["there", "follow"],
+    launchers: Sequence[Launcher],
 ) -> Choice | None:
     choice = (
         AgentChoice(source_of(thread), action)
         if action is not None
         else AgentChoice(target)
         if target
-        else await screen.app.push_screen_wait(AgentModal(thread))
+        else await screen.app.push_screen_wait(AgentModal(thread, launchers))
     )
     if choice is None:
         return None
@@ -317,6 +320,7 @@ async def _ask_agent(  # noqa: PLR0913 -- the flow ask_resume_choice hands on
         confirmed=confirmed,
         name=name or None,
         placement=placement,
+        launcher=choice.launcher,
     )
 
 
@@ -331,6 +335,7 @@ async def ask_resume_choice(  # noqa: PLR0913 -- known is the picker's registry 
     known: Sequence[dict[str, Any]] = (),
     action: SessionAction | None = None,
     shell_wrapped: bool = False,
+    launchers: Sequence[Launcher] = (),
 ) -> Choice | None:
     pool = known or threads
     where: Where = "there"
@@ -355,6 +360,7 @@ async def ask_resume_choice(  # noqa: PLR0913 -- known is the picker's registry 
         threads=threads,
         pool=pool,
         placement=where,
+        launchers=launchers,
     )
 
 
@@ -408,9 +414,11 @@ class PickerScreen(Screen[Choice | None]):
         initial: dict[str, Any] | None = None,
         filter_delay: float = FILTER_DELAY,
         shell_wrapped: bool = False,
+        launchers: Sequence[Launcher] = (),
     ) -> None:
         super().__init__()
         self._shell_wrapped = shell_wrapped
+        self._launchers = tuple(launchers)
         self._initial = initial
         self._filter_delay = filter_delay
         self._filter_timer: Timer | None = None
@@ -762,6 +770,7 @@ class PickerScreen(Screen[Choice | None]):
             known=cast(list[dict[str, Any]], self._reg.get("threads") or []),
             action=self._requested_action,
             shell_wrapped=self._shell_wrapped,
+            launchers=self._launchers,
         )
         if choice is not None and self._alive():
             self.dismiss(choice)
@@ -793,6 +802,7 @@ class PickerApp(App[Choice | None]):
         now: Clock | None = None,
         filter_delay: float = FILTER_DELAY,
         shell_wrapped: bool = False,
+        launchers: Sequence[Launcher] = (),
     ) -> None:
         super().__init__()
         self._picker = PickerScreen(
@@ -810,6 +820,7 @@ class PickerApp(App[Choice | None]):
             now=now,
             filter_delay=filter_delay,
             shell_wrapped=shell_wrapped,
+            launchers=launchers,
         )
 
     def on_mount(self) -> None:

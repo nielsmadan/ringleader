@@ -45,7 +45,7 @@ from .model import (
     validate,
 )
 from .snapshot import SourceSnapshot, snapshot_files
-from .verification import VerificationRecord, local_versions
+from .verification import VerificationRecord, local_versions, overridden_versions
 from .versions import check_version
 
 MAX_SLUG_LENGTH = 200
@@ -838,6 +838,7 @@ class ClaudeAdapter:
     ) -> None:
         self.executable = executable
         self.verified = local_versions(verified, "claude-code")
+        self.overridden = overridden_versions(verified, "claude-code")
 
     def inspect_source(self, request: SourceRequest) -> Compatibility:
         try:
@@ -863,7 +864,10 @@ class ClaudeAdapter:
             "Claude writer",
             PROFILE,
             check_version(
-                cli_version(output) if result.returncode == 0 else "", PINNED, self.verified
+                cli_version(output) if result.returncode == 0 else "",
+                PINNED,
+                local=self.verified,
+                overridden=self.overridden,
             ),
             output,
         )

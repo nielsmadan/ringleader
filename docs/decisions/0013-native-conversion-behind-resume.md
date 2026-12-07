@@ -104,3 +104,12 @@ for staying current without a code change.
 cases — failing to convert at a rate well above what a working tool should accept, with no
 better alternative than the lossier Markdown handoff anyway. Explicit, bounded, recorded loss is
 the better trade.
+
+*Amended 2026-12-07:* a target whose self-verification harness fails may be converted anyway
+after an interactive confirmation. This is offered only for agents that register into no
+database of their own (Claude Code, Pi, Droid): a Codex or OpenCode conversion writes a
+registration row into the agent's own database, so an unproven writer there still refuses. It
+is never offered off a TTY or inside an agent session, so neither a script nor an agent driving
+`rl` can answer it. The consent is an in-memory `user-override` verification record, never
+persisted to `verified-targets.json`, so every new conversion asks again, and the writer labels
+the result "not verified" in the conversion's stored warnings.

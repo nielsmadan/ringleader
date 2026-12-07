@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 from ringleader import export, paths, resume, scanner, slug
 from ringleader.commands import resume as resume_cmd
+from ringleader.config import Config, save_config
+from ringleader.launchers import Launcher
 from ringleader.picker.app import Choice
 from ringleader.portability.capabilities import RunRequest
 from ringleader.portability.model import Identity
@@ -2418,3 +2420,121 @@ def test_a_qualified_and_a_prefix_query_reach_the_digest(tmp_path):
         runner = Runner()
         assert _run([query, "--registry", reg], runner=runner) == 0
         assert f"Read {digest}: a digest of an earlier" in runner.argv[-1]
+
+
+# --- configured launchers ------------------------------------------------------
+
+PIX_ARGS = ("--provider", "openai", "--model", "gpt-6.2-sol:max")
+PIX = Launcher("pix", "pi", PIX_ARGS)
+
+
+@pytest.fixture
+def pix():
+    save_config(Config(launchers={"pix": {"agent": "pi", "args": list(PIX_ARGS)}}))
+
+
+def test_to_a_launcher_resumes_its_agents_session_with_the_extra_args(tmp_path, pix):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111", source="pi"))
+    runner = Runner()
+
+    assert _run(["aaa111", "--to", "pix", "--registry", reg], runner=runner) == 0
+    assert runner.argv == ("pi", "--session", "aaa111", *PIX_ARGS)
+
+
+def test_a_markdown_handoff_to_a_launcher_keeps_the_prompt_last(tmp_path, pix):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    runner = Runner()
+
+    assert _run(["aaa111", "--to", "pix", "--markdown", "--registry", reg], runner=runner) == 0
+    assert runner.argv[:6] == ("pi", *PIX_ARGS, "--")
+    assert str(_handoffs()[0]) in runner.argv[-1]
+
+
+def test_a_native_conversion_to_a_launcher_launches_with_the_extra_args(tmp_path, pix, no_tty):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    request = RunRequest(("pi", "--session", "t-1"), tmp_path, ())
+    native = Native(_outcome(tmp_path, "converted", target=Identity("pi", "t-1"), launch=request))
+    launches = Launches()
+
+    assert _convert(["aaa111", "--to", "pix", "--registry", reg], native, launch=launches) == 0
+    assert native.calls[0]["target"] == "pi"
+    assert [item.argv for item in launches.requests] == [("pi", "--session", "t-1", *PIX_ARGS)]
+
+
+def test_a_native_dry_run_to_a_launcher_prints_the_extra_args(tmp_path, pix, capsys):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    request = RunRequest(("pi", "--session", "t-1"), tmp_path, ())
+    native = Native(_outcome(tmp_path, "reused", target=Identity("pi", "t-1"), launch=request))
+
+    assert _convert(["aaa111", "--to", "pix", "--dry-run", "--registry", reg], native) == 0
+    assert (
+        "argv: pi --session t-1 --provider openai --model gpt-6.2-sol:max"
+        in capsys.readouterr().out
+    )
+
+
+def test_a_launcher_picked_in_the_menu_adds_its_args(tmp_path, pix):
+    thread = _session(tmp_path, "aaa111", source="pi")
+    reg = _registry(tmp_path, thread)
+    picker = Picker(Choice(thread=thread, target="pi", launcher=PIX))
+    runner = Runner()
+
+    assert _run(["--all", "--registry", reg], runner=runner, picker=picker) == 0
+    assert runner.argv == ("pi", "--session", "aaa111", *PIX_ARGS)
+
+
+def test_an_unknown_to_lists_the_configured_launchers_too(tmp_path, pix, capsys):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+
+    assert _run(["aaa111", "--to", "emacs", "--registry", reg]) == 1
+    assert capsys.readouterr().err.rstrip().endswith("; launchers: pix")
+
+
+def test_an_invalid_launcher_config_is_reported_and_plain_resume_still_works(tmp_path, capsys):
+    save_config(Config(launchers={"pix": {"agent": "emacs"}}))
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    runner = Runner()
+
+    assert _run(["aaa111", "--registry", reg], runner=runner) == 0
+    assert runner.argv == ("claude", "--resume", "aaa111")
+    assert "ignoring launcher 'pix': unknown agent 'emacs'" in capsys.readouterr().err
+
+
+def test_a_new_native_conversion_dry_run_names_the_launcher_args(tmp_path, pix, capsys):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    native = Native(_outcome(tmp_path, "would-convert", target=None, launch=None))
+
+    assert _convert(["aaa111", "--to", "pix", "--dry-run", "--registry", reg], native) == 0
+    assert "launcher args: --provider openai --model gpt-6.2-sol:max" in capsys.readouterr().out
+
+
+def test_a_terminal_resume_lets_a_failed_self_verification_be_overridden(tmp_path, tty):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    native = Native(_outcome(tmp_path, "converted"))
+
+    assert _convert(["aaa111", "--to", "codex", "--registry", reg], native) == 0
+    assert native.calls[0]["confirm_unverified"] is resume_cmd._confirm_unverified
+
+
+@pytest.mark.parametrize("inside_agent", [False, True])
+def test_no_override_is_offered_off_a_terminal_or_inside_an_agent(
+    tmp_path, monkeypatch, inside_agent
+):
+    monkeypatch.setattr(resume_cmd, "_interactive", lambda: inside_agent)
+    if inside_agent:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    native = Native(_outcome(tmp_path, "converted"))
+
+    assert _convert(["aaa111", "--to", "codex", "--registry", reg], native) == 0
+    assert native.calls[0]["confirm_unverified"] is None
+
+
+def test_a_markdown_handoff_to_a_claude_launcher_keeps_the_prompt_last(tmp_path):
+    save_config(Config(launchers={"cl-opus": {"agent": "claude", "args": ["--model", "opus"]}}))
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111", source="pi"))
+    runner = Runner()
+
+    assert _run(["aaa111", "--to", "cl-opus", "--markdown", "--registry", reg], runner=runner) == 0
+    assert runner.argv[:3] == ("claude", "--model", "opus")
+    assert str(_handoffs()[0]) in runner.argv[3]

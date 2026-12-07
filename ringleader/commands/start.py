@@ -9,20 +9,24 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
-from .. import resume, scanner, worktrees
+from .. import launchers, resume, scanner, worktrees
 from ..agents import canonical_agent, display_agent
 from ..launch import Runner, exec_agent
 from ..sources.base import SessionLaunchingSource
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(configured: tuple[launchers.Launcher, ...]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rl start",
         description="Start a fresh conversation, optionally in a new worktree.",
     )
     sources = resume.launchable_agents()
     agents = sorted({*sources, *(display_agent(a) for a in sources)})
-    parser.add_argument("agent", choices=agents, help="agent to launch in the current directory")
+    parser.add_argument(
+        "agent",
+        choices=[*agents, *(item.name for item in configured)],
+        help="agent or configured launcher to start in the current directory",
+    )
     parser.add_argument(
         "--worktree",
         action="store_true",
@@ -64,18 +68,24 @@ def cmd_start(
     runner: Runner | None = None,
     which: Callable[[str], str | None] | None = None,
 ) -> int:
-    parser = _parser()
+    configured, problems = resume.saved_launchers()
+    for problem in problems:
+        print(f"rl-start: {problem}", file=sys.stderr)
+    parser = _parser(configured)
     if not argv:
         parser.print_help()
         return 0
     args = parser.parse_args(argv)
+    chosen = launchers.named(configured, args.agent)
+    extra = chosen.args if chosen else ()
     value: worktrees.WorktreePlan | None = None
     prepared: worktrees.PreparedWorktree | None = None
     try:
-        source = scanner.source_by_name(canonical_agent(args.agent))
+        agent = chosen.agent if chosen else canonical_agent(args.agent)
+        source = scanner.source_by_name(agent)
         if not scanner.supports(source, "launches_sessions", SessionLaunchingSource):
             raise worktrees.WorktreeError(f"{args.agent} cannot launch sessions")
-        command = source.launch_argv()
+        command = launchers.with_args(source.launch_argv(), extra)
         cwd = Path(os.getcwd())
         absent = (which or shutil.which)(command[0]) is None
         if absent and not args.dry_run:
@@ -86,12 +96,14 @@ def cmd_start(
             else None
         )
         if args.dry_run:
-            _preview(value.argv if value else command, cwd, value, absent)
+            _preview(
+                launchers.with_args(value.argv, extra) if value else command, cwd, value, absent
+            )
             return 0
         if value:
             print(f"Preparing worktree with {value.owner}…", file=sys.stderr, flush=True)
             prepared = worktrees.prepare(value)
-            command, cwd = prepared.argv, prepared.cwd
+            command, cwd = launchers.with_args(prepared.argv, extra), prepared.cwd
             print(f"Worktree owner: {value.owner}", file=sys.stderr, flush=True)
             if value.destination:
                 print(

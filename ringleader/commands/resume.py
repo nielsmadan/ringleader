@@ -17,12 +17,14 @@ from uuid import uuid4
 from .. import (
     export,
     gitinfo,
+    launchers,
     paths,
     refresh,
     registry,
     relocation,
     resume,
     scanner,
+    session_env,
     shell,
     worktrees,
 )
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
     from ..picker.app import Choice
     from ..portability.capabilities import RunRequest
     from ..portability.model import Identity
-    from ..portability.native_resume import NativeResume
+    from ..portability.native_resume import ConfirmUnverified, NativeResume
     from ..portability.native_resume import native_fork as _published_fork
     from ..portability.selection import SelectedSession
 
@@ -66,6 +68,7 @@ class NativeForker(Protocol):
         allow_verify: bool,
         report: Callable[[str], None],
         strict: bool = False,
+        confirm_unverified: ConfirmUnverified | None = None,
     ) -> NativeResume: ...
 
 
@@ -91,6 +94,7 @@ class _PickerOptions:
     persist: bool = True
     action: SessionAction | None = None
     shell_wrapped: bool = False
+    launchers: tuple[launchers.Launcher, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,7 @@ class _Pick:
     name: str | None = None
     placement: Placement = "there"
     digest: Path | None = None
+    launcher: launchers.Launcher | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,7 @@ class _Plan:
     action: SessionAction = "resume"
     placement: Placement = "there"
     name: str | None = None
+    launcher_args: tuple[str, ...] = ()
 
 
 def _launchable(source_name: str) -> SessionLaunchingSource | None:
@@ -193,6 +199,7 @@ def _run_picker(
         persist=options.persist,
         action=options.action,
         shell_wrapped=options.shell_wrapped,
+        launchers=options.launchers,
     ).run()
 
 
@@ -222,9 +229,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--to",
-        metavar="AGENT",
-        help="continue in this agent instead of its own: converts the session natively, "
-        "and asks before falling back to a Markdown handoff",
+        metavar="AGENT|LAUNCHER",
+        help="continue in this agent or configured launcher instead of its own: converts the "
+        "session natively, and asks before falling back to a Markdown handoff",
     )
     ap.add_argument(
         "--markdown",
@@ -264,13 +271,33 @@ def _scope(args: argparse.Namespace) -> Scope:
     return Scope.RECURSIVE if args.recursive else Scope.CWD
 
 
-def _requested_target(value: str | None) -> str | None:
+def _requested_target(
+    value: str | None, configured: Sequence[launchers.Launcher]
+) -> tuple[str | None, launchers.Launcher | None]:
     if value is None:
-        return None
+        return None, None
+    chosen = launchers.named(configured, value)
+    if chosen is not None:
+        return chosen.agent, chosen
     agents = _agents()
     if value not in agents:
-        raise _Abort(f"unknown agent '{value}' — pick one of {', '.join(agents)}")
-    return resume.source_name(value)
+        names = ", ".join(agents)
+        if configured:
+            names += f"; launchers: {', '.join(item.name for item in configured)}"
+        raise _Abort(f"unknown agent or launcher '{value}' — pick one of {names}")
+    return resume.source_name(value), None
+
+
+def _launched_with(plan: _Plan, launcher: launchers.Launcher | None, *, prompted: bool) -> _Plan:
+    if launcher is None:
+        return plan
+    if launcher.agent != plan.target:
+        raise _Abort(
+            f"launcher {launcher.name} starts {resume.agent_name(launcher.agent)}, "
+            f"not {resume.agent_name(plan.target)}"
+        )
+    argv = launchers.with_args(plan.argv, launcher.args, prompted=prompted)
+    return replace(plan, argv=argv, launcher_args=launcher.args)
 
 
 def _eligible_threads(threads: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -453,6 +480,7 @@ def _choose(
         action=choice.action,
         name=choice.name,
         placement=choice.placement,
+        launcher=choice.launcher,
     )
 
 
@@ -638,6 +666,19 @@ def _ask(question: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def _confirm_unverified(agent: str, version: str) -> bool:
+    return _ask(
+        f"Self-verification of {resume.agent_name(agent)} {version} failed. Convert to it anyway?"
+    )
+
+
+def _unverified_confirmer() -> ConfirmUnverified | None:
+    # an agent driving rl through a pty must never answer a failed safety check
+    if _interactive() and session_env.current_session() is None:
+        return _confirm_unverified
+    return None
+
+
 def _permitted(plan: _Plan, probe: Presence) -> bool:
     """Concurrent writers to the same transcript require confirmation."""
     if (
@@ -693,7 +734,10 @@ def _report_native(plan: _Plan, outcome: NativeResume, *, absent: str | None) ->
     for warning in outcome.warnings:
         print(f"  warning: {warning}")
     if outcome.launch is not None:
-        print(f"  argv: {shlex.join(outcome.launch.argv)}")
+        argv = launchers.with_args(outcome.launch.argv, plan.launcher_args)
+        print(f"  argv: {shlex.join(argv)}")
+    elif plan.launcher_args:
+        print(f"  launcher args: {shlex.join(plan.launcher_args)}")
     if outcome.outcome == "refused":
         print(f"  fallback argv: {shlex.join(plan.argv)}")
         print(f"  fallback would write: {plan.transcript}")
@@ -759,13 +803,20 @@ def _selected(thread: dict[str, Any]) -> SelectedSession:
 
 
 def _launch_published(
-    args: argparse.Namespace, outcome: NativeResume, launch: Launch, *, what: str, kept: str
+    args: argparse.Namespace,
+    outcome: NativeResume,
+    launch: Launch,
+    *,
+    what: str,
+    kept: str,
+    launcher_args: Sequence[str] = (),
 ) -> int:
     from ..portability.model import PreservationError  # noqa: PLC0415
 
     target, request = outcome.target, outcome.launch
     if target is None or request is None:
         return _fail(f"{what} produced nothing to launch")
+    request = replace(request, argv=launchers.with_args(request.argv, launcher_args))
     for warning in outcome.warnings:
         print(f"rl-resume: {warning}", file=sys.stderr)
     sys.stdout.flush()
@@ -822,6 +873,7 @@ def _native(args: argparse.Namespace, plan: _Plan, absent: str | None, seams: _S
             verified_path=Path(args.verified),
             dry_run=args.dry_run,
             allow_verify=_interactive(),
+            confirm_unverified=_unverified_confirmer(),
             report=_progress,
             strict=args.strict,
         )
@@ -843,7 +895,12 @@ def _native(args: argparse.Namespace, plan: _Plan, absent: str | None, seams: _S
         print("not resumed", file=sys.stderr)
         return 0
     return _launch_published(
-        args, outcome, seams.launch, what=f"native conversion to {agent}", kept="target"
+        args,
+        outcome,
+        seams.launch,
+        what=f"native conversion to {agent}",
+        kept="target",
+        launcher_args=plan.launcher_args,
     )
 
 
@@ -909,6 +966,7 @@ def _fork_here(args: argparse.Namespace, plan: _Plan, absent: str | None, seams:
             verified_path=Path(args.verified),
             dry_run=args.dry_run,
             allow_verify=_interactive(),
+            confirm_unverified=_unverified_confirmer(),
             report=_progress,
             strict=args.strict,
         )
@@ -932,14 +990,17 @@ def _place_here(args: argparse.Namespace, plan: _Plan, absent: str | None, seams
 
 
 def _resolve(
-    args: argparse.Namespace, picker: Picker, refreshers: tuple[ScopedRefresher, Refresher]
+    args: argparse.Namespace,
+    picker: Picker,
+    refreshers: tuple[ScopedRefresher, Refresher],
+    configured: Sequence[launchers.Launcher] = (),
 ) -> _Plan | None:
     forking = "--worktree" if args.worktree else "--fork" if args.fork else None
     if forking and (args.to or args.markdown):
         raise _Abort(
             f"{forking} forks in the original agent; it cannot be combined with --to or --markdown"
         )
-    requested = _requested_target(args.to)
+    requested, launcher = _requested_target(args.to, configured)
     if args.last:
         _progress("Loading session registry…")
     reg = registry.load_registry(args.registry)
@@ -952,7 +1013,9 @@ def _resolve(
     if args.worktree or args.fork:
         action: SessionAction = "worktree" if args.worktree else "fork"
         pick = replace(pick, action=action, target=source_of(pick.thread))
-    return _plan(pick, requested or pick.target or source_of(pick.thread), cwd)
+    plan = _plan(pick, requested or pick.target or source_of(pick.thread), cwd)
+    prompted = plan.transcript is not None or pick.digest is not None
+    return _launched_with(plan, pick.launcher or launcher, prompted=prompted)
 
 
 def _remember_worktree_fork(path: str, plan: _Plan, session_id: str, cwd: Path) -> None:
@@ -1109,6 +1172,9 @@ def cmd_resume(  # noqa: PLR0913 -- injection points the suite drives
             registry_path, now_iso, cwd=root, recursive=recursive, persist=not args.dry_run
         )
 
+    configured, problems = resume.saved_launchers()
+    for problem in problems:
+        print(f"rl-resume: {problem}", file=sys.stderr)
     try:
         plan = _resolve(
             args,
@@ -1119,9 +1185,11 @@ def cmd_resume(  # noqa: PLR0913 -- injection points the suite drives
                     persist=not args.dry_run,
                     action="worktree" if args.worktree else "fork" if args.fork else None,
                     shell_wrapped=cwd_file is not None,
+                    launchers=configured,
                 ),
             ),
             (scoper or _scan_scope, refresher or _scan),
+            configured,
         )
         if plan is None:
             return 0

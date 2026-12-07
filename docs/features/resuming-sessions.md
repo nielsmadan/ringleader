@@ -6,7 +6,8 @@ in its own agent or another one.
 ## Starting fresh
 
 `rl start <agent> [--worktree] [--dry-run]` requires an explicit agent: `claude` (or
-`claude-code`), `codex`, `droid`, `opencode`, `pi`, `cursor`, or `devin`. No arguments prints help. It launches
+`claude-code`), `codex`, `droid`, `opencode`, `pi`, `cursor`, or `devin`, or the name of a
+configured [launcher](#launchers). No arguments prints help. It launches
 from the current directory with no history or opening prompt, and has no picker or
 pass-through flags. It neither scans nor writes the registry. Plain launch needs no Git
 checkout; the agent binary must be on `PATH`.
@@ -248,7 +249,10 @@ genuinely continues it (the same mechanism as `rl session convert`/`fork`). A pr
 converted target that's still active is reopened, as long as the source has not moved on
 since; one that was archived or deleted is forked again, and later resumes reopen that fork. If the target agent's installed version has never been verified on this machine, the
 first use self-verifies it offline (`rl doctor --verify-conversion`), which takes about a minute
-and only happens interactively.
+and only happens interactively. If that check fails for Claude Code, Pi or Droid, rl asks
+whether to convert anyway; the conversion is then labelled not verified, and the next one asks
+again. The question never comes off a TTY, inside an agent session, or for Codex and OpenCode,
+whose conversion writes into the agent's own database.
 
 Native conversion can refuse — an unsupported native shape, a missing or incompatible native
 store. On refusal, `rl resume` asks before falling back to the original *seeded handoff*: the
@@ -261,6 +265,31 @@ the fallback exists, and [ADR 0013](../decisions/0013-native-conversion-behind-r
 native conversion now comes first.
 
 The source session is never modified, archived, or marked, either way.
+
+## Launchers
+
+A launcher is an agent plus fixed arguments under a name of its own — a model, a provider, a
+permission mode:
+
+```sh
+rl config launcher add pix pi -- --provider openai --model gpt-6.2-sol:max
+rl config launcher list
+rl config launcher remove pix
+```
+
+Launchers appear in the "resume with which agent?" menu, in `rl resume` and in the inbox, after
+the plain agents, each row showing its command. `rl resume <id> --to pix` and `rl start pix`
+(also with `--worktree`) use one directly. A launcher for the session's own agent resumes it; one
+for another agent hands it off exactly as `--to <agent>` would, native conversion first. The
+arguments go after the ones rl adds, so they win where both set the same flag; with an opening
+prompt (Markdown handoff, digest) they go before it. Fork, worktree, move-here and fork-here
+rows do not take a launcher.
+
+A name is lowercase letters, digits, `-` and `_`, and cannot be an agent's name. Arguments that
+pick the session, its store or the model provider (`--resume`, `--session`, Codex `--profile` or
+`-c model_provider=…`, and the like) are refused, because rl sets those itself. An invalid entry
+is skipped with a warning and the rest still load. Arguments are printed in menus and dry runs,
+so keep secrets in environment variables. Stored as `launchers` in ringleader's `config.json`.
 
 ## From a digest
 

@@ -1842,3 +1842,21 @@ async def test_a_move_need_not_wait_for_a_slow_full_scan(tmp_path):
     finally:
         gate.set()
     assert (app.return_value.placement, app.return_value.action) == ("here", "resume")
+
+
+async def test_a_configured_launcher_is_a_menu_row_and_rides_on_the_choice(tmp_path):
+    from ringleader.launchers import Launcher
+
+    fast = Launcher("cx-fast", "codex", ("-c", "model_reasoning_effort=low"))
+    app = _app(tmp_path, launchers=[fast])
+    async with app.run_test() as pilot:
+        await _settle(app, pilot)
+        await pilot.press("ctrl+j")
+        await pilot.press("enter")
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, AgentModal)
+        assert modal._choices[-1] == AgentChoice("codex", launcher=fast)
+        await pilot.press(*(["down"] * (len(modal._choices) - 1)), "enter")
+        await pilot.pause()
+    assert (app.return_value.target, app.return_value.launcher) == ("codex", fast)

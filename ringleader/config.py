@@ -39,6 +39,7 @@ class Config:
     memory_codex_sqlite_home: str | None = None
     memory_claude_trust_file: str | None = None
     session_filters: list[str] = field(default_factory=list)
+    launchers: object = field(default_factory=dict)
     inbox_keys: str = "vim"
     usage_claude_auth: str = "env"
     usage_codex_auth: str = "disabled"
@@ -127,6 +128,7 @@ def load_config(path: Path | None = None) -> Config:
         memory_codex_sqlite_home=data.get("memory_codex_sqlite_home"),
         memory_claude_trust_file=data.get("memory_claude_trust_file"),
         session_filters=list(data.get("session_filters", [])),
+        launchers=data.get("launchers", {}),
         inbox_keys=data.get("inbox_keys", "vim"),
         usage_claude_auth=data.get("usage_claude_auth", Config.usage_claude_auth),
         usage_codex_auth=data.get("usage_codex_auth", Config.usage_codex_auth),

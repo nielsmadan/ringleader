@@ -56,7 +56,9 @@ pruning them before the GC clock deletes them.
   the seeded handoff. Either way the source session is never modified. A target agent whose
   installed version was never self-verified on this machine triggers a one-time
   `rl doctor --verify-conversion <agent>` pass first (interactive sessions only; `--dry-run` just
-  reports it would happen). See `docs/decisions/0011-seeded-handoff-over-native-conversion.md` and
+  reports it would happen). `--to` and `rl start` also take a launcher (`rl config launcher`): an
+  agent plus saved args, appended after rl's own argv (before the prompt when one is passed) and
+  refused when they would pick the session, its store or Codex's model provider. See `docs/decisions/0011-seeded-handoff-over-native-conversion.md` and
   `docs/decisions/0013-native-conversion-behind-resume.md`.
 - **Bare `rl` opens the inbox only on an interactive non-agent TTY.** stdin and stdout are TTYs,
   `TERM` is not `dumb`, and `session_env.current_session()` is `None`; anywhere else it prints
@@ -211,7 +213,10 @@ pruning them before the GC clock deletes them.
   version is actually installed, and records a pass in `verified-targets.json` under
   ringleader's state dir (`--verified PATH` overrides it, same pattern as `--registry`). A
   version already known good from upstream research needs no self-verify; one that is neither
-  known nor yet verified on this machine refuses conversion until it is. The harnesses are
+  known nor yet verified on this machine refuses conversion until it is — except that an
+  interactive `rl resume --to` whose harness fails for claude-code, pi or droid asks to convert
+  anyway; that `user-override` is never asked inside an agent session or off a TTY, never offered
+  for codex/opencode, and never persisted (`record_verified` refuses it). The harnesses are
   genuinely offline (loopback HTTP, no real inference) and safe to run unattended — droid's uses
   `droid exec --fork`, never interactive `droid`.
 
@@ -268,6 +273,7 @@ rl data <sub>                       # export, tokens, migrate, presence
 rl data presence status [--json]    # is live-session presence wired up (install/uninstall too)
 rl config                           # select the inference engine (ai=claude/codex/llm/camlock); `connect` configures OpenRouter
 rl config filter add '<glob>'       # hide sessions whose name matches (list/remove too)
+rl config launcher add <name> <agent> [--] [args]  # agent + saved flags for rl start/--to (list/remove too)
 rl config set analyze.model <name>  # label model for rl analyze (default haiku on claude; `default` resets)
 just test                           # tests; pytest config lives in pyproject.toml now
 just check                          # everything CI runs: ruff + format --check + mypy + tests

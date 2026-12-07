@@ -11,7 +11,7 @@ from ringleader.portability import native
 from ringleader.portability.capabilities import RunResult, SourceRequest, TargetRequest
 from ringleader.portability.claude import PROFILE as CLAUDE_PROFILE
 from ringleader.portability.claude import ClaudeAdapter
-from ringleader.portability.codex import PROFILE, CodexAdapter, read_rollout
+from ringleader.portability.codex import PROFILE, CodexAdapter, provider_from_config, read_rollout
 from ringleader.portability.codex_state import SCHEMA_ID, inspect_database
 from ringleader.portability.compact import compact, portable
 from ringleader.portability.compare import compare
@@ -870,3 +870,78 @@ def test_a_corrupt_compressed_source_is_reported_incompatible(tmp_path):
 
     assert not compatibility.supported
     assert "corrupt zstd stream" in " ".join(compatibility.diagnostics)
+
+
+@pytest.mark.parametrize(
+    ("config", "provider"),
+    [
+        ("", "openai"),
+        ('model_provider = "azure"\n', "azure"),
+        (
+            'model_provider = "azure"\nprofile = "work"\n[profiles.work]\nmodel_provider = "ollama"\n',
+            "ollama",
+        ),
+        ('profile = "missing"\nmodel_provider = "azure"\n', "azure"),
+        ("model_provider = [", "openai"),
+        ('profile = ["a"]\nmodel_provider = "azure"\n', "azure"),
+    ],
+)
+def test_provider_from_config_follows_codex_config_and_profile(config, provider):
+    assert provider_from_config(config) == provider
+
+
+def test_stage_records_the_targets_provider_from_config(tmp_path):
+    target = initialized(tmp_path)
+    (target.store / "config.toml").write_text('model_provider = "azure"\n')
+    original = conversation()
+    staged = CodexAdapter().stage(
+        original, TargetRequest(Identity("codex", str(uuid4())), target, PROFILE, original.title)
+    )
+    meta = native.records(staged.files[0].data)[0]["payload"]
+    assert (meta["model_provider"], json.loads(staged.database_payload)["model_provider"]) == (
+        "azure",
+        "azure",
+    )
+
+
+def _stage_with(target, configuration=()):
+    original = conversation()
+    staged = CodexAdapter().stage(
+        original,
+        TargetRequest(
+            Identity("codex", str(uuid4())), target, PROFILE, original.title, configuration
+        ),
+    )
+    return native.records(staged.files[0].data)[0]["payload"]["model_provider"]
+
+
+def test_a_target_without_codex_config_is_stamped_with_openai(tmp_path):
+    assert _stage_with(initialized(tmp_path)) == "openai"
+
+
+def test_the_provider_resolved_at_inspection_wins_over_a_later_config_change(tmp_path):
+    target = initialized(tmp_path)
+    (target.store / "config.toml").write_text('model_provider = "azure"\n')
+    assert _stage_with(target, (("model_provider", "ollama"),)) == "ollama"
+
+
+def test_a_non_default_provider_is_part_of_the_target_configuration(tmp_path):
+    from tests.portability.test_verification import VersionRunner
+
+    target = initialized(tmp_path)
+    runner = VersionRunner("codex-cli 0.155.1")
+    assert CodexAdapter().inspect_target(target, runner).target_configuration == ()
+    (target.store / "config.toml").write_text('model_provider = "azure"\n')
+    assert CodexAdapter().inspect_target(target, runner).target_configuration == (
+        ("model_provider", "azure"),
+    )
+
+
+def test_a_conversion_made_under_another_provider_is_not_reused(tmp_path):
+    from tests.portability.test_service import request, service
+
+    conversion = request(tmp_path, "codex", target=initialized(tmp_path / "target"))
+    first = service(tmp_path).convert(conversion)
+    assert service(tmp_path).reusable(conversion).target == first.target
+    (conversion.target_roots.store / "config.toml").write_text('model_provider = "azure"\n')
+    assert service(tmp_path).reusable(conversion) is None

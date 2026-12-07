@@ -936,3 +936,24 @@ async def test_the_inbox_will_not_move_a_session_while_presence_is_down(tmp_path
         await until(pilot, lambda: isinstance(app.screen, PickerScreen))
         assert (PRESENCE_UNKNOWN_HOW, "warning") in _toasts(app)
         assert app.is_running
+
+
+async def test_the_hosted_picker_offers_configured_launchers_and_warns_about_bad_ones(tmp_path):
+    from ringleader.config import Config, save_config
+
+    save_config(
+        Config(launchers={"cl-opus": {"agent": "claude", "args": ["--model", "opus"]}, "bad": {}})
+    )
+    path = _write(tmp_path / "registry.json", _thread("a", days=2))
+    gate = Gate()
+    gate.release.set()
+    app = _app(path, refresher=gate, cwd="/w/a")
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(pilot, lambda: app.idle)
+        await pilot.press("3")
+        await until(pilot, lambda: isinstance(app.screen, PickerScreen))
+        assert ("ignoring launcher 'bad' needs an \"agent\" string", "warning") in (_toasts(app))
+        await until(pilot, lambda: app.screen.query_one("#rows", OptionList).option_count == 1)
+        await pilot.press("enter")
+        await until(pilot, lambda: "resume with which agent?" in screen_text(app))
+        assert "cl-opus   (resume existing) claude --model opus" in screen_text(app)

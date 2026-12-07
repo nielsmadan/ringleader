@@ -210,3 +210,23 @@ async def test_agent_pick_modal_shows_display_names():
         options = app.screen.query_one("#choice-options", OptionList)
         labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
     assert labels == ["claude", "codex"]
+
+
+async def test_resume_agent_lists_configured_launchers_after_the_agents(monkeypatch):
+    from ringleader.launchers import Launcher
+
+    monkeypatch.setattr("ringleader.tui.modals.launchable_agents", lambda: ("codex", "pi"))
+    pix = Launcher("pix", "pi", ("--model", "x"))
+    cx = Launcher("cx-fast", "codex", ("-c", "model=fast"))
+    modal = AgentModal({"source": "codex"}, [pix, cx])
+    app = Host(modal)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        rows = [str(label.render()).strip() for label in modal.query_one(ListView).query(Label)]
+        assert rows[-2:] == [
+            "pix       (hand off) pi --model x",
+            "cx-fast   (resume existing) codex -c model=fast",
+        ]
+        await pilot.press(*(["down"] * (len(rows) - 1)), "enter")
+        await until(pilot, lambda: app.result is not UNSET)
+    assert app.result == AgentChoice("codex", launcher=cx)

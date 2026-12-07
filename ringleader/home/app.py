@@ -323,6 +323,7 @@ class InboxApp(App[ExitIntent | None]):
         self._models: ModelResolver = models or _default_models
         self._cwd = str(cwd) if cwd is not None else os.getcwd()
         self._shell_wrapped = shell_wrapped
+        self._launchers, self._launcher_problems = resume.configured_launchers(config.launchers)
         self._stale_hours = config.roundup_stale_hours
         pool = scanner.SourcePool()
         default_refresher: Refresher = partial(
@@ -790,6 +791,7 @@ class InboxApp(App[ExitIntent | None]):
         self.go(ScreenTarget(name))
 
     def _open_resume(self) -> None:
+        self._warn_launchers()
         picker = _HostedPicker(
             self.registry_path,
             self._cwd,
@@ -798,6 +800,7 @@ class InboxApp(App[ExitIntent | None]):
             now=self._now,
             initial=self._decided_view(None),
             shell_wrapped=self._shell_wrapped,
+            launchers=self._launchers,
         )
         self.push_screen(picker, callback=self._resume_chosen)
 
@@ -840,11 +843,16 @@ class InboxApp(App[ExitIntent | None]):
         if isinstance(self.screen, HomeScreen):
             self.push_screen(TriageScreen(scope, self.keymap))
 
+    def _warn_launchers(self) -> None:
+        for problem in self._launcher_problems:
+            self._toast(problem, warning=True)
+
     def resume_thread(self, thread: dict[str, Any]) -> None:
         self._resume_flow(thread)
 
     @work(exclusive=True, group="resume")
     async def _resume_flow(self, thread: dict[str, Any]) -> None:
+        self._warn_launchers()
         choice = await ask_resume_choice(
             self.screen,
             thread,
@@ -853,6 +861,7 @@ class InboxApp(App[ExitIntent | None]):
             threads=tuple(self._state.snapshot.reg["threads"]),
             cwd=self._cwd,
             shell_wrapped=self._shell_wrapped,
+            launchers=self._launchers,
         )
         if choice is not None:
             self.exit_with(ResumeIntent(choice))

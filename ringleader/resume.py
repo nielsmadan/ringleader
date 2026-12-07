@@ -9,8 +9,10 @@ from itertools import count, pairwise
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from . import namefilter, overview, scanner, search
+from . import launchers, namefilter, overview, scanner, search
 from .agents import canonical_agent, display_agent, source_of
+from .config import load_config
+from .paths import config_path
 from .search import BLURB_FIELDS
 from .slug import normalize
 from .sources.base import (
@@ -289,6 +291,37 @@ def launchable_agents() -> tuple[str, ...]:
         for source in sources
         if scanner.supports(source, "launches_sessions", SessionLaunchingSource)
     )
+
+
+def launcher_agents() -> dict[str, frozenset[str]]:
+    return {name: _managed_flags(name) for name in launchable_agents()}
+
+
+def _managed_flags(name: str) -> frozenset[str]:
+    source = scanner.source_by_name(name)
+    argvs = [source.resume_argv("x")] if isinstance(source, SessionLaunchingSource) else []
+    if isinstance(source, SessionLaunchingSource) and forks_sessions(name):
+        argvs.append(source.fork_argv("x"))
+    own = {arg for argv in argvs for arg in argv[1:] if arg.startswith("-")}
+    return frozenset(own | set(launchers.EXTRA_MANAGED_FLAGS.get(name, ())))
+
+
+def launch_executable(name: str) -> str:
+    source = scanner.source_by_name(name)
+    return source.launch_argv()[0] if isinstance(source, SessionLaunchingSource) else name
+
+
+def configured_launchers(raw: object) -> tuple[tuple[launchers.Launcher, ...], tuple[str, ...]]:
+    found, problems = launchers.parse(raw, launcher_agents())
+    return found, tuple(f"ignoring {problem}" for problem in problems)
+
+
+def saved_launchers() -> tuple[tuple[launchers.Launcher, ...], tuple[str, ...]]:
+    try:
+        raw = load_config().launchers
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError) as error:
+        return (), (f"ignoring all launchers: cannot read {config_path()}: {error}",)
+    return configured_launchers(raw)
 
 
 def forks_sessions(name: str) -> bool:

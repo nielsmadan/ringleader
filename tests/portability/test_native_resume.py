@@ -375,6 +375,123 @@ def test_a_failing_self_verification_is_a_refusal_with_its_reason(offline, monke
     assert not (base / "operations").exists()
 
 
+class UnverifiedCodexRunner:
+    def run(self, request):
+        assert request.argv[-1] == "--version"
+        if request.argv[0] == "codex":
+            return RunResult(0, b"codex-cli 9.9.9", b"")
+        return OfflineRunner().run(request)
+
+
+def _failing_verification(monkeypatch):
+    def verify(agent, harness, executable, *, workdir):
+        raise PreservationError("self-verification failed: capture lacked the image")
+
+    monkeypatch.setattr(workflow, "self_verify", verify)
+
+
+def _resume_unverified(base, path, thread, answer, target="claude"):
+    asked = []
+
+    def confirm(agent, version):
+        asked.append((agent, version))
+        return answer
+
+    result = native_resume(
+        _selected(path, thread),
+        target,
+        registry_path=path,
+        operations_path=base / "operations",
+        verified_path=base / "verified.json",
+        dry_run=False,
+        allow_verify=True,
+        report=progress_lines.append,
+        confirm_unverified=confirm,
+    )
+    return result, asked
+
+
+def test_a_failed_self_verification_converts_anyway_once_confirmed(offline, monkeypatch):
+    base, path, thread = offline
+    _claude_on_path(base, monkeypatch)
+    monkeypatch.setattr(module, "ProbeRunner", UnverifiedClaudeRunner)
+    _failing_verification(monkeypatch)
+
+    result, asked = _resume_unverified(base, path, thread, answer=True)
+    assert (result.outcome, asked) == ("converted", [("claude-code", "9.9.9")])
+    overridden = "self-verification failed; converting anyway at the user's request"
+    assert [item for item in result.warnings if "9.9.9" in item] == [
+        f"Claude writer 9.9.9 not verified ({overridden})"
+    ]
+    assert result.target is not None and result.target.agent == "claude-code"
+    assert not (base / "verified.json").exists()
+
+
+def test_declining_an_unverified_conversion_keeps_the_refusal(offline, monkeypatch):
+    base, path, thread = offline
+    _claude_on_path(base, monkeypatch)
+    monkeypatch.setattr(module, "ProbeRunner", UnverifiedClaudeRunner)
+    _failing_verification(monkeypatch)
+
+    result, asked = _resume_unverified(base, path, thread, answer=False)
+    assert (result.outcome, result.reason, asked) == (
+        "refused",
+        "self-verification failed: capture lacked the image",
+        [("claude-code", "9.9.9")],
+    )
+    assert not (base / "operations").exists()
+
+
+def test_an_unverified_codex_is_never_offered_without_verification(offline, monkeypatch):
+    base, path, thread = offline
+    binary = base / "bin" / "codex"
+    binary.parent.mkdir(exist_ok=True)
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{binary.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(module, "ProbeRunner", UnverifiedCodexRunner)
+    _failing_verification(monkeypatch)
+
+    result, asked = _resume_unverified(base, path, thread, answer=True, target="codex")
+    assert (result.outcome, result.reason, asked) == (
+        "refused",
+        "self-verification failed: capture lacked the image",
+        [],
+    )
+
+
+def test_a_verification_that_passed_but_was_not_recorded_is_not_offered_an_override(
+    offline, monkeypatch
+):
+    base, path, thread = offline
+    _claude_on_path(base, monkeypatch)
+    monkeypatch.setattr(module, "ProbeRunner", UnverifiedClaudeRunner)
+
+    def verify(agent, harness, executable, *, workdir):
+        return VerificationRecord(
+            agent, "9.9.9", HARNESS_VERSION[agent], "model-request-capture", "2026-12-07T00:00:00"
+        )
+
+    def unwritable(path, record):
+        raise PreservationError("verified.json is read-only")
+
+    monkeypatch.setattr(workflow, "self_verify", verify)
+    monkeypatch.setattr(workflow, "record_verified", unwritable)
+
+    result, asked = _resume_unverified(base, path, thread, answer=True)
+    assert (result.outcome, result.reason, asked) == ("refused", "verified.json is read-only", [])
+
+
+def test_a_missing_agent_binary_is_refused_without_an_override(offline, monkeypatch):
+    base, path, thread = offline
+    monkeypatch.setattr(module, "ProbeRunner", UnverifiedClaudeRunner)
+    monkeypatch.setenv("PATH", str(base / "empty-bin"))
+
+    result, asked = _resume_unverified(base, path, thread, answer=True)
+    assert (result.outcome, asked) == ("refused", [])
+    assert "is not installed" in str(result.reason)
+
+
 def test_a_failure_after_publication_began_names_the_transaction(offline, monkeypatch):
     base, path, thread = offline
     original = module._service

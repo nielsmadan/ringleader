@@ -45,8 +45,8 @@ rl
 
 | Command | Does | Key flags |
 |---|---|---|
-| `rl start <agent>` | Start a fresh conversation in the current directory. Choose `claude` (or `claude-code`), `codex`, `cursor`, `droid`, `opencode`, or `pi`. Bare `rl start` prints help. See [Starting a fresh session](#starting-a-fresh-session) for worktree behavior. | `--worktree`, `--dry-run` |
-| `rl resume [<query>]` | Textual picker over every agent's sessions, most recent first, filtered as you type: an exact name first, then a name prefix, a name substring, a fuzzy name/project-label/session-id-prefix match, and last a session whose summary or prompt contains every typed word. `ctrl+j`/`ctrl+k` move, `ctrl+t` widens to this tree, `ctrl+r`/`F5` refresh, `ctrl+a` to everywhere, `enter` picks, `escape` or `ctrl+c` quits. A `<query>` that is an unambiguous session-id prefix, or a qualified `<source>:<sessionId>`, skips the picker; any other text pre-fills the filter. Then resume the existing session (default), fork a new session in its own agent (`--fork` picks that without asking; `--worktree` forks into a worktree; Claude Code and Pi forks are named `<name>-fork-N`, which the picker lets you edit), or hand it to another — `--to` tries a native conversion first and asks before falling back to a Markdown handoff; `--markdown` skips straight to the handoff. A session from another directory first asks where: open it there, cd there (needs `rl shell init`), move it here, or fork it here — see [Sessions from another directory](../features/resuming-sessions.md#sessions-from-another-directory). | `--last`, `--fork`, `--worktree`, `--to claude\|codex\|cursor\|droid\|opencode\|pi`, `--markdown`, `--strict`, `--dry-run`, `--all`, `--recursive`, `--registry`, `--operations`, `--verified` |
+| `rl start <agent>` | Start a fresh conversation in the current directory. Choose `claude` (or `claude-code`), `codex`, `cursor`, `droid`, `opencode`, or `pi`, or a [launcher](#rl-config-launcher). Bare `rl start` prints help. See [Starting a fresh session](#starting-a-fresh-session) for worktree behavior. | `--worktree`, `--dry-run` |
+| `rl resume [<query>]` | Textual picker over every agent's sessions, most recent first, filtered as you type: an exact name first, then a name prefix, a name substring, a fuzzy name/project-label/session-id-prefix match, and last a session whose summary or prompt contains every typed word. `ctrl+j`/`ctrl+k` move, `ctrl+t` widens to this tree, `ctrl+r`/`F5` refresh, `ctrl+a` to everywhere, `enter` picks, `escape` or `ctrl+c` quits. A `<query>` that is an unambiguous session-id prefix, or a qualified `<source>:<sessionId>`, skips the picker; any other text pre-fills the filter. Then resume the existing session (default), fork a new session in its own agent (`--fork` picks that without asking; `--worktree` forks into a worktree; Claude Code and Pi forks are named `<name>-fork-N`, which the picker lets you edit), or hand it to another — `--to` tries a native conversion first and asks before falling back to a Markdown handoff; `--markdown` skips straight to the handoff. `--to` also takes a [launcher](#rl-config-launcher), and the "resume with which agent?" menu lists launchers after the plain agents; a launcher's arguments are appended after the agent's own (so they override defaults rl adds, such as Claude's `--model default` on a converted session) and, for a launch that carries a prompt, go before the prompt. If self-verifying a Claude Code, Pi or Droid target fails, an interactive `--to` asks whether to convert anyway — see [Session portability](#session-portability). A session from another directory first asks where: open it there, cd there (needs `rl shell init`), move it here, or fork it here — see [Sessions from another directory](../features/resuming-sessions.md#sessions-from-another-directory). | `--last`, `--fork`, `--worktree`, `--to claude\|codex\|cursor\|droid\|opencode\|pi\|<launcher>`, `--markdown`, `--strict`, `--dry-run`, `--all`, `--recursive`, `--registry`, `--operations`, `--verified` |
 | `rl inbox` | The daily home TUI; bare `rl` in a terminal opens it. Home shows what's waiting and the next step. `1`-`8` jump to Home, Projects, Resume, Roundup, Prune, Harvests, Usage, Memories; `escape`/`ctrl+c` back, `q` quit (also `ctrl+c` on Home), `u` undo, `ctrl+r` rescan, `ctrl+p` palette. In triage: `a` archive, `h` harvest, `g` keep going, `s` snooze, `K` keep, `d` delete (undo within 10 s), `space`/`*` mark, `enter` detail, `r` resume, `t` triage with an agent. These are the default `vim` keys; `rl config set inbox.keys circus` switches to the circus app's (see [the triage workflow](triage-workflow.md#triage-in-the-inbox)). | `--read-only`, `--registry`, `--json` (print the inbox as one JSON document and exit), `--scan` (with `--json`, rescan first) |
 | `rl roundup` | Scan, print the plan, then archive finished sessions, prune (**deletes**), purge archives past `archive.delete_after` (never compacts) and enrich. Each session is rechecked before it is touched; Ctrl-C stops at the next boundary and exits 130. Over 25 pending sessions it asks which to enrich on a terminal, else enriches the last 7 days'. | `--enrich all\|recent\|none`, `--preview`, `--yes`, `--registry` |
 | `rl overview [<selector>]` | Project rollup by default; `<selector>` deep-dives one repo. | `-s/--sessions`, `--status`, `--archived`, `--snoozed`, `--kept`, `--checkouts`, `--cwd`, `--source`, `--recent`, `--no-scan`, `--json` |
@@ -109,10 +109,13 @@ temporary `XDG_DATA_HOME`.
 rl start claude                   # open Claude Code here
 rl start codex --worktree         # start fresh in a native Codex worktree
 rl start pi --worktree --dry-run  # preview a persistent Git checkout
+rl start pix                      # start through a configured launcher
 ```
 
 Choose the agent explicitly; the command has no picker, opening-prompt argument, or
-pass-through flags. It launches the agent without conversation history, without scanning
+pass-through flags. To start with extra agent flags, save them as a
+[launcher](#rl-config-launcher) and name it instead of the agent; its arguments go after the
+ones rl passes, with or without `--worktree`. It launches the agent without conversation history, without scanning
 sessions or writing the registry. A plain start works outside Git. The selected agent must
 be installed on `PATH`.
 
@@ -423,7 +426,8 @@ to the explicit presence command or onboarding skill.
 
 ## `rl config`
 
-`rl config show` prints the current values and the resolved enrich, harvest and analyze models.
+`rl config show` prints the current values and the resolved enrich, harvest and analyze models,
+and a `launchers:` line naming the saved launchers and any invalid entry.
 `rl config set <key> <value>` accepts:
 
 | Key | Values |
@@ -484,6 +488,38 @@ Patterns are anchored to the whole name: `*` matches any run of characters, `?` 
 and every other character — brackets included — is literal, so the `[cadet-city]` prefix above
 means what it looks like rather than a character class. Quote the pattern so the shell leaves
 it alone.
+
+### `rl config launcher`
+
+Save an agent plus extra command-line arguments under a name, then use that name wherever an
+agent is chosen: `rl start <name>`, `rl resume --to <name>`, and the "resume with which agent?"
+menu of `rl resume` and `rl inbox`, where launchers follow the plain agents and show the command
+they run.
+
+```sh
+rl config launcher add pix pi -- --provider openai --model gpt-6.2-sol:max
+rl config launcher add cl-opus claude --model opus
+rl config launcher list
+rl config launcher remove pix
+```
+
+A leading `--` before the arguments is optional and not stored. Names are lowercase letters,
+digits, `-` and `_`, and may not be an agent's name. Launchers live under `launchers` in
+`config.json`; `list` marks an invalid entry and `remove` deletes it.
+
+The arguments are appended after the ones rl builds (resume, native conversion, `rl start`), so
+a flag that rl also sets — Claude's `--model default` on a converted session — is overridden
+where the agent takes the last value. A launch that carries a prompt (a Markdown handoff, a
+digest start) puts them right after the executable, before the prompt. `--dry-run` prints the
+final argv. Launchers do not apply to fork, worktree, move-here or fork-here actions.
+
+`add` refuses NUL bytes and the flags rl sets itself: those that pick the session or its store
+(`--resume`, `--session`, `--fork`, `--continue`, `--session-id`, Claude's `--worktree`, Pi's
+`--session-dir`, …) and Codex's model-provider choice (`--profile`, `--oss`, `--local-provider`,
+and `-c` values that set `model_provider`, `model_providers.*` or `profile`). rl prints the argv,
+so keep secrets in environment variables, not launcher arguments. An invalid entry in
+`config.json` is skipped with a warning; an unreadable `config.json` makes `rl resume` and
+`rl start` warn and carry on without launchers.
 
 ## Conventions
 
@@ -564,7 +600,16 @@ Every target version is either pinned from upstream source research or
 self-verified on this machine; `rl doctor --verify-conversion [AGENT]` runs the
 offline harness and records the result in `--verified` (default
 `verified-targets.json` under the ringleader state directory). An unverified,
-unpinned target version refuses with the command to run. OpenCode's profile is
+unpinned target version refuses with the command to run. The one exception: when an
+interactive `rl resume --to` (or fork here) self-verifies a Claude Code, Pi or Droid target
+and the harness fails, it asks `Convert to it anyway? [y/N]`. Yes converts with a warning
+that is stored with the conversion; no offers the Markdown handoff. The answer is never
+recorded in `--verified`, so each new conversion asks again. The question is never asked off
+a terminal, inside an agent session, for Codex or OpenCode (they register sessions in a
+database of their own), when the agent is not installed, or when verification passed but
+recording it failed. A transaction that fails mid-publish under this override cannot be
+finished by `rl data transaction resume` until the agent verifies; roll it back or rerun
+`rl resume`. OpenCode's profile is
 additionally schema-backed and requires an initialized compatible database and
 supported explicit model configuration; its native runtime request construction
 remains unverified even once self-verified (CLI-acceptance tier only).

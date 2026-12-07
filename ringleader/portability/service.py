@@ -357,9 +357,11 @@ class ConversionService:
             compact=request.compact, portable_version=PORTABLE_TRANSFORM_VERSION
         )
         agent = self.adapters.get(request.target_agent).agent
-        roots = StoredRoots.capture(
-            replace(request.target_roots, cwd=request.target_cwd(source.roots.cwd))
-        )
+        native_roots = replace(request.target_roots, cwd=request.target_cwd(source.roots.cwd))
+        roots = StoredRoots.capture(native_roots)
+        # a target that resumes only under its current configuration (Codex's provider) says so
+        configured = getattr(self.adapters.writer(agent), "current_configuration", None)
+        current = configured(native_roots) if configured else None
         wanted = (
             snapshot.identity(options),
             (roots.store, roots.cwd),
@@ -388,7 +390,9 @@ class ConversionService:
                 artifacts = self.store.artifacts(operation)
             except FileNotFoundError:
                 continue
-            if _reuse_identity(artifacts) != wanted:
+            if _reuse_identity(artifacts) != wanted or (
+                current is not None and artifacts.compatibility.target_configuration != current
+            ):
                 continue
             result = ConversionResult(
                 operation.id,

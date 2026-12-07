@@ -15,11 +15,13 @@ from ringleader.portability.capabilities import NativeRoots, RunRequest, RunResu
 from ringleader.portability.compare import compare
 from ringleader.portability.droid import (
     ANSWERED_LATER,
-    CANCELLED,
+    INTERRUPTED,
     LLM_SUMMARY,
+    OLDER_INTERRUPTED,
     PROFILE,
     PROVIDER_SWITCH,
     DroidAdapter,
+    older_summary_text,
     parse_summary,
     read,
     summary_text,
@@ -213,7 +215,7 @@ def test_tool_results_split_per_result_and_carry_images():
     assert conversation.attachments[0].media_type == "image/png"
 
 
-def test_unanswered_calls_get_droids_cancellation_result():
+def test_unanswered_calls_get_droids_interruption_result():
     conversation = parse(
         message("u", "user", text("go")),
         message("a", "assistant", [call("one"), call("two")]),
@@ -222,7 +224,7 @@ def test_unanswered_calls_get_droids_cancellation_result():
         message("next", "user", text("again")),
     )
     synthetic = conversation.history[3]
-    assert synthetic.content == (ToolResult("two", (Text(CANCELLED),), False),)
+    assert synthetic.content == (ToolResult("two", (Text(INTERRUPTED),), True),)
     assert synthetic.provenance.origin == "harness"
     assert texts(conversation.history[4:]) == [("user", ["again"])]
 
@@ -662,9 +664,12 @@ def test_the_harness_requires_droid_to_replay_failed_and_cancelled_results():
     by_name = {case.name: case for case in harness.cases(native_conversation())}
     error, cancelled = by_name["error"], by_name["cancelled"]
     harness.assert_request(captured({"is_error": True, "content": "read failed"}), error)
-    harness.assert_request(captured({"content": CANCELLED}), cancelled)
+    harness.assert_request(captured({"is_error": True, "content": INTERRUPTED}), cancelled)
+    harness.assert_request(captured({"content": OLDER_INTERRUPTED}), cancelled)
     with pytest.raises(VerificationFailed, match="tool result and error flag"):
         harness.assert_request(captured({"content": "read failed"}), error)
+    with pytest.raises(VerificationFailed, match="tool result and error flag"):
+        harness.assert_request(captured({"content": INTERRUPTED}), cancelled)
     assert (cancelled.drop_results, by_name["model-view"].compactions) == (True, 0)
 
 
@@ -676,3 +681,20 @@ def test_picker_metadata_reads_only_the_session_header(tmp_path):
     torn = replace(stage, files=(replace(item, data=item.data + b"{not json\n"),))
 
     assert adapter.stage_metadata(torn) == adapter.stage_metadata(stage)
+
+
+def test_summaries_in_droids_older_wrapper_still_parse():
+    assert parse_summary(older_summary_text("the summary")) == (LLM_SUMMARY, "the summary")
+    assert parse_summary(summary_text(LLM_SUMMARY, "the summary")) == (LLM_SUMMARY, "the summary")
+
+
+def test_the_harness_accepts_droids_older_summary_wrapper():
+    case = {case.name: case for case in harness.cases(native_conversation())}[LLM_SUMMARY]
+    plain = captured(harness.SUCCESS)
+    summary = {"type": "text", "text": older_summary_text("checkpoint summary")}
+    body = [{"role": "user", "content": [summary]}, plain[1], plain[2], plain[4], plain[5]]
+    harness.assert_request(body, case)
+    with pytest.raises(VerificationFailed, match="summary wrapper"):
+        harness.assert_request(
+            [{"role": "user", "content": [summary | {"text": "x"}]}, *body[1:]], case
+        )

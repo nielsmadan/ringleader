@@ -32,7 +32,23 @@ nothing looks a harness up by agent name. `verify/workflow.py` holds the single
 registry, runs the harness in a scratch directory, keeps failure evidence (the newest
 three runs per agent, links copied as links) in `verify-failures/` beside the state file,
 records the pass, and reports every line through a callback. Doctor prints those lines on
-stdout and `rl resume` on stderr, so the two never word a result differently.
+stdout and `rl resume` on stderr, so the two never word a result differently. A failing
+harness raises `HarnessFailed`; a pass that cannot be written raises `RecordingFailed`. Both
+are `PreservationError`s, so callers that only refuse need not tell them apart.
+
+**User override.** `native_resume._prepare_or_verify` catches `HarnessFailed` (never
+`RecordingFailed` or `NotInstalled`) and hands it to `_without_verification`, which asks the
+caller's `ConfirmUnverified` callback. `commands/resume.py:_unverified_confirmer` supplies one
+only on an interactive TTY outside an agent session (`session_env.current_session()`), and
+`_without_verification` skips any adapter with a `registration` (Codex, OpenCode), which would
+write a row into the agent's own database. On yes it builds a fresh service with an extra
+in-memory `VerificationRecord` of tier `user-override`; `record_verified` refuses that tier,
+so it never reaches `verified-targets.json`. The Claude, Pi and Droid adapters read it
+through `overridden_versions()` (kept out of `local_versions()`), and `versions.check_version(overridden=)` accepts the
+version with a "not verified" message the writer turns into a stored compatibility warning.
+Recovery replays the version gate without the override, so `rl data transaction resume`
+cannot finish a failed overridden publish until the agent verifies; the failure message says
+to roll back or rerun `rl resume`.
 
 ## Preservation and snapshots
 
@@ -95,6 +111,14 @@ channel. `native_resume.native_fork()` sets it for `rl resume`'s "fork it here",
 `prepare()` reads the staged output back and probes the target once; `publish()` of
 that prepared conversion reuses the read-back and replays the recorded version probe,
 re-reading only the target's configuration and schema to catch drift since `prepare()`.
+Codex's target configuration is its model provider, because Codex refuses to resume a thread
+under any provider other than the one it was saved with. `codex.provider_from_config` reads
+`$CODEX_HOME/config.toml` only (the selected `profile`'s `model_provider`, else the top-level
+one, else `openai`) and the writer stamps it into `session_meta` and the state-db row. A
+non-default provider enters `target_configuration`; `openai` stays out of it so older
+conversions keep reopening. `reusable()` compares a writer's `current_configuration(roots)`
+when it has one, so after a provider switch `rl resume --to codex` converts afresh instead of
+reopening a thread Codex would refuse.
 Journals recovered from disk get the full checks again. `index.json` in the operations
 directory maps each operation to its reuse key and source/target identities, so reuse
 and recovery lookups decode only matching journals. It is rewritten under the operation

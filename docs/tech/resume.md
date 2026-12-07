@@ -4,7 +4,8 @@
 session or starting a fresh one, then handing the process to an agent through `launch.py`.
 
 Contents: [selection](#selection-resumepy) · [picker](#the-picker-pickerapppy) ·
-[resume command](#the-command-commandsresumepy) · [fresh starts](#fresh-starts-commandsstartpy) ·
+[resume command](#the-command-commandsresumepy) · [launchers](#launchers-launcherspy) ·
+[fresh starts](#fresh-starts-commandsstartpy) ·
 [native conversion](#native-conversion-_native-in-commandsresumepy) · [gotchas](#gotchas)
 
 ## Purpose
@@ -138,14 +139,16 @@ running; a move does not. The probe runs on its own daemon thread beside the sca
 need not wait for a slow full scan; `_receive_refresh` returns once both have reported. The
 hosted picker adopts the inbox scan's `live_ids` whenever a scan finishes, even one that failed.
 
-`Choice(thread, target, threads, confirmed, action, name, placement)` is the result; quitting
+`Choice(thread, target, threads, confirmed, action, name, placement, launcher)` is the result; quitting
 exits `None`. `threads` is the registry the picker converged on, and `confirmed` records that the
 user already answered the running-session modal, so the command does not ask a second time.
 `action` is `resume` (default) or `fork` or `worktree`. `placement` (`resume.Placement`) is
 `there` (default), `follow` (there, and the shell follows) or `here` — with `resume` that means
 move the session here, with `fork` fork it into here. `AgentModal` returns an
-`AgentChoice(target, action)`, with resume, fork, and worktree entries for the original agent
-followed by other-agent handoffs. The modal half of choosing lives in
+`AgentChoice(target, action, launcher)`, with resume, fork, and worktree entries for the original
+agent, then other-agent handoffs, then one row per configured launcher (`resume` action; the row
+shows the launcher name and, dimmed, the command it runs). `launcher` reaches the command through
+`Choice.launcher`. The modal half of choosing lives in
 `ask_resume_choice(screen, thread, *, target, running, threads, cwd, known, action,
 shell_wrapped)`, so any screen can reuse it from an async `@work` worker (it awaits
 `push_screen_wait`). It computes `launch_cwd` once; when nothing is preset and
@@ -253,9 +256,40 @@ The running-session guard lives here rather than only in the picker, because `rl
 `rl resume <id> --to <its own agent>` never construct one. A probe that cannot answer
 (`PresenceUnavailable`) degrades to not asking, never to "nothing is running".
 
+### Launchers (`launchers.py`)
+
+A launcher is a named agent plus extra argv from the `launchers` object in `config.json`
+(`rl config launcher add|list|remove`). `launchers.py` is pure: `parse()` validates each entry
+on its own and returns the good ones plus one problem string per bad one, so a bad entry never
+hides the rest. `launcher()` refuses a name that is an agent's canonical or display name, NUL
+bytes, and any flag that picks the session, its store or the model provider, which rl sets
+itself: `resume.launcher_agents()` collects each agent's dash flags from its own
+`resume_argv`/`fork_argv`, and `EXTRA_MANAGED_FLAGS` adds the rest, with attached short forms
+(`-pwork`) and Codex `-c`/`--config` values naming `model_provider`, `model_providers.*` or
+`profile` caught too.
+
+`resume.saved_launchers()` loads them for `rl resume` and `rl start`, which print each problem
+as a warning (an unreadable `config.json` drops all launchers with one warning) and carry on.
+The inbox parses `config.launchers` once with `resume.configured_launchers()` and toasts the
+problems whenever it opens a resume menu.
+
+The launcher travels with the decision: `AgentChoice.launcher` → `Choice.launcher` →
+`_Pick.launcher`, or `--to <launcher>` through `_requested_target`, which resolves a launcher
+name before agent names. `_resolve` applies it last through `_launched_with`, which refuses a
+launcher whose agent is not the plan's target, rewrites `_Plan.argv` with
+`launchers.with_args`, and keeps the args in `_Plan.launcher_args` for the native path
+(`_launch_published` and `_report_native` apply them to the converted target's launch).
+`with_args` appends after the agent's own args (before any `--`), so a launcher's
+`--model` overrides a default rl added, such as Claude's `--model default` on a converted
+session. A launch that carries a prompt (Markdown handoff, digest start, `prompted=True`) gets
+them right after the executable instead, because the prompt may be a bare positional,
+`--prompt TEXT` or `-- TEXT`. Launchers never apply to fork, worktree, move-here or fork-here,
+and the JSON contract does not carry them.
+
 ### Fresh starts (`commands/start.py`)
 
-`rl start <agent>` resolves the required agent name or alias and launches in the current cwd.
+`rl start <agent>` resolves the required agent name, alias or launcher name and launches in the
+current cwd; a launcher's args are appended to the fresh argv (and to the worktree argv).
 With no arguments it prints help. It calls the source's promptless `launch_argv()` and the shared
 `launch.exec_agent`, which changes directory, flushes stdout and stderr, and replaces the
 process with the inherited environment. This path needs no registry, picker, scan, presence
@@ -295,12 +329,16 @@ Markdown fallback:
    (so a source that gained turns converts anew), `PORTABLE_TRANSFORM_VERSION`, target store and
    workspace, writer profile and title, and to belong to the same `--registry`
 2. otherwise, `inspect_target()` checks whether the installed target version is pinned or
-2. otherwise, `inspect_target()` checks whether the installed target version is pinned or
    already self-verified on this machine. If not, and the session is interactive, it runs the
    agent's offline self-verification harness (`verify.workflow.verify_and_record`, the same
    workflow as `rl doctor --verify-conversion`) and records the result
    in `verified-targets.json` before retrying; non-interactively (scripted, `--dry-run`) it
-   either reports `would-verify` or refuses
+   either reports `would-verify` or refuses. When the harness itself fails, `_native` and
+   `_fork_here` pass `confirm_unverified=_unverified_confirmer()`, which asks "Self-verification
+   of <agent> <version> failed. Convert to it anyway?" on a TTY outside an agent session; yes
+   converts Claude Code, Pi or Droid under an in-memory `user-override` record (see
+   [session portability](session-portability.md#self-verification)), no falls through to the
+   Markdown-handoff offer
 3. the conversion publishes through the normal journal (`operations/`), and the launch
    constructed from the fresh (or reopened) target replaces steps 6–7 above
 
@@ -337,6 +375,8 @@ chdirs or prompts the test process.
 - `tui/modals.py`, `tui/rows.py:set_rows`
 - `commands.resume.cmd_resume`
 - `commands.start.cmd_start`, `launch.exec_agent`, `worktrees.plan`, `worktrees.prepare`
+- `launchers.parse`, `launchers.with_args`; `resume.saved_launchers`, `resume.configured_launchers`,
+  `resume.launcher_agents`
 - `tui/keys.py:nav_bindings(priority=)` — the ctrl+j/ctrl+k motions every ringleader TUI carries
 
 ## Gotchas
@@ -371,6 +411,10 @@ chdirs or prompts the test process.
   calls out to `rl doctor`'s harness machinery (`allow_verify=_interactive()`); a non-interactive
   or `--dry-run` invocation reports `would-verify` instead of running it, so a script never blocks
   for a minute on a terminal it cannot write to.
+  The convert-anyway prompt after a failed harness is stricter still: it also needs no agent
+  session in the environment, so an agent driving `rl` through a pty never answers it.
+- **Launcher args are printed.** `--dry-run`, `rl config launcher list` and the agent
+  menu all show them, so a launcher must not carry a secret; put keys in the environment.
 
 ## Why
 

@@ -168,8 +168,18 @@ def candidate(executable: str, version: str, schema: str) -> OpenCodeAdapter:
     return OpenCodeAdapter(executable, (record,))
 
 
+# OpenCode 2.4 otherwise starts a background service that outlives the run and holds its port.
+def standalone_flags(help_text: str) -> tuple[str, ...]:
+    return ("--standalone",) if "--standalone" in help_text else ()
+
+
 def accept_case(
-    adapter: OpenCodeAdapter, fresh: Path, base: Path, label: str, value: Conversation
+    adapter: OpenCodeAdapter,
+    fresh: Path,
+    base: Path,
+    label: str,
+    value: Conversation,
+    standalone: tuple[str, ...],
 ) -> None:
     executable = adapter.executable
     roots, env = isolated(base)
@@ -194,7 +204,12 @@ def accept_case(
     )
     compare(value, parse(exported, published.identity), adapter.normalizations(PROFILE))
     listing = json.loads(
-        invoke([executable, "session", "list", "--format", "json"], roots, env, f"{label}-list")
+        invoke(
+            [executable, "session", "list", *standalone, "--format", "json"],
+            roots,
+            env,
+            f"{label}-list",
+        )
     )
     require(
         any(row.get("id") == session_id for row in listing),
@@ -206,14 +221,24 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     workdir = require_outside_checkout(workdir)
     roots, env = isolated(workdir / "fresh")
     version = invoke([executable, "--version"], roots, env, "version").decode().strip()
-    require(parse_version(version) is not None, f"opencode --version output {version!r}")
-    invoke([executable, "session", "list", "--format", "json"], roots, env, "initialize")
+    require(
+        parse_version(version.removeprefix("opencode ")) is not None,
+        f"opencode --version output {version!r}",
+    )
+    standalone = standalone_flags(
+        invoke([executable, "session", "--help"], roots, env, "session-help").decode(
+            errors="replace"
+        )
+    )
+    invoke(
+        [executable, "session", "list", *standalone, "--format", "json"], roots, env, "initialize"
+    )
     fresh = roots.store / "opencode.db"
     require(fresh.is_file(), "OpenCode initialised its database")
     schema = state.inspect_database(roots, None)
     adapter = candidate(executable, version, schema)
     for label, value in cases().items():
-        accept_case(adapter, fresh, workdir / label, label, value)
+        accept_case(adapter, fresh, workdir / label, label, value, standalone)
     return HarnessResult(
         version,
         f"PASS OpenCode {version} (CLI acceptance): insert-only registration into a copy of a "

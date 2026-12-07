@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import tomllib
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
@@ -982,12 +983,45 @@ def cli_version(output: str) -> str:
     return match.group(1) if match else output.strip()
 
 
+DEFAULT_PROVIDER = "openai"
+
+
+# Codex refuses to resume a thread under a provider other than the one it was saved with.
+def provider_from_config(config: str) -> str:
+    try:
+        data = tomllib.loads(config)
+    except tomllib.TOMLDecodeError:
+        return DEFAULT_PROVIDER
+    profiles, profile = data.get("profiles"), data.get("profile")
+    selected = (
+        profiles.get(profile) if isinstance(profiles, dict) and isinstance(profile, str) else None
+    )
+    candidates = (
+        selected.get("model_provider") if isinstance(selected, dict) else None,
+        data.get("model_provider"),
+    )
+    return next((item for item in candidates if isinstance(item, str) and item), DEFAULT_PROVIDER)
+
+
+def _configured_provider(roots: NativeRoots) -> str:
+    try:
+        return provider_from_config((roots.store / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return DEFAULT_PROVIDER
+
+
+def _provider_configuration(provider: str) -> tuple[tuple[str, str], ...]:
+    # the default stays out of the reuse key, so conversions made before it was recorded reopen
+    return () if provider == DEFAULT_PROVIDER else (("model_provider", provider),)
+
+
 def _session_meta(
     conversation: Conversation,
     request: TargetRequest,
     now: datetime,
     version: str,
     base: Message | None,
+    provider: str,
 ) -> dict[str, Any]:
     meta = {
         "id": request.identity.native_id,
@@ -998,7 +1032,7 @@ def _session_meta(
         "cli_version": version,
         "source": "cli",
         "history_mode": "legacy",
-        "model_provider": "openai",
+        "model_provider": provider,
         "base_instructions": json.loads(cast(Opaque, base.content[0]).payload) if base else None,
         "ringleader": native.session_metadata(conversation),
         "ringleader_title": request.title,
@@ -1115,7 +1149,7 @@ class CodexAdapter:
         result = native.probe_version(self.executable, "codex", runner)
         output = result.stdout.decode(errors="replace").strip()
         verdict = check_version(
-            cli_version(output) if result.returncode == 0 else "", PINNED, self.versions
+            cli_version(output) if result.returncode == 0 else "", PINNED, local=self.versions
         )
         if not verdict.accepted or verdict.basis is None:
             return native.version_compatibility("Codex writer", PROFILE, verdict, output)
@@ -1126,7 +1160,13 @@ class CodexAdapter:
             )
         except (PreservationError, OSError) as exc:
             return Compatibility(False, None, (str(exc),), output)
-        return native.version_compatibility("Codex writer", PROFILE, verdict, output, schema)
+        compatibility = native.version_compatibility(
+            "Codex writer", PROFILE, verdict, output, schema
+        )
+        return replace(compatibility, target_configuration=self.current_configuration(roots))
+
+    def current_configuration(self, roots: NativeRoots) -> tuple[tuple[str, str], ...]:
+        return _provider_configuration(_configured_provider(roots))
 
     def stage(self, conversation: Conversation, request: TargetRequest) -> NativeStage:
         validate(conversation)
@@ -1147,11 +1187,14 @@ class CodexAdapter:
         target = request.identity.native_id
         ref = now.strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-") + target + ".jsonl"
         applied = self.normalizations(PROFILE)
+        provider = dict(request.target_configuration).get("model_provider") or _configured_provider(
+            request.roots
+        )
         try:
-            rows, preview = self._rows(conversation, request, now, version)
+            rows, preview = self._rows(conversation, request, now, version, provider)
         except CheckpointShape:
             conversation = flattened(conversation)
-            rows, preview = self._rows(conversation, request, now, version)
+            rows, preview = self._rows(conversation, request, now, version, provider)
             applied = (*applied, flattened_checkpoint(PROFILE.name), FLATTENED_VIEW)
         epoch = int(now.timestamp())
         payload = {
@@ -1164,7 +1207,7 @@ class CodexAdapter:
             "recency_at": epoch,
             "recency_at_ms": int(now.timestamp() * 1000),
             "source": "cli",
-            "model_provider": "openai",
+            "model_provider": provider,
             "cwd": str(request.roots.cwd),
             "title": request.title,
             "name": request.title,
@@ -1195,9 +1238,10 @@ class CodexAdapter:
         request: TargetRequest,
         now: datetime,
         version: str,
+        provider: str,
     ) -> tuple[list[dict[str, Any]], str]:
         base, context = _split_base(conversation.context)
-        rows = [_session_meta(conversation, request, now, version, base)]
+        rows = [_session_meta(conversation, request, now, version, base, provider)]
         assets = {item.id: item for item in conversation.attachments}
         visible_calls = _tool_calls(conversation.history)
         results = {

@@ -5,7 +5,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from .. import namefilter, registry
+from .. import launchers, namefilter, registry
+from ..agents import display_agent
 from ..camlock_connection import camlock_client, connection_settings, inference_model_id
 from ..compaction.engine import EFFORTS
 from ..config import (
@@ -21,6 +22,7 @@ from ..config import (
 )
 from ..durations import parse_duration
 from ..models import active_model, describe
+from ..paths import config_path
 from . import default_registry
 
 _VALID_ENGINES = ("claude", "codex", "llm", "camlock")
@@ -66,6 +68,9 @@ def _show() -> int:
     for label, field in _MEMORY_PATHS.items():
         print(f"{label}: {getattr(cfg, field) or 'default'}")
     print(f"session.filters: {', '.join(cfg.session_filters) or 'none'}")
+    configured, problems = launchers.parse(cfg.launchers, _launcher_agents())
+    invalid = f" (invalid: {'; '.join(problems)})" if problems else ""
+    print(f"launchers: {', '.join(item.name for item in configured) or 'none'}{invalid}")
     print(f"inbox.keys: {cfg.inbox_keys}")
     for key in USAGE_DEFAULTS:
         try:
@@ -340,12 +345,101 @@ def _filter(args: list[str]) -> int:
     return 0
 
 
+_LAUNCHER_USAGE = {
+    "add": "usage: rl config launcher add <name> <agent> [--] [args...]",
+    "remove": "usage: rl config launcher remove <name>",
+    "list": "usage: rl config launcher list",
+}
+
+
+def _launcher_line(item: launchers.Launcher) -> str:
+    return f"{item.name}: {shlex.join((display_agent(item.agent), *item.args))}"
+
+
+def _launcher_agents() -> dict[str, frozenset[str]]:
+    from ..resume import launcher_agents  # noqa: PLC0415 -- loads every session source
+
+    return launcher_agents()
+
+
+def _launcher(args: list[str]) -> int:
+    if not args:
+        print(f"usage: rl config launcher <{'|'.join(_LAUNCHER_USAGE)}> ...", file=sys.stderr)
+        return 2
+    sub, rest = args[0], args[1:]
+    if sub not in _LAUNCHER_USAGE:
+        print(f"rl config launcher: unknown subcommand '{sub}'", file=sys.stderr)
+        return 2
+    cfg = load_config()
+    raw = cfg.launchers
+    if not isinstance(raw, dict):
+        print(
+            f'rl config launcher: "launchers" in {config_path()} must be an object; '
+            "fix or delete that key",
+            file=sys.stderr,
+        )
+        return 2
+    if sub == "list" and not rest:
+        for line in _launcher_lines(raw):
+            print(line)
+        if not raw:
+            print("no launchers")
+        return 0
+    if sub == "remove" and len(rest) == 1:
+        return _remove_launcher(cfg, raw, rest[0])
+    if sub == "add" and len(rest) >= 2:  # noqa: PLR2004 -- name and agent
+        extra = rest[2:]
+        given = extra[1:] if extra[:1] == [launchers.END_OF_OPTIONS] else extra
+        return _add_launcher(cfg, raw, rest[0], rest[1], tuple(given))
+    print(_LAUNCHER_USAGE[sub], file=sys.stderr)
+    return 2
+
+
+def _launcher_lines(raw: dict[str, object]) -> list[str]:
+    agents = _launcher_agents()
+    lines = []
+    for name, entry in raw.items():
+        try:
+            lines.append(_launcher_line(launchers.entry_launcher(name, entry, agents)))
+        except launchers.LauncherError as error:
+            lines.append(f"{name}: invalid — {error}")
+    return lines
+
+
+def _remove_launcher(cfg: Config, raw: dict[str, object], name: str) -> int:
+    if name not in raw:
+        print(f"rl config launcher remove: '{name}' is not a launcher", file=sys.stderr)
+        return 2
+    cfg.launchers = {key: value for key, value in raw.items() if key != name}
+    save_config(cfg)
+    print(f"removed launcher '{name}'")
+    return 0
+
+
+def _add_launcher(
+    cfg: Config, raw: dict[str, object], name: str, agent: str, args: tuple[str, ...]
+) -> int:
+    if name in raw:
+        print(f"rl config launcher add: '{name}' is already a launcher", file=sys.stderr)
+        return 2
+    try:
+        added = launchers.launcher(name, agent, args, _launcher_agents())
+    except launchers.LauncherError as error:
+        print(f"rl config launcher add: {error}", file=sys.stderr)
+        return 2
+    cfg.launchers = {**raw, name: launchers.document(added)}
+    save_config(cfg)
+    print(f"added launcher {_launcher_line(added)}")
+    return 0
+
+
 # dispatched from, and enumerated by `commands.command_paths()`: one declaration, so a
 # subcommand cannot exist without the coverage gate seeing it
 _ACTIONS: dict[str, Callable[[list[str]], int]] = {
     "show": lambda rest: _show(),
     "set": _set,
     "filter": _filter,
+    "launcher": _launcher,
     "connect": lambda rest: _connect(),
 }
 SUBCOMMANDS: tuple[str, ...] = tuple(_ACTIONS)

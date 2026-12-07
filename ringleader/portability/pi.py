@@ -37,7 +37,7 @@ from .model import (
     validate,
 )
 from .snapshot import SourceSnapshot, snapshot_files
-from .verification import VerificationRecord, local_versions
+from .verification import VerificationRecord, local_versions, overridden_versions
 from .versions import check_version
 
 SESSION_VERSION = 3
@@ -654,6 +654,7 @@ class PiAdapter:
     ) -> None:
         self.executable = executable
         self.verified = local_versions(verified, "pi")
+        self.overridden = overridden_versions(verified, "pi")
 
     def inspect_source(self, request: SourceRequest) -> Compatibility:
         try:
@@ -677,7 +678,12 @@ class PiAdapter:
         return native.version_compatibility(
             "Pi writer",
             PROFILE,
-            check_version(output if result.returncode == 0 else "", PINNED, self.verified),
+            check_version(
+                output if result.returncode == 0 else "",
+                PINNED,
+                local=self.verified,
+                overridden=self.overridden,
+            ),
             output,
         )
 

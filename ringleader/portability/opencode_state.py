@@ -55,6 +55,11 @@ def database_path(roots: NativeRoots) -> Path:
 def _table_structure(connection: sqlite3.Connection, table: str) -> dict[str, Any]:
     columns = sorted(list(row[1:6]) for row in connection.execute(f'PRAGMA table_info("{table}")'))
     if not columns:
+        if connection.execute("PRAGMA table_info(session_v2)").fetchone():
+            raise PreservationError(
+                f"OpenCode SQLite schema lacks table {table}: this OpenCode keeps sessions in "
+                "session_v2, which ringleader cannot write yet"
+            )
         raise PreservationError(f"OpenCode SQLite schema lacks table {table}")
     foreign_keys = sorted(
         (list(row[2:8]) for row in connection.execute(f'PRAGMA foreign_key_list("{table}")')),

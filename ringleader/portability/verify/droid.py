@@ -11,12 +11,14 @@ from .. import native
 from ..capabilities import NativeRoots, RunResult, TargetRequest
 from ..compare import compare
 from ..droid import (
-    CANCELLED,
+    INTERRUPTED,
     LLM_SUMMARY,
+    OLDER_INTERRUPTED,
     PROFILE,
     PROVIDER_SWITCH,
     DroidAdapter,
     local_owner,
+    older_summary_text,
     read,
     summary_text,
 )
@@ -40,6 +42,7 @@ from .common import (
     loopback,
     require,
     require_equal,
+    require_one_of,
     require_outside_checkout,
 )
 
@@ -187,6 +190,8 @@ class Case:
     conversation: Conversation
     summary: str | None = None
     tool: dict[str, Any] = field(default_factory=lambda: SUCCESS)
+    older_tool: dict[str, Any] | None = None
+    older_summary: str | None = None
     drop_results: bool = False
     compactions: int = 0
 
@@ -209,8 +214,14 @@ def assert_request(messages: list[dict[str, Any]], case: Case) -> None:
         require_equal(
             [item["role"] for item in body], ["user", "assistant", "user", "assistant"], "roles"
         )
-        require_equal(
-            body[0]["content"], [{"type": "text", "text": case.summary}], "summary wrapper"
+        require_one_of(
+            body[0]["content"],
+            [
+                [{"type": "text", "text": text}]
+                for text in (case.summary, case.older_summary)
+                if text
+            ],
+            "summary wrapper",
         )
     call = body[1]["content"][1]
     require_equal(
@@ -219,9 +230,13 @@ def assert_request(messages: list[dict[str, Any]], case: Case) -> None:
         "tool call",
     )
     tool = body[2]["content"][0]
-    require_equal(
+    require_one_of(
         (tool["type"], tool["tool_use_id"], tool.get("is_error", False), tool["content"]),
-        ("tool_result", call["id"], case.tool["is_error"], case.tool["content"]),
+        [
+            ("tool_result", call["id"], form["is_error"], form["content"])
+            for form in (case.tool, case.older_tool)
+            if form is not None
+        ],
         "tool result and error flag",
     )
     require_equal(_text_of(body[-1]), "Final answer", "final answer order")
@@ -240,9 +255,9 @@ def _without_results(data: bytes) -> bytes:
     )
 
 
-def _cancelled(conversation: Conversation) -> bool:
+def _interrupted(conversation: Conversation) -> bool:
     return any(
-        part == ToolResult(part.call_id, (Text(CANCELLED),), False)
+        part == ToolResult(part.call_id, (Text(INTERRUPTED),), True)
         for message in conversation.context
         for part in message.content
         if isinstance(part, ToolResult)
@@ -267,7 +282,7 @@ def native_case(case: Case, executable: str, base: Path) -> str:
     )
     if case.drop_results:
         data = _without_results(data)
-        require(_cancelled(read(data, identity)), "reader cancels the unanswered call")
+        require(_interrupted(read(data, identity)), "reader interrupts the unanswered call")
     path = roots.store / stage.source_ref
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -306,7 +321,8 @@ def cases(original: Conversation) -> tuple[Case, ...]:
         Case(
             "cancelled",
             with_hidden(original),
-            tool={"is_error": False, "content": CANCELLED},
+            tool={"is_error": True, "content": INTERRUPTED},
+            older_tool={"is_error": False, "content": OLDER_INTERRUPTED},
             drop_results=True,
         ),
         *(
@@ -315,6 +331,7 @@ def cases(original: Conversation) -> tuple[Case, ...]:
                 checkpointed(original, summary_text(kind, body)),
                 summary_text(kind, body),
                 compactions=1,
+                older_summary=older_summary_text(body) if kind == LLM_SUMMARY else None,
             )
             for kind, body in ((LLM_SUMMARY, "checkpoint summary"), (PROVIDER_SWITCH, SWITCH_BODY))
         ),
