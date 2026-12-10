@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from .. import paths, prune, registry
+from .. import errorlog, paths, prune, registry
 from ..decisions import (
     ClassifyOp,
     Executor,
@@ -78,7 +78,6 @@ type WriterEvent = Started | OpProgress | Finished | Drained
 type Execute = Callable[[Op, OpContext], Outcome] | Executor
 
 GROUP_LIMIT = prune.DELETE_BATCH
-ERROR_LOG_LIMIT = 1_000_000
 type MakeContext = Callable[[CancelCheck, Callable[[RoundupProgress], None]], OpContext]
 type _Result = tuple[Outcome, BaseException | None]
 
@@ -394,13 +393,12 @@ class Writer:
         return Snapshot(reg, generation, scanned=True, taken_at=self._clock())
 
     def _log(self, entry: _Entry, trace: str) -> None:
-        path = self._error_log or paths.state_dir() / "inbox-errors.log"
-        stamp = datetime.now(UTC).isoformat()
+        heading = f"{type(entry.op).__name__} ({entry.label})"
+        errorlog.record_trace(f"inbox: writer {heading}", trace)
+        path = self._error_log or paths.inbox_error_log_path()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.exists() and path.stat().st_size >= ERROR_LOG_LIMIT:
-                path.replace(path.with_name(path.name + ".1"))
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{stamp} {type(entry.op).__name__} ({entry.label})\n{trace}\n")
+            errorlog.append_rotating(
+                path, errorlog.redacted(f"{datetime.now(UTC).isoformat()} {heading}\n{trace}\n")
+            )
         except OSError:
             return

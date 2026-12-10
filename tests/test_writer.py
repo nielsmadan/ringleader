@@ -13,7 +13,6 @@ from ringleader.decisions import (
     ReloadOp,
     SnoozeOp,
 )
-from ringleader.home import writer as writer_module
 from ringleader.home.writer import (
     GROUP_LIMIT,
     Batch,
@@ -58,7 +57,7 @@ class Harness:
             executor=self,
             make_context=self.make_context,
             deliver=self.deliver,
-            **{"delete_grace": 0.0, "error_log": tmp_path / "errors.log", **options},
+            **{"delete_grace": 0.0, "error_log": tmp_path / "inbox-errors.log", **options},
         )
         self.writer.start()
 
@@ -329,7 +328,7 @@ def test_an_exception_becomes_an_internal_error_outcome_and_a_log_line(tmp_path)
         "internal error: ValueError: boom",
     )
     assert finished.internal is error
-    log = (tmp_path / "errors.log").read_text()
+    log = (tmp_path / "inbox-errors.log").read_text()
     assert "ArchiveOp (archive a)" in log
     assert "ValueError: boom" in log
 
@@ -342,7 +341,7 @@ def test_join_current_does_not_return_while_a_ready_op_is_queued(tmp_path):
         make_context=h.make_context,
         deliver=h.deliver,
         delete_grace=0.0,
-        error_log=tmp_path / "errors.log",
+        error_log=tmp_path / "inbox-errors.log",
     )
     idle_writer.submit([KeepOp(_seen("b"))], label="keep b")
     assert idle_writer.join_current(timeout=0.01) is False
@@ -410,7 +409,7 @@ def test_the_writer_survives_a_failing_consumer(tmp_path):
     h.writer.submit([second], label="keep b")
     h.drained(2)
     assert (h.ran, h.writer.idle, h.writer.unfinished) == ([second], True, 0)
-    assert "consumer failed" in (tmp_path / "errors.log").read_text()
+    assert "consumer failed" in (tmp_path / "inbox-errors.log").read_text()
 
 
 def _grouped(tmp_path, **options):
@@ -625,7 +624,7 @@ def test_the_real_executor_groups_by_default(tmp_path, monkeypatch):
         executor=decisions.as_executor(None),
         make_context=h.make_context,
         deliver=h.deliver,
-        error_log=tmp_path / "errors.log",
+        error_log=tmp_path / "inbox-errors.log",
     )
     seen = Seen(("claude-code", "on-disk"), "on-disk", "x", None)
     real.submit([KeepOp(seen), SnoozeOp(seen, "later")], label="2 decisions")
@@ -648,15 +647,12 @@ def test_an_injected_executor_object_is_used_as_is_and_a_callable_runs_one_by_on
     assert (calls, results) == ([ops[1]], [None, Outcome(True, "", True)])
 
 
-def test_a_full_error_log_rotates_to_one_previous_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(writer_module, "ERROR_LOG_LIMIT", 10)
-    log = tmp_path / "errors.log"
-    log.write_text("older entries past the limit\n")
-    (tmp_path / "errors.log.1").write_text("oldest\n")
+def test_a_failed_op_is_logged_with_secrets_masked(tmp_path):
     h = Harness(tmp_path)
     boom = ArchiveOp(_seen("a"))
-    h.raises[boom] = ValueError("boom")
+    h.raises[boom] = ValueError("rejected --api-key sk1234567890abcdef")
     h.writer.submit([boom], label="archive a")
     h.drained()
-    assert (tmp_path / "errors.log.1").read_text() == "older entries past the limit\n"
-    assert log.read_text().splitlines()[0].endswith("ArchiveOp (archive a)")
+    log = (tmp_path / "inbox-errors.log").read_text()
+    assert log.splitlines()[0].endswith("ArchiveOp (archive a)")
+    assert "ValueError: rejected --api-key [REDACTED:secret_flag]" in log

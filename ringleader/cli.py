@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from typing import Any, TextIO
 
-from . import registry, session_env
+from . import errorlog, registry, session_env
 
 _FLAT = (
     "overview",
@@ -134,6 +135,18 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
+    previous = threading.excepthook
+    threading.excepthook = errorlog.ThreadCrashLog(previous)
+    try:
+        return _main(argv)
+    except Exception as error:
+        errorlog.record(f"rl {argv[0]}" if argv else "rl", error)
+        raise
+    finally:
+        threading.excepthook = previous
+
+
+def _main(argv: list[str]) -> int:
     if not argv and _opens_inbox():
         argv = ["inbox"]
     if not argv or argv[0] in ("-h", "--help", "help"):

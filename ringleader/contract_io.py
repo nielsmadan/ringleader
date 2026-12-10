@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from . import (
     config,
     contract,
+    errorlog,
     export,
     handoff,
     harvests,
@@ -111,6 +112,7 @@ def _tail_item(reg: dict[str, Any], qualified: str, max_chars: int) -> dict[str,
     except FileNotFoundError:
         return contract.tail_item(qualified, thread, None, max_chars, "transcript not found")
     except Exception as error:  # noqa: BLE001 - one bad transcript must not fail the batch
+        errorlog.record(f"session tail: {qualified}", error)
         reason = f"could not read the transcript ({type(error).__name__})"
         return contract.tail_item(qualified, thread, None, max_chars, reason)
     return contract.tail_item(qualified, thread, text, max_chars, None)

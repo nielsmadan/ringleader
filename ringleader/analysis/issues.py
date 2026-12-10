@@ -9,6 +9,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from itertools import combinations
 
+from .. import errorlog
 from . import rollups
 from .embed import Embedder
 from .rollups import ProjectInfo, Scope
@@ -111,6 +112,7 @@ def merge_signatures(
     try:
         vectors = [_normalized(v) for v in embedder.encode(head)]
     except Exception as error:  # noqa: BLE001 -- a failing model degrades to exact signatures
+        errorlog.record("analyze: embedding signatures", error)
         return Merge(exact, f"embedding failed: {error}")
     if len(vectors) != len(head):
         return Merge(exact, f"embedder returned {len(vectors)} vectors for {len(head)} signatures")

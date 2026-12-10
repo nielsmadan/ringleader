@@ -324,10 +324,17 @@ def _load_session(
                 file=sys.stderr,
             )
             return None, False
+        except Exception as error:
+            error.add_note(f"while parsing {ref.source} session {ref.file or source_ref}")
+            raise
         session.cache_version = parser_version
         session.file_fingerprint = ref.fingerprint
     elif isinstance(src, CachedMetadataSource):
-        src.refresh_cached_metadata(session)
+        try:
+            src.refresh_cached_metadata(session)
+        except Exception as error:
+            error.add_note(f"while refreshing {ref.source} session {ref.file or source_ref}")
+            raise
     session.source_ref = source_ref
     return session, cached
 

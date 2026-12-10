@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
 from .. import (
+    errorlog,
     export,
     gitinfo,
     launchers,
@@ -636,11 +637,14 @@ def _plan(pick: _Pick, target_source: str, here: str) -> _Plan:
 def _live(source: str, session_id: str | None, probe: Presence) -> bool:
     if not session_id:
         return False
+    from .. import revalidate  # noqa: PLC0415 -- only a moved session needs it
+
     try:
-        live = probe()
-    except Exception:  # noqa: BLE001 -- a probe that fails any way means "not running"
+        live = revalidate.probe(probe)()
+    except Exception as error:  # noqa: BLE001 -- a probe that fails any way means "not running"
+        errorlog.record("resume: presence check", error)
         return False
-    return (resume.agent_name(source), session_id) in live
+    return live is not None and (resume.agent_name(source), session_id) in live
 
 
 def _running(thread: dict[str, Any], probe: Presence) -> bool:

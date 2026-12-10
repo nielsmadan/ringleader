@@ -82,6 +82,7 @@ def test_config_set_and_show_roundtrip(tmp_path):
         "usage_claude_auth": "env",
         "usage_codex_auth": "disabled",
         "usage_cache_seconds": 60,
+        "debug": False,
     }
 
 
@@ -527,3 +528,25 @@ def test_config_launcher_explains_launchers_that_are_not_an_object(tmp_path):
     r = _run("config", "launcher", "list", env=env)
     assert r.returncode == 2
     assert f'"launchers" in {path} must be an object' in r.stderr
+
+
+def test_config_set_debug_on_names_the_error_log_and_off_or_default_clears_it(tmp_path):
+    env = _env(tmp_path)
+
+    assert "debug: off" in _run("config", "show", env=env).stdout
+    assert _run("config", "set", "debug", "on", env=env).returncode == 0
+    shown = _run("config", "show", env=env).stdout
+    assert f"debug: on — errors go to {tmp_path / 'ringleader' / 'errors.log'}" in shown
+    assert json.loads((tmp_path / "ringleader" / "config.json").read_text())["debug"] is True
+
+    for value in ("off", "default"):
+        assert _run("config", "set", "debug", "on", env=env).returncode == 0
+        assert _run("config", "set", "debug", value, env=env).returncode == 0
+        assert "debug: off" in _run("config", "show", env=env).stdout
+
+
+def test_config_set_debug_rejects_other_values(tmp_path):
+    r = _run("config", "set", "debug", "yes", env=_env(tmp_path))
+
+    assert r.returncode == 2
+    assert "debug is 'yes'; it must be on, off or default" in r.stderr

@@ -16,7 +16,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import lifecycle, registry, scanner
+from .. import errorlog, lifecycle, registry, scanner
 from ..paths import archive_root
 from ..session_env import current_session
 from . import default_registry
@@ -105,11 +105,13 @@ def _sweep_from_hook(args: argparse.Namespace) -> int:
         open(os.devnull, "w", encoding="utf-8") as sink,
         contextlib.redirect_stdout(sink),
         contextlib.redirect_stderr(sink),
-        contextlib.suppress(Exception),
     ):
-        session_id = _session_id_from_hook_payload(sys.stdin.read())
-        if session_id is not None:
-            _sweep(args, session_id)
+        try:
+            session_id = _session_id_from_hook_payload(sys.stdin.read())
+            if session_id is not None:
+                _sweep(args, session_id)
+        except Exception as error:  # noqa: BLE001 -- the hook exits 0 whatever the sweep does
+            errorlog.record("sweep: session-end hook", error)
     return 0
 
 

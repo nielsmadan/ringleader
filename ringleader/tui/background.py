@@ -6,6 +6,8 @@ import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .. import errorlog
+
 
 class CancelToken:
     def __init__(self) -> None:
@@ -94,7 +96,10 @@ def start_daemon[T, P](
         try:
             result = Done(job(active, throttle.report))
         except BaseException as error:  # noqa: BLE001 -- the result callback is the only exit
-            result = Failed(error, traceback.format_exc())
+            trace = traceback.format_exc()
+            if isinstance(error, Exception):
+                errorlog.record_trace(f"background job: {name}", trace)
+            result = Failed(error, trace)
         throttle.close()
         on_result(result)
 

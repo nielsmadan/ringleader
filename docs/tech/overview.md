@@ -86,6 +86,16 @@ state dir and answers `rl analyze` from it.
   to apply. Native memory removal needs explicit per-entry approval. `workspace move`
   confirms and installers show a diff.
 
+- **A caught error is logged or re-raised, never dropped.** Every `except Exception`,
+  `except BaseException`, bare `except` and `suppress(Exception)` either passes the error to
+  `errorlog.record` / `record_trace` or re-raises it; `tests/test_errorlog.py` checks this over
+  the AST, and the few sites that hand the error on some other way are listed in its
+  `PASSED_ON`. `record` writes nothing unless `rl config set debug on`, never raises, and redacts
+  each entry with `compaction.redact`. `cli.main`, a thread hook and `tui/crashlog.CrashLoggingApp`
+  record crashes. Expected states, such as `PresenceUnavailable` or git being absent, are caught
+  narrowly ahead of the catch-all so they stay out of the log. Contexts read `<area>: <what>`
+  (`picker: full scan`); a source parse failure carries a note naming the session file.
+
 ## Why this shape
 
 Python for a tool whose whole job is reading JSONL that agent CLIs already write locally; one

@@ -13,7 +13,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Literal
 
-from .. import paths
+from .. import errorlog, paths
 from ..compressed import open_text, prefer_plain
 from ..sources.base import stat_fingerprint
 from ..sources.claude_code import default_projects_dir
@@ -188,6 +188,7 @@ def _ingest_one(
         if facts is not None:
             store.replace_transcript(conn, facts, *derive(facts))
     except Exception as error:  # noqa: BLE001 -- any failure is recorded against its transcript
+        errorlog.record(f"analyze: indexing {ref.path}", error)
         conn.execute("ROLLBACK TO transcript")
         conn.execute("RELEASE transcript")
         store.record_failure(conn, ref, f"{type(error).__name__}: {error}", now_iso)

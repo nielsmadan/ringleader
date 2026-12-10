@@ -3,8 +3,9 @@ import json
 import os
 import time
 
-from ringleader import lifecycle
+from ringleader import lifecycle, paths
 from ringleader.commands import sweep
+from ringleader.config import Config, save_config
 
 
 def _world(tmp_path, *, mark, age_seconds):
@@ -274,3 +275,17 @@ def test_from_hook_exits_zero_and_silent_when_the_registry_is_unreadable(
     assert sweep.cmd_sweep(["--from-hook", "--registry", str(reg)]) == 0
     assert transcript.exists()
     assert capsys.readouterr() == ("", "")
+
+
+def test_from_hook_logs_the_swallowed_error_when_debug_is_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    save_config(Config(debug=True))
+    reg, _ = _world(tmp_path, mark=True, age_seconds=0)
+    reg.write_text("{broken")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s1"})))
+
+    assert sweep.cmd_sweep(["--from-hook", "--registry", str(reg)]) == 0
+    assert capsys.readouterr() == ("", "")
+    logged = paths.error_log_path().read_text(encoding="utf-8")
+    assert "[sweep: session-end hook]" in logged
+    assert "JSONDecodeError" in logged

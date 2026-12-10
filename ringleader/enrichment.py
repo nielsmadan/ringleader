@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import math
 import queue
 import threading
@@ -8,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import export, registry
+from . import errorlog, export, registry
 from .compaction.redact import redact
 from .models import with_cancel
 from .models.base import Model, ModelError
@@ -229,7 +228,12 @@ def _attempt(
         found = classify(with_cancel(model, stop), thread, tail)
         outcome = Classified(identity, thread["mtime"], found)
     except BaseException as error:  # noqa: BLE001 -- every taken id reports one result
-        outcome = _Interrupted() if stop() else error
+        if stop():
+            outcome = _Interrupted()
+        else:
+            if isinstance(error, Exception):
+                errorlog.record(f"enrich: session {identity[1]}", error)
+            outcome = error
     finally:
         if judged:
             _record(breaker, outcome)
@@ -316,8 +320,10 @@ def enrich_sessions(  # noqa: PLR0913 -- injection points the suite drives
     except BaseException:
         abort.set()
         if batch:
-            with contextlib.suppress(Exception):
+            try:
                 commit(tuple(batch))
+            except Exception as error:  # noqa: BLE001 -- the original failure is re-raised below
+                errorlog.record("enrich: saving results after a failure", error)
         raise
     return EnrichOutcome(
         classified=classified,

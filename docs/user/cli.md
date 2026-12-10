@@ -452,6 +452,7 @@ and a `launchers:` line naming the saved launchers and any invalid entry.
 | `memory.codex_sqlite_home` | absolute path to the effective Codex SQLite home. `default` uses native configuration. |
 | `memory.claude_trust_file` | absolute path to the native trust document for a custom Claude configuration. `default` uses the native default when applicable. |
 | `inbox.keys` | `vim` (default) \| `circus` — the `rl inbox` triage keys; `circus` matches the circus app's Inbox |
+| `debug` | `on` \| `off` (default) \| `default`. When on, every error rl catches and carries on from, and every crash, is appended with its full traceback to `<state dir>/errors.log`, which `rl config show` names. The file is owner-only, rotates to `errors.log.1` at 1 MB and keeps the command line of each entry. Secrets are masked best-effort, but entries can include session paths and transcript excerpts, so read a log before sharing it. |
 | `usage.claude_auth` | `env` (default) for an environment OAuth token, or `agent` to reuse the selected Claude Code profile. `default` resets to `env`. |
 | `usage.codex_auth` | `disabled` (default), or `agent` to reuse the Codex CLI login. `default` resets to `disabled`. |
 | `usage.cache_seconds` | Integer from `0` to `3600` for online usage cache freshness. The default is `60`. `default` resets to `60`. |

@@ -12,19 +12,20 @@ from typing import Any, ClassVar, Literal, cast
 
 from rich.text import Text
 from textual import work
-from textual.app import App, ComposeResult
+from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.screen import Screen
 from textual.timer import Timer
 from textual.widgets import Footer, Header, Input, Label, OptionList
 from textual.widgets.option_list import Option
 
-from .. import contract, overview, refresh, registry, resume, scanner
+from .. import contract, errorlog, overview, refresh, registry, resume, revalidate, scanner
 from ..agents import source_of
 from ..launchers import Launcher
 from ..presence import SETUP_COMMAND, PresenceClient
 from ..resume import Haystack, Placement, Scope, SessionAction, agent_name, launchable_agents
 from ..sources.base import WorkspaceRelocatingSource
+from ..tui.crashlog import CrashLoggingApp
 from ..tui.keys import nav_bindings
 from ..tui.modals import (
     AgentChoice,
@@ -582,6 +583,7 @@ class PickerScreen(Screen[Choice | None]):
                     )
                 )
             except Exception as error:  # noqa: BLE001 -- the full scan can still recover
+                errorlog.record("picker: workspace scan", error)
                 results.put(RefreshResult(None, None, None, str(error), stage="workspace"))
         if stopped.is_set():
             return
@@ -597,6 +599,7 @@ class PickerScreen(Screen[Choice | None]):
                 reg, note = refreshed.reg, refreshed.note
                 unavailable_sources = refreshed.unavailable_sources
         except Exception as error:  # noqa: BLE001 -- report in the UI, do not crash it
+            errorlog.record("picker: full scan", error)
             warning = f"scan failed: {error}"
         if stopped.is_set():
             return
@@ -609,8 +612,9 @@ class PickerScreen(Screen[Choice | None]):
             return
         running: frozenset[tuple[str, str]] | None
         try:
-            running = self._presence()
-        except Exception:  # noqa: BLE001 -- no badges; a move still refuses on unknown
+            running = revalidate.probe(self._presence)()
+        except Exception as error:  # noqa: BLE001 -- no badges; a move still refuses on unknown
+            errorlog.record("picker: presence check", error)
             running = None
         results.put(RefreshResult(None, running, None, None, stage="presence"))
 
@@ -779,8 +783,9 @@ class PickerScreen(Screen[Choice | None]):
         self.dismiss(None)
 
 
-class PickerApp(App[Choice | None]):
+class PickerApp(CrashLoggingApp[Choice | None]):
     TITLE = "rl resume"
+    CRASH_CONTEXT = "picker"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("ctrl+c", "app.simulate_key('escape')", show=False, priority=True),
     ]

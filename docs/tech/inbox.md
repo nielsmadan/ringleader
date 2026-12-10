@@ -123,8 +123,9 @@ ops that have not started; `writer.unfinished` adds the ones claimed but not yet
   submitted after it runs first.
 - In read-only mode every submit except a reload is refused with `read-only: <what> is disabled`.
 - An unexpected exception in an op becomes an `internal error: <type>: <message>` outcome and the
-  traceback is appended to `<state dir>/inbox-errors.log`, which rotates to
-  `inbox-errors.log.1` once it reaches 1 MB. Inside a group, only the op that raised gets the
+  traceback is appended to `<state dir>/inbox-errors.log` whatever the `debug` setting, and to
+  `errors.log` as well when it is on. Both go through `errorlog.append_rotating` after `errorlog.redacted` masks
+  secrets: owner-only, and rotated to `.1` once they reach 1 MB. Inside a group, only the op that raised gets the
   internal error; when the whole group raises, every op in it gets the error and the traceback is
   logged once. `InboxApp(strict=True)` re-raises it instead.
 - A registry write that fails after a file already moved reports it: "on disk, but the registry

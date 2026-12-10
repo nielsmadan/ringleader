@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import errorlog
 from ..gitinfo import lookup_git_project, resolve_many
 from ..harvests import Harvest, HarvestSnapshot, pending_snapshot
 from ..memory_types import MemoryOrigin
@@ -55,6 +56,7 @@ def read_harvest_queue(
         snapshot = pending_snapshot(path, previous)
         return HarvestQueueRead(started, snapshot, routed_harvests(snapshot.items))
     except Exception as error:  # noqa: BLE001 -- report a failed queue read without losing the scan
+        errorlog.record("inbox: harvest queue", error)
         return HarvestQueueRead(started, None, error=str(error))
 
 

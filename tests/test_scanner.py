@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from ringleader import registry
+from ringleader import registry, scanner
 from ringleader.gitinfo import GitLookupFailedError, GitProject
 from ringleader.scanner import scan, scoped_refs
 from ringleader.sources.base import NormalizedSession, RawRef
@@ -529,3 +529,21 @@ def test_default_scan_uses_current_storage_environment(tmp_path, monkeypatch):
         monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(root))
         found = scanner.scan(git_resolver=lambda cwd: None)
         assert [session.session_id for session in found] == [name]
+
+
+class _BrokenSource:
+    name = "broken"
+
+    def parse(self, ref):
+        raise AttributeError("'list' object has no attribute 'get'")
+
+
+def test_a_parse_failure_names_the_session_file(tmp_path):
+    transcript = tmp_path / "rollout.jsonl"
+    transcript.write_text("[]\n")
+    ref = RawRef(source="broken", file=str(transcript), mtime="0", size_bytes=3)
+
+    with pytest.raises(AttributeError) as raised:
+        scanner._load_session(_BrokenSource(), ref, {})
+
+    assert raised.value.__notes__ == [f"while parsing broken session {transcript}"]

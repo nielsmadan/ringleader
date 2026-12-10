@@ -64,6 +64,7 @@ from ..resume import Scope
 from ..revalidate import Identity, Seen
 from ..roundup import EnrichScope, RoundupPlan, RoundupProgress
 from ..tui.background import CancelToken, Done, Failed, Job
+from ..tui.crashlog import CrashLoggingApp
 from ..tui.modals import AgentPickModal, ConfirmModal
 from ..tui.types import Clock, Presence, Refresher
 from . import overlay
@@ -272,8 +273,9 @@ def _target_binding(key: str, target: ScreenTarget) -> Binding:
     return Binding(key, f"go_to('{target.value}')", target.value, show=False)
 
 
-class InboxApp(App[ExitIntent | None]):
+class InboxApp(CrashLoggingApp[ExitIntent | None]):
     TITLE = "rl inbox"
+    CRASH_CONTEXT = "inbox"
     COMMANDS = App.COMMANDS | {InboxCommands}
 
     BINDINGS: ClassVar[list[BindingType]] = [

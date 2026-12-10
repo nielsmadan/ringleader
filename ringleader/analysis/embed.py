@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .. import errorlog
+
 EMBED_MODEL = "minishlab/potion-base-8M"
 OFFLINE_ENV = "HF_HUB_OFFLINE"
 HF_CONSTANTS = "huggingface_hub.constants"
@@ -64,6 +66,7 @@ def load_embedder(*, allow_download: bool) -> EmbedLoad:
         except ImportError:
             return EmbedLoad(None, NOT_INSTALLED)
         except Exception as error:  # noqa: BLE001 -- a broken install degrades to exact signatures
+            errorlog.record("analyze: importing the embed model", error)
             return EmbedLoad(None, f"embed model failed to load: {error}")
         _set_hub_constant(not allow_download)
         try:
@@ -72,5 +75,6 @@ def load_embedder(*, allow_download: bool) -> EmbedLoad:
             reason = f"embed model failed to load: {error}" if allow_download else NOT_DOWNLOADED
             return EmbedLoad(None, reason)
         except Exception as error:  # noqa: BLE001 -- any load failure degrades to exact signatures
+            errorlog.record("analyze: loading the embed model", error)
             return EmbedLoad(None, f"embed model failed to load: {error}")
     return EmbedLoad(_StaticEmbedder(model), None)

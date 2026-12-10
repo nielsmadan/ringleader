@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .. import registry, revalidate
+from .. import errorlog, registry, revalidate
 from ..harvests import HarvestSnapshot
 from ..models import Model, ModelTask, describe
 from ..refresh import Refreshed
@@ -133,6 +133,7 @@ class ScanService:
                 return refreshed.reg, refreshed.note, True, refreshed.unavailable_sources
             reg, note = self._refresher(self._registry_path, now_iso)
         except Exception as error:  # noqa: BLE001 -- a failed scan still shows the disk
+            errorlog.record("inbox: session scan", error)
             warnings.append(f"scan failed: {error}")
             return registry.load_registry(self._registry_path), None, False, frozenset()
         return reg, note, True, frozenset()
@@ -141,6 +142,7 @@ class ScanService:
         try:
             return revalidate.probe(self._presence)()
         except Exception as error:  # noqa: BLE001 -- unknown presence is a state, not a crash
+            errorlog.record("inbox: presence check", error)
             warnings.append(f"presence check failed: {error}")
             return None
 
@@ -171,5 +173,6 @@ def _guarded[T](warnings: list[str], what: str, read: Callable[[], T]) -> T | No
     try:
         return read()
     except Exception as error:  # noqa: BLE001 -- one failing part must not sink the scan
+        errorlog.record(f"inbox: {what}", error)
         warnings.append(f"{what} unavailable: {error}")
         return None

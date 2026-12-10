@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any, ClassVar, cast
 
+from .. import errorlog
 from ..progress import CancelCheck
 from .base import ModelError
 from .watched import watched_completion
@@ -33,7 +34,8 @@ class LlmModel:
         try:
             llm.get_model(self.model or self.provider)  # resolves the model id
             return True
-        except Exception:  # noqa: BLE001 -- any engine failure means unavailable
+        except Exception as error:  # noqa: BLE001 -- any engine failure means unavailable
+            errorlog.record("llm: availability check", error)
             return False
 
     def complete_json(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:

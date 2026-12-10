@@ -102,6 +102,14 @@ def config_path() -> Path:
     return state_dir() / "config.json"
 
 
+def error_log_path() -> Path:
+    return state_dir() / "errors.log"
+
+
+def inbox_error_log_path() -> Path:
+    return state_dir() / "inbox-errors.log"
+
+
 def publish_receipts_dir() -> Path:
     return state_dir() / "publish" / "receipts"
 

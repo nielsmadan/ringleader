@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, get_args
 
 from .durations import NEVER, Duration, approximate_days, parse_duration
+from .errorlog import debug_flag
 from .paths import config_path
 from .stateio import atomic_write_text
 
@@ -44,6 +45,7 @@ class Config:
     usage_claude_auth: str = "env"
     usage_codex_auth: str = "disabled"
     usage_cache_seconds: int = 60
+    debug: bool = False
 
 
 USAGE_DEFAULTS: Final[dict[str, str | int]] = {
@@ -74,6 +76,13 @@ def key_preset(value: object) -> KeyPreset:
     if preset is None:
         raise ValueError(f"inbox.keys is {value!r}; it must be one of {', '.join(KEY_PRESETS)}")
     return preset
+
+
+def debug_setting(value: str) -> bool:
+    choices = {"on": True, "off": False, "default": Config.debug}
+    if value not in choices:
+        raise ValueError(f"debug is {value!r}; it must be on, off or default")
+    return choices[value]
 
 
 def _legacy_delete_after(data: dict[str, Any]) -> str | None:
@@ -133,6 +142,7 @@ def load_config(path: Path | None = None) -> Config:
         usage_claude_auth=data.get("usage_claude_auth", Config.usage_claude_auth),
         usage_codex_auth=data.get("usage_codex_auth", Config.usage_codex_auth),
         usage_cache_seconds=data.get("usage_cache_seconds", Config.usage_cache_seconds),
+        debug=debug_flag(data),
     )
 
 

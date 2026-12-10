@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from .. import paths
+from .. import errorlog, paths
 from . import episodes as episodes_module
 from . import facts as facts_module
 from . import health, signals, taxonomy
@@ -855,6 +855,7 @@ def rederive(
             try:
                 derived = derive(facts)
             except Exception as error:  # noqa: BLE001 -- any failure is recorded against its transcript
+                errorlog.record(f"analyze: deriving {path}", error)
                 record_failure(conn, facts.ref, f"{type(error).__name__}: {error}", now_iso)
                 notice(
                     f"rl analyze: could not derive {taxonomy.printable(path)}:"

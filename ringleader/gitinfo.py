@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+
+from . import errorlog
 
 
 @dataclass
@@ -102,7 +105,10 @@ def _default_runner(cmd: list[str]) -> GitRun:
             check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
-    except Exception:  # noqa: BLE001 -- git absent, hung or undecodable: no answer
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return GitRun(None)
+    except Exception as error:  # noqa: BLE001 -- undecodable or otherwise broken: no answer
+        errorlog.record(f"git: {shlex.join(cmd)}", error)
         return GitRun(None)
     return GitRun(out.returncode, out.stdout, out.stderr)
 

@@ -5,7 +5,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from .. import launchers, namefilter, registry
+from .. import launchers, namefilter, paths, registry
 from ..agents import display_agent
 from ..camlock_connection import camlock_client, connection_settings, inference_model_id
 from ..compaction.engine import EFFORTS
@@ -15,6 +15,7 @@ from ..config import (
     USAGE_DEFAULTS,
     Config,
     check_order,
+    debug_setting,
     key_preset,
     load_config,
     save_config,
@@ -72,6 +73,7 @@ def _show() -> int:
     invalid = f" (invalid: {'; '.join(problems)})" if problems else ""
     print(f"launchers: {', '.join(item.name for item in configured) or 'none'}{invalid}")
     print(f"inbox.keys: {cfg.inbox_keys}")
+    print(f"debug: on — errors go to {paths.error_log_path()}" if cfg.debug else "debug: off")
     for key in USAGE_DEFAULTS:
         try:
             preference = usage_preference(key, getattr(cfg, key.replace(".", "_")))
@@ -203,6 +205,9 @@ def _set_preference(cfg: Config, key: str, value: str) -> None:
     if key == "inbox.keys":
         cfg.inbox_keys = key_preset(value)
         return
+    if key == "debug":
+        cfg.debug = debug_setting(value)
+        return
     parsed: object = USAGE_DEFAULTS[key] if value == "default" else value
     if key == "usage.cache_seconds" and value != "default":
         try:
@@ -264,7 +269,7 @@ def _set(args: list[str]) -> int:
         except ValueError as exc:
             print(f"rl config set {key}: {exc}", file=sys.stderr)
             return 2
-    elif key in USAGE_DEFAULTS or key == "inbox.keys":
+    elif key in USAGE_DEFAULTS or key in ("inbox.keys", "debug"):
         try:
             _set_preference(cfg, key, value)
         except ValueError as error:

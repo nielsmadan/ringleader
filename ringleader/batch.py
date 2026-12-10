@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import registry, stateio
+from . import errorlog, registry, stateio
 from .progress import CancelCheck, never_cancelled
 from .revalidate import Identity, PresenceProbe
 
@@ -94,6 +94,7 @@ def apply_batch[I, R](
         except (KeyboardInterrupt, SystemExit) as stop:
             return Applied(tuple(ran), stop)
         except Exception as error:  # noqa: BLE001 -- earlier items in the batch still need recording
+            errorlog.record("batch: an item failed", error)
             ran.append((item, error))
     return Applied(tuple(ran), None)
 
