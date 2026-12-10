@@ -111,11 +111,37 @@ def _compact_after(data: dict[str, Any], delete_after: str) -> str:
     return DEFAULT_COMPACT_AFTER
 
 
+class ConfigError(ValueError):
+    pass
+
+
+_JSON_TYPES: Final[dict[type, str]] = {
+    list: "an array",
+    str: "a string",
+    int: "a number",
+    float: "a number",
+    bool: "a boolean",
+    type(None): "null",
+}
+
+
+def _parse(p: Path) -> dict[str, Any]:
+    reset = "fix it, or replace it with {} to go back to the default settings"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{p} is not valid JSON ({e}); {reset}") from e
+    if not isinstance(data, dict):
+        found = _JSON_TYPES.get(type(data), type(data).__name__)
+        raise ConfigError(f"{p} must hold a JSON object, not {found}; {reset}")
+    return data
+
+
 def load_config(path: Path | None = None) -> Config:
     p = Path(path) if path is not None else config_path()
     if not p.exists():
         return Config()
-    data = json.loads(p.read_text(encoding="utf-8"))
+    data = _parse(p)
     ai = data.get("ai", data.get("backend"))  # back-compat: the key was once "backend"
     if ai == "api":  # back-compat: the "api" engine was renamed to "llm"
         ai = "llm"

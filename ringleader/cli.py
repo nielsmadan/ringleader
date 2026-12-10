@@ -6,6 +6,7 @@ import threading
 from typing import Any, TextIO
 
 from . import errorlog, registry, session_env
+from .config import ConfigError
 
 _FLAT = (
     "overview",
@@ -123,7 +124,7 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
             raise TypeError("invalid command table")
         try:
             return entry(rest) or 0
-        except (registry.RegistryConflict, registry.AmbiguousSession) as error:
+        except (registry.RegistryConflict, registry.AmbiguousSession, ConfigError) as error:
             print(f"rl: {error}", file=sys.stderr)
             return 1
         except BrokenPipeError:

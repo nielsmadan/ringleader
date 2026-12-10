@@ -1,6 +1,8 @@
 import json
 
 import pytest
+from ringleader import cli
+from ringleader.config import ConfigError, load_config
 
 
 def test_config_roundtrip(tmp_path):
@@ -252,3 +254,29 @@ def test_legacy_retention_at_the_compaction_boundary(tmp_path, days, compact_aft
 
     assert got.archive_compact_after == compact_after
     assert str(retention_policy(got).delete_after) == f"{days}d"
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [("[]", "must hold a JSON object, not an array"), ('{"ai": ', "is not valid JSON")],
+)
+def test_a_broken_config_file_is_refused_naming_the_file(tmp_path, content, problem):
+    p = tmp_path / "config.json"
+    p.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=problem) as raised:
+        load_config(p)
+
+    assert str(p) in str(raised.value)
+    assert "replace it with {}" in str(raised.value)
+
+
+def test_rl_reports_a_broken_config_file_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    (tmp_path / "ringleader").mkdir()
+    (tmp_path / "ringleader" / "config.json").write_text("[]", encoding="utf-8")
+
+    assert cli.main(["config", "show"]) == 1
+    assert capsys.readouterr().err.startswith(
+        f"rl: {tmp_path / 'ringleader' / 'config.json'} must hold a JSON object"
+    )

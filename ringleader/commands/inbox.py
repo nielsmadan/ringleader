@@ -54,8 +54,9 @@ def cmd_inbox(argv: list[str]) -> int:
     from ..home.keymap import keymap_for  # noqa: PLC0415 -- only importable once textual is present
     from ..models import proc  # noqa: PLC0415 -- keeps rl inbox --json light
 
+    inbox_keys = load_config().inbox_keys
     try:
-        keymap = keymap_for(key_preset(load_config().inbox_keys))
+        keymap = keymap_for(key_preset(inbox_keys))
     except ValueError as error:
         print(f"rl inbox: {error} — set it with rl config set inbox.keys", file=sys.stderr)
         return 2
