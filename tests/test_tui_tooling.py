@@ -9,6 +9,7 @@ from ringleader.picker.app import PickerApp
 from ringleader.resume import Scope
 from ringleader.slug import droid_slug, slugify
 from ringleader.sources.claude_code import ClaudeCodeSource
+from ringleader.sources.pi import PiSource
 from ringleader.tui.snapshot import screen_text
 from scripts.tui_shot import parse_keys, settle_workers, shoot
 from textual.widgets import Footer, OptionList
@@ -23,7 +24,10 @@ def _thread(session_id, *, source, project, title, mtime):
     return {
         "sessionId": session_id,
         "source": source,
-        "file": str(ClaudeCodeSource().storage_for(project) / f"{session_id}.jsonl"),
+        "file": str(
+            (PiSource() if source == "pi" else ClaudeCodeSource()).storage_for(project)
+            / f"{session_id}.jsonl"
+        ),
         "project": project,
         "title": title,
         "aiTitle": None,

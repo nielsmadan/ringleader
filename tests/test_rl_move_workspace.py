@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from ringleader import registry as registry_mod
 from ringleader.commands import move_workspace
-from ringleader.slug import cursor_chat_key, cursor_slug, is_beneath, remap, slugify
+from ringleader.slug import cursor_chat_key, cursor_slug, is_beneath, pi_slug, remap, slugify
 from ringleader.sources.droid import DroidSource
 
 
@@ -658,7 +658,7 @@ def _cursor_world(tmp_path, monkeypatch, sessions):
     return store, reg
 
 
-def test_a_cursor_workspace_moves_its_storage_once_for_all_its_chats(tmp_path, monkeypatch):
+def test_a_cursor_workspace_moves_its_storage_once_for_all_its_chats(tmp_path, monkeypatch, capsys):
     ws, new = tmp_path / "ws", tmp_path / "moved"
     store, reg = _cursor_world(tmp_path, monkeypatch, [("c1", ws), ("c2", ws)])
 
@@ -673,10 +673,14 @@ def test_a_cursor_workspace_moves_its_storage_once_for_all_its_chats(tmp_path, m
     assert sorted(p.name for p in moved.glob("*/*.jsonl")) == ["c1.jsonl", "c2.jsonl"]
     chats = store / "chats" / cursor_chat_key(str(new))
     assert sorted(p.name for p in chats.iterdir()) == ["c1", "c2"]
-    assert [t["file"] for t in json.loads(reg.read_text())["threads"]] == [
-        str(moved / "c1" / "c1.jsonl"),
-        str(moved / "c2" / "c2.jsonl"),
+    assert [
+        (t["file"], t["project"], t["locationPinned"])
+        for t in json.loads(reg.read_text())["threads"]
+    ] == [
+        (str(moved / "c1" / "c1.jsonl"), str(new), True),
+        (str(moved / "c2" / "c2.jsonl"), str(new), True),
     ]
+    assert "retargeted 2 session(s), 0 archived" in capsys.readouterr().out
 
 
 def test_a_cursor_slug_shared_with_another_directory_moves_chats_one_by_one(tmp_path, monkeypatch):
@@ -691,3 +695,83 @@ def test_a_cursor_slug_shared_with_another_directory_moves_chats_one_by_one(tmp_
     moved = store / "projects" / cursor_slug(str(new)) / "agent-transcripts" / "c1" / "c1.jsonl"
     assert moved.is_file()
     assert (store / "chats" / cursor_chat_key(str(new)) / "c1" / "meta.json").is_file()
+
+
+def _pi_world(tmp_path, monkeypatch, sessions):
+    """Pi sessions, each `(session_id, launch_dir)`, in the store conftest points pi at."""
+    monkeypatch.setattr(move_workspace, "_git_for", lambda p: None)
+    store = tmp_path / "_pi"
+    threads = []
+    for sid, launch in sessions:
+        launch.mkdir(parents=True, exist_ok=True)
+        transcript = store / pi_slug(str(launch)) / f"2026-12-01T00-00-00-000Z_{sid}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text(json.dumps({"type": "session", "id": sid, "cwd": str(launch)}) + "\n")
+        threads.append(
+            {
+                "sessionId": sid,
+                "file": str(transcript),
+                "project": str(launch),
+                "source": "pi",
+                "mtime": "2026-12-01T00:00:00+00:00",
+            }
+        )
+    reg = tmp_path / "registry.json"
+    reg.write_text(json.dumps({"version": 2, "threads": threads, "archived": [], "deleted": []}))
+    return store, reg
+
+
+def test_a_pi_workspace_moves_its_directory_and_rewrites_each_header(tmp_path, monkeypatch, capsys):
+    ws, new = tmp_path / "ws", tmp_path / "moved"
+    store, reg = _pi_world(tmp_path, monkeypatch, [("p1", ws), ("p2", ws)])
+
+    assert move_workspace.cmd_move([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+
+    moved = sorted((store / pi_slug(str(new))).glob("*.jsonl"))
+    assert [json.loads(p.read_text())["cwd"] for p in moved] == [str(new), str(new)]
+    threads = json.loads(reg.read_text())["threads"]
+    assert [(t["file"], t["project"], t["locationPinned"]) for t in threads] == [
+        (str(p), str(new), True) for p in moved
+    ]
+    assert "retargeted 2 session(s), 0 archived" in capsys.readouterr().out
+
+
+def test_a_pi_workspace_moved_through_a_symlink_pins_the_path_given(tmp_path, monkeypatch, capsys):
+    """Pi records the resolved cwd, which the scan reads back before the registry commits."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    ws, new = tmp_path / "ws", tmp_path / "link" / "moved"
+    store, reg = _pi_world(tmp_path, monkeypatch, [("p1", ws)])
+
+    assert move_workspace.cmd_move([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+
+    (moved,) = (store / pi_slug(str(real / "moved"))).glob("*.jsonl")
+    assert json.loads(moved.read_text())["cwd"] == str(real / "moved")
+    (thread,) = json.loads(reg.read_text())["threads"]
+    assert (thread["file"], thread["project"], thread["locationPinned"]) == (
+        str(moved),
+        str(new),
+        True,
+    )
+    assert "retargeted 1 session(s), 0 archived" in capsys.readouterr().out
+
+
+def test_a_pi_directory_shared_with_another_cwd_moves_sessions_one_by_one(tmp_path, monkeypatch):
+    """`/x/a/b` and `/x/a-b` share pi's directory name, so it is not ours to rename."""
+    ws, stranger, new = tmp_path / "a" / "b", tmp_path / "a-b", tmp_path / "moved"
+    store, reg = _pi_world(tmp_path, monkeypatch, [("p1", ws), ("p2", stranger)])
+
+    assert move_workspace.cmd_move([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+
+    (left,) = (store / pi_slug(str(ws))).glob("*.jsonl")
+    assert json.loads(left.read_text())["cwd"] == str(stranger)
+    (moved,) = (store / pi_slug(str(new))).glob("*.jsonl")
+    assert json.loads(moved.read_text())["cwd"] == str(new)
+    threads = {t["sessionId"]: t for t in json.loads(reg.read_text())["threads"]}
+    assert (threads["p1"]["file"], threads["p1"]["project"], threads["p1"]["locationPinned"]) == (
+        str(moved),
+        str(new),
+        True,
+    )
+    assert (threads["p2"]["file"], threads["p2"]["project"]) == (str(left), str(stranger))

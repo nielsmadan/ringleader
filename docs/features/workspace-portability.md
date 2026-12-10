@@ -58,7 +58,7 @@ capabilities — a rebinding source has its recorded cwd rewritten, a relocating
 transcript moved. Use `workspace retarget` for a whole directory. `--registry-only` re-points the
 record alone, for storage already moved by other means.
 
-A source with neither capability (opencode, pi, devin) is not an error: the record is still worth
+A source with neither capability (opencode, devin) is not an error: the record is still worth
 re-pointing, and the command says it went registry-only.
 
 ## Key entry points
@@ -72,7 +72,8 @@ re-pointing, and the command says it went registry-only.
 - `sources/base.py` — `WorkspaceRebindingSource` (`rebind_workspace`); rewrites the agent's
   recorded cwd in place, so nothing collides and no transcript path changes.
 - `registry.pin_thread_location()` / `remap_cached_git_root()`.
-- `slug.py` — reproduces Claude Code's directory encoding to find the storage.
+- `slug.py` — reproduces each slug-keyed agent's directory encoding (Claude Code, Droid, Pi,
+  Cursor) to find the storage.
 
 ## Gotchas
 
@@ -82,10 +83,16 @@ re-pointing, and the command says it went registry-only.
   never written: `_retarget_registry` re-runs it inside the lock when the run commits, so a dry
   run, a refusal or a declined confirmation leaves the registry untouched, and a write that landed
   while the confirmation prompt was open survives.
-- **`slug.py` reimplements a private function** of Claude Code's, and Droid reuses the same
-  encoding, so one module now has two agents that break when either upgrades — re-verify against
+- **`slug.py` reimplements private functions** of Claude Code, Droid, Pi and Cursor, so one
+  module has four agents that break when any of them upgrades — re-verify against
   [reference/agent-session-management.md](../reference/agent-session-management.md).
 - **Sources with their own index need the picker cleared first**, or it points at a moved file.
+- **Pi runs a session in the cwd its header records**, not in the directory it was found in, so
+  moving a Pi session also rewrites the `cwd` on its first line (and a fork's `parentSession`
+  when its parent moves in the same directory). The rewrite streams the file to a temp copy and
+  refuses if the transcript grew meanwhile, since a running Pi appends to it. Pi files under its
+  *physical* cwd, so a destination is resolved through symlinks first (`/tmp/x` lands under
+  `--private-tmp-x--` on macOS).
 
 ## Related
 

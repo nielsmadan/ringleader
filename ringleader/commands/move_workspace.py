@@ -29,6 +29,7 @@ and a subtly wrong rewrite leaves something that half-works.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 from collections.abc import Iterator
@@ -128,6 +129,7 @@ def build_plan(reg: dict[str, Any], old: str, new: str, srcs: _Sources) -> _Plan
         plan.already_done = any(is_beneath(t.get("project"), new) for t in reg.get("threads", []))
     matched = {t.get("file") for t, _ in plan.threads}
     seen: set[str] = set()
+    movable_by_dir: dict[str, bool] = {}
     for thread, new_project in plan.threads:
         source = source_of(thread)
         if not thread.get("file"):
@@ -143,17 +145,18 @@ def build_plan(reg: dict[str, Any], old: str, new: str, srcs: _Sources) -> _Plan
             continue
         relocating = srcs.relocating[source]
         slug_dir = relocating.storage_dir(thread["file"])
-        siblings = _listing(relocating, slug_dir)
-        # A whole directory may only be renamed when we own every session in it, and
-        # only when none of them has drifted — a drifted sibling would otherwise be
-        # scheduled for a second, per-session move out of a directory already gone.
-        owned = bool(siblings) and all(str(p) in matched for p in siblings)
-        movable = owned and not any(
-            _drifted(t, srcs)
-            for t, _ in plan.threads
-            if t.get("file") in {str(x) for x in siblings}
-        )
-        if movable:
+        key = str(slug_dir)
+        if key not in movable_by_dir:
+            names = {str(x) for x in _listing(relocating, slug_dir)}
+            # A whole directory may only be renamed when we own every session in it, and
+            # only when none of them has drifted — a drifted sibling would otherwise be
+            # scheduled for a second, per-session move out of a directory already gone.
+            movable_by_dir[key] = (
+                bool(names)
+                and names <= matched
+                and not any(_drifted(t, srcs) for t, _ in plan.threads if t.get("file") in names)
+            )
+        if movable_by_dir[key]:
             if str(slug_dir) not in seen:
                 seen.add(str(slug_dir))
                 plan.whole.append((source, thread["project"], new_project))
@@ -450,7 +453,17 @@ def _retarget_registry(  # noqa: PLR0913
         else:
             reg = registry.load_registry(registry_path)
         plan = build_plan(reg, old, new, srcs)
-        plan.threads = [t for t in plan.threads if registry.qualified_id(t[0]) not in stranded]
+        destinations, physical = set(moved.values()), os.path.realpath(new)
+        targets = {registry.qualified_id(t): (t, p) for t, p in plan.threads}
+        # a source whose storage records the cwd, possibly symlink-resolved, was already
+        # re-read beneath `new` by the scan
+        targets |= {
+            registry.qualified_id(t): (t, project)
+            for t in reg.get("threads", [])
+            if t.get("file") in destinations
+            and (project := _beneath_new(t.get("project"), new, physical)) is not None
+        }
+        plan.threads = [entry for qid, entry in targets.items() if qid not in stranded]
         for thread, new_project in plan.threads:
             registry.pin_thread_location(thread, new_project, _git_for(new_project))
             registry.remap_cached_git_root(thread, old, new)
@@ -466,6 +479,14 @@ def _retarget_registry(  # noqa: PLR0913
                 record["project"] = new_project
         registry.commit_registry(registry_path, reg)
         return plan
+
+
+def _beneath_new(project: str | None, new: str, physical: str) -> str | None:
+    if is_beneath(project, new):
+        return project
+    if project is not None and is_beneath(project, physical):
+        return remap(project, physical, new)
+    return None
 
 
 def _planning_registry(registry_path: str, *, no_scan: bool) -> dict[str, Any]:

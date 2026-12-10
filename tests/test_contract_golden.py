@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from ringleader import cli, contract, contract_io, presence, registry, resume
-from ringleader.slug import slugify
+from ringleader.slug import pi_slug, slugify
 from tests.test_json_commands import NOW_DT, gui_world
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -22,7 +22,11 @@ def _normalized(value, roots):
 
 def _replace_roots(text, roots):
     for root in sorted(roots, key=len, reverse=True):
-        text = text.replace(root, "/fixture").replace(slugify(root), slugify("/fixture"))
+        text = (
+            text.replace(root, "/fixture")
+            .replace(slugify(root), slugify("/fixture"))
+            .replace(pi_slug(root).removesuffix("--"), pi_slug("/fixture").removesuffix("--"))
+        )
     return text
 
 

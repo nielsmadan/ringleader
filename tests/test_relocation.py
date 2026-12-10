@@ -54,7 +54,7 @@ def test_a_codex_move_previews_a_rebind(stores):
             "no transcript recorded",
         ),
         (
-            {"sessionId": "p1", "source": "pi", "file": "/p/s.jsonl", "project": "/w/api"},
+            {"sessionId": "o1", "source": "opencode", "file": "/o/s.json", "project": "/w/api"},
             "its storage cannot follow a session",
         ),
     ],
@@ -64,7 +64,7 @@ def test_a_move_its_storage_cannot_make_previews_a_registry_only_move(stores, th
 
 
 def test_a_move_follows_storage_only_where_the_agent_can_take_it_along(stores):
-    assert (relocation.storage_follows("claude-code"), relocation.storage_follows("pi")) == (
+    assert (relocation.storage_follows("claude-code"), relocation.storage_follows("opencode")) == (
         True,
         False,
     )

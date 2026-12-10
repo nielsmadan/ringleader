@@ -107,7 +107,7 @@
           "snoozed"
         ],
         "decision": null,
-        "file": "/fixture/_pi/-fixture-work-proj-00/85f1115b-b2ff-f17b-3f66-5edef10637ce.jsonl",
+        "file": "/fixture/_pi/--fixture-work-proj-00--/85f1115b-b2ff-f17b-3f66-5edef10637ce.jsonl",
         "file_fingerprint": "1:17:36126:1782868157000000000:1782868157000000000",
         "finish_on_exit": false,
         "git_branch": null,
@@ -786,7 +786,7 @@
         "snoozed"
       ],
       "decision": null,
-      "file": "/fixture/_pi/-fixture-work-proj-00/85f1115b-b2ff-f17b-3f66-5edef10637ce.jsonl",
+      "file": "/fixture/_pi/--fixture-work-proj-00--/85f1115b-b2ff-f17b-3f66-5edef10637ce.jsonl",
       "file_fingerprint": "1:17:36126:1782868157000000000:1782868157000000000",
       "finish_on_exit": false,
       "git_branch": null,

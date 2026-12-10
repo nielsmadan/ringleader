@@ -57,6 +57,14 @@ def droid_slug(path: str | Path) -> str:
     return "-" + re.sub(r"/+", "-", resolved)
 
 
+def pi_slug(path: str | Path) -> str:
+    """Pi's `sessions/` directory name for a cwd: one leading separator dropped, then
+    `/`, `\\` and `:` each become `-`. Pi encodes its physical cwd, so callers resolve
+    symlinks first."""
+    stripped = re.sub(r"^[/\\]", "", normalize(path))
+    return "--" + re.sub(r"[/\\:]", "-", stripped) + "--"
+
+
 def cursor_slug(path: str | Path) -> str:
     """Cursor's `projects/` directory name for a cwd: lexical like Node's
     `path.resolve`, never `realpath`, so a symlinked cwd keeps its own name."""

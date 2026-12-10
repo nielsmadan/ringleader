@@ -113,9 +113,9 @@ just before it hands over. A variable naming anything else — a symlink, a FIFO
 file, a second name for another file, someone else's file — is ignored, and the agent launches
 with the shell left where it was.
 
-**Move it here** is offered for Claude Code, Codex, Droid and Cursor, the agents whose storage
+**Move it here** is offered for Claude Code, Codex, Droid, Cursor and Pi, the agents whose storage
 can follow a session, and uses the same steps as `rl session relocate`: the transcript is
-refiled (Codex has its recorded cwd rewritten instead) and the registry record is pinned to the
+refiled (Codex has its recorded cwd rewritten instead, Pi both) and the registry record is pinned to the
 new directory. Moving a live transcript is undone by the agent's next write, so a session
 presence reports as running is never moved — and neither is one presence cannot vouch for:
 until the live-session check answers the row reads "can't tell yet whether it is running", and

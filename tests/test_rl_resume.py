@@ -2012,13 +2012,13 @@ def test_a_dry_run_move_names_the_move_and_moves_nothing(tmp_path, here, capsys)
     assert Path(reg).read_bytes() == before
 
 
-def test_a_pi_session_cannot_move_here(tmp_path, here, capsys):
-    thread = _session(tmp_path, "aaa111", source="pi")
+def test_an_opencode_session_cannot_move_here(tmp_path, here, capsys):
+    thread = _session(tmp_path, "aaa111", source="opencode")
     reg = _registry(tmp_path, thread)
-    choice = Choice(thread, "pi", placement="here")
+    choice = Choice(thread, "opencode", placement="here")
 
     assert _placed(["--registry", reg], choice) == 1
-    assert "pi sessions cannot move to another directory" in capsys.readouterr().err
+    assert "opencode sessions cannot move to another directory" in capsys.readouterr().err
 
 
 def test_cd_there_leaves_the_launch_directory_for_the_shell(tmp_path, here, monkeypatch):

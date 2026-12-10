@@ -603,3 +603,43 @@ def test_delete_removes_a_droid_sessions_settings_sidecars_too(tmp_path):
 
     assert r.returncode == 0 and "deleted d" in r.stdout
     assert list(f.parent.iterdir()) == []
+
+
+def _pi_session(tmp, sid="p"):
+    # mimic ~/.pi/agent/sessions/--<cwd>--/<ts>_<id>.jsonl + pi-subagents' <stem>/ runs
+    proj = tmp / "_pi" / "--Users-me-proj--"
+    proj.mkdir(parents=True, exist_ok=True)
+    f = proj / f"{sid}.jsonl"
+    f.write_text(json.dumps({"type": "session", "id": sid, "cwd": "/Users/me/proj"}) + "\n")
+    run = proj / sid / "a1b2c3d4" / "run-0"
+    run.mkdir(parents=True)
+    (run / "session.jsonl").write_text("{}\n", encoding="utf-8")
+    return f
+
+
+def test_archive_and_unarchive_carry_a_pi_sessions_subagent_runs(tmp_path):
+    f = _pi_session(tmp_path, "p")
+    reg = _registry(tmp_path, "p", f, source="pi")
+    arc = tmp_path / "archive"
+
+    archived = _run("rl-session archive", reg, "p", "--archive-root", str(arc))
+
+    assert archived.returncode == 0 and "archived p" in archived.stdout
+    assert list(f.parent.iterdir()) == []
+    assert (arc / "pi" / "p" / "a1b2c3d4" / "run-0" / "session.jsonl").is_file()
+
+    restored = _run("rl-session unarchive", reg, "p")
+
+    assert restored.returncode == 0 and "restored p" in restored.stdout
+    assert sorted(p.name for p in f.parent.iterdir()) == ["p", "p.jsonl"]
+    assert (f.parent / "p" / "a1b2c3d4" / "run-0" / "session.jsonl").is_file()
+
+
+def test_delete_removes_a_pi_sessions_subagent_runs_too(tmp_path):
+    f = _pi_session(tmp_path, "p")
+    reg = _registry(tmp_path, "p", f, source="pi")
+
+    r = _run("rl-session delete", reg, "p")
+
+    assert r.returncode == 0 and "deleted p" in r.stdout
+    assert list(f.parent.iterdir()) == []

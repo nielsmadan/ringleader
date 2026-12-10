@@ -3,14 +3,19 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
+import stat
 import sys
+import tempfile
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
+from ..slug import pi_slug
+from ..stateio import sync_directory
 from .base import (
     NormalizedSession,
     RawRef,
@@ -32,6 +37,79 @@ def default_sessions_dir() -> Path:
 
 def _session_id(path: Path) -> str:
     return path.stem.split("_", 1)[-1]
+
+
+def _physical(cwd: str) -> str:
+    # pi records process.cwd(), which has every symlink resolved
+    return os.path.realpath(os.path.expanduser(cwd))
+
+
+def _split_header(fh: BinaryIO, path: Path) -> tuple[bytes, dict[str, Any], bytes]:
+    """The bytes before the header line, the header record, and its line ending; `fh`
+    is left at the start of the body."""
+    lead = b""
+    for raw in iter(fh.readline, b""):
+        if not raw.strip():
+            lead += raw
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            record = None
+        if (
+            not isinstance(record, dict)
+            or record.get("type") != "session"
+            or not isinstance(record.get("id"), str)
+        ):
+            break
+        return lead, record, raw[len(raw.rstrip(b"\r\n")) :]
+    raise RuntimeError(f"{path} does not start with a pi session header")
+
+
+def _header(path: Path) -> dict[str, Any]:
+    with path.open("rb") as fh:
+        return _split_header(fh, path)[1]
+
+
+def _rewrite_header(path: Path, changes: dict[str, str]) -> None:
+    with path.open("rb") as src:
+        st = os.fstat(src.fileno())
+        lead, header, eol = _split_header(src, path)
+        updated = {**header, **changes}
+        if updated == header:
+            return
+        line = json.dumps(updated, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        tmp = Path(raw_tmp)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(lead + line + (eol or b"\n"))
+                shutil.copyfileobj(src, out)
+                out.flush()
+                os.fsync(out.fileno())
+            now = os.fstat(src.fileno())
+            if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                raise RuntimeError(f"{path} changed while it was being moved — is pi running it?")
+            os.chmod(tmp, stat.S_IMODE(st.st_mode))
+            # keeps the session's place in recency-sorted pickers
+            os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.replace(tmp, path)
+            sync_directory(path.parent, follow_symlinks=True)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _recorded_cwd(header: dict[str, Any]) -> str | None:
+    cwd = header.get("cwd")
+    return _physical(cwd) if isinstance(cwd, str) and cwd else None
+
+
+def _reparented(header: dict[str, Any], src: Path, dst: Path) -> dict[str, str]:
+    """A fork names its parent's transcript path, which pi's /resume tree nests by."""
+    parent = header.get("parentSession")
+    if not isinstance(parent, str) or Path(parent).parent != src:
+        return {}
+    return {"parentSession": str(dst / Path(parent).name)}
 
 
 def _text_from_content(content: object) -> str:
@@ -124,10 +202,12 @@ class PiSource:
         default_factory=lambda: frozenset(
             {
                 "applies_names",
+                "companion_files",
                 "filesystem_lifecycle",
                 "launches_sessions",
                 "forks_sessions",
                 "names_forks",
+                "relocates_workspace",
             }
         )
     )
@@ -153,6 +233,57 @@ class PiSource:
             return ("pi",)
         # without the terminator pi reads a leading `-` as a flag
         return ("pi", "--", prompt)
+
+    def storage_for(self, cwd: str) -> Path:
+        return self.sessions_dir / pi_slug(_physical(cwd))
+
+    def storage_dir(self, file_path: str) -> Path:
+        return Path(file_path).parent
+
+    def stored_transcripts(self, storage: Path) -> list[Path]:
+        return sorted(storage.glob("*.jsonl"))
+
+    def companion_paths(self, file_path: str) -> tuple[Path, ...]:
+        return (Path(file_path).with_suffix(""),)  # pi-subagents' <transcript stem>/ runs
+
+    def companion_destination(self, companion: Path, file_path: str) -> Path:
+        return Path(file_path).parent / companion.name
+
+    def relocate_storage(self, old_cwd: str, new_cwd: str) -> dict[str, str]:
+        """Pi runs a session in its header's cwd, so every header is repointed before the
+        rename. Refuses a directory shared with a cwd the encoding cannot tell apart."""
+        src, dst = self.storage_for(old_cwd), self.storage_for(new_cwd)
+        if not src.is_dir():
+            return {}
+        if dst.exists():
+            raise RuntimeError(f"{dst} already exists")
+        old, new = _physical(old_cwd), _physical(new_cwd)
+        headers = {p: _header(p) for p in self.stored_transcripts(src)}
+        if strays := [p.name for p, h in headers.items() if _recorded_cwd(h) not in (old, new)]:
+            raise RuntimeError(
+                f"{src} also holds sessions launched elsewhere ({', '.join(strays)})"
+            )
+        for p, header in headers.items():
+            _rewrite_header(p, {"cwd": new, **_reparented(header, src, dst)})
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        return {str(p): str(dst / p.name) for p in headers}
+
+    def relocate_session(self, file_path: str, new_cwd: str) -> str:
+        """The header goes first, so re-running after a failed move finishes the job."""
+        src = Path(file_path)
+        dst_dir = self.storage_for(new_cwd)
+        dst = dst_dir / src.name
+        runs = self.companion_paths(file_path)[0]
+        targets = [dst, *([dst_dir / runs.name] if runs.is_dir() else [])]
+        if taken := [p for p in targets if p.exists()]:
+            raise RuntimeError(f"{taken[0]} already exists")
+        _rewrite_header(src, {"cwd": _physical(new_cwd)})
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        if runs.is_dir():
+            shutil.move(str(runs), str(dst_dir / runs.name))
+        return str(dst)
 
     def discover(self) -> Iterator[RawRef]:
         if not self.sessions_dir.exists():

@@ -136,7 +136,9 @@ pruning them before the GC clock deletes them.
   cwd a session was *launched* in, so the slug dir is renamed, while Codex files rollouts
   by date and records the cwd in its own state db, so nothing moves and the recorded cwd
   is rewritten in place (miss this and `codex resume` still filters its picker on the old
-  path, leaving the session reachable only by id) — and the registry, which is then
+  path, leaving the session reachable only by id); Pi needs both, because it runs a session in
+  the cwd on the transcript's first line, and files it under the symlink-resolved path — and the
+  registry, which is then
   pinned, or the next scan reverts it from the transcript's stale baked-in cwd. It
   previews and confirms, and **refuses rather than merges** when the destination already holds
   session storage, because merging would rewrite a sessionId — the registry's key.

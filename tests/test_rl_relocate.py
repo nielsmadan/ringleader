@@ -4,7 +4,7 @@ import sqlite3
 from ringleader import gitinfo
 from ringleader.commands import relocate
 from ringleader.gitinfo import GitProject
-from ringleader.slug import cursor_chat_key, cursor_slug, normalize, slugify
+from ringleader.slug import cursor_chat_key, cursor_slug, normalize, pi_slug, slugify
 
 
 def test_relocate_preserves_raw_clone_url(tmp_path, monkeypatch):
@@ -119,6 +119,30 @@ def test_relocate_moves_a_claude_transcript(tmp_path, monkeypatch):
 
     moved = projects / slugify(normalize(str(dest))) / "s1.jsonl"
     assert moved.exists() and not transcript.exists()
+    assert json.loads(reg.read_text())["threads"][0]["file"] == str(moved)
+
+
+def test_relocate_moves_a_pi_session_and_points_its_header_at_the_new_cwd(tmp_path):
+    sessions = tmp_path / "_pi"
+    ws, dest = tmp_path / "ws", tmp_path / "dest"
+    ws.mkdir()
+    dest.mkdir()
+    transcript = sessions / pi_slug(str(ws)) / "2026-12-01T00-00-00-000Z_p1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    header = {"type": "session", "version": 3, "id": "p1", "timestamp": "t", "cwd": str(ws)}
+    transcript.write_text(json.dumps(header) + "\n")
+    runs = transcript.with_suffix("") / "r1" / "run-0"
+    runs.mkdir(parents=True)
+    (runs / "session.jsonl").write_text("{}\n")
+    reg = tmp_path / "registry.json"
+    thread = {"sessionId": "p1", "file": str(transcript), "project": str(ws), "source": "pi"}
+    reg.write_text(json.dumps({"version": 2, "threads": [thread], "archived": [], "deleted": []}))
+
+    assert relocate.cmd_relocate(["p1", str(dest), "--registry", str(reg)]) == 0
+
+    moved = sessions / pi_slug(str(dest)) / transcript.name
+    assert json.loads(moved.read_text())["cwd"] == str(dest)
+    assert (moved.with_suffix("") / "r1" / "run-0" / "session.jsonl").is_file()
     assert json.loads(reg.read_text())["threads"][0]["file"] == str(moved)
 
 

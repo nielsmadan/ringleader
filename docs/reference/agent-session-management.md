@@ -366,11 +366,19 @@ setting `XDG_STATE_HOME` to a writable path works around it.
 
 ## Pi
 
-Storage is `~/.pi/agent/sessions/--<encoded-cwd>--/<ISO-ts>_<uuidv7>.jsonl` — cwd with `/` → `-`,
-wrapped in double dashes. Unlike Claude, `_` and other characters survive
-(`--Users-nielsmadan-wrksp-_archive-nono-smoke--`). The first line is a `session` header carrying
-`version`, `id`, `timestamp` and the real `cwd`; there is no index file, so the picker is a directory
-scan for the current project.
+Storage is `~/.pi/agent/sessions/--<encoded-cwd>--/<ISO-ts>_<uuidv7>.jsonl` — one leading
+separator dropped, then `/`, `\` and `:` → `-`, wrapped in double dashes
+(`getDefaultSessionDirPath` in `dist/core/session-manager.js`). Unlike Claude, `_` and other
+characters survive (`--Users-nielsmadan-wrksp-_archive-nono-smoke--`). The cwd encoded is
+`process.cwd()`, i.e. the physical path: a session started in `/tmp/x` on macOS lands under
+`--private-tmp-x--`. The first line is a `session` header carrying `version`, `id`, `timestamp`
+and the real `cwd`, plus `parentSession` (the parent transcript's absolute path) on a fork; the
+`/resume` tree nests a fork under its parent by that path. There is no index file, so the picker is
+a directory scan for the current project, and `pi --session <id>` searches the current cwd's
+directory. Opening a session runs it in its **header's** `cwd`, wherever the file sits, so moving a
+session means moving the file *and* rewriting that line. Pi appends with `appendFileSync` by path.
+The pi-subagents extension keeps a session's runs in a `<transcript stem>/` directory beside the
+transcript. Verified 2026-12-10 against pi 1.8.0.
 
 Pi's model is a **tree inside one file**: every entry has `id` / `parentId`, and the current position
 is the active leaf. Session versions: v1 linear (auto-migrated), v2 tree, v3 renamed `hookMessage`
@@ -569,9 +577,9 @@ running during the survey.)*
 1. **Never derive a cwd from a directory name.** Claude's encoding is lossy and truncating; Droid
    has its own, similarly lossy encoding; Pi's differs; OpenCode has none. Always read the cwd
    from inside the session (Claude: `relocatedCwd` from the tail, else `cwd` from the head).
-   `slug.py` now holds both Claude's and Droid's encoders, reached through each source's
-   `storage_for()`: each is its own caller to break, so re-verify both independently when
-   either CLI ships.
+   `slug.py` holds Claude's, Droid's, Pi's and Cursor's encoders, reached through each source's
+   `storage_for()`: each is its own caller to break, so re-verify each independently when its
+   CLI ships.
 2. **A Claude transcript's path is mutable.** Relocation moves the file between project directories
    mid-session, so a path-keyed registry entry can dangle without any user action.
 3. **File deletion is not delete-everywhere.** It is for Claude Code and Pi. It is not for Codex —

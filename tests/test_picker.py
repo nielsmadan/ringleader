@@ -1682,7 +1682,8 @@ def test_moving_a_session_nobody_can_vouch_for_says_so():
 @pytest.mark.parametrize(
     ("source", "places"),
     [
-        ("pi", ["there", "follow", "fork-here"]),
+        ("pi", ["there", "follow", "move-here", "fork-here"]),
+        ("opencode", ["there", "follow", "fork-here"]),
         ("cursor", ["there", "follow", "move-here"]),
     ],
 )

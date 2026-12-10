@@ -96,14 +96,15 @@ triage, detail, export and harvest, while lifecycle verbs decline or skip them.
 
 **Companion files** are the per-transcript state an agent keeps *beside* the transcript: Claude
 Code's `<sessionId>/` directory of subagent and tool-result payloads, droid's
-`<sessionId>.settings.json` and `.settings.json.bak`. Archive, delete, prune, unarchive and
+`<sessionId>.settings.json` and `.settings.json.bak`, pi's `<transcript stem>/` directory of
+pi-subagents runs. Archive, delete, prune, unarchive and
 workspace move all go through `scanner.companion_paths()` rather than deriving a sibling path
 themselves — a session separated from its own sidecars is a session whose token counts or
 tool results are gone. `companion_paths()` returns *candidates* derived from the transcript's
 path, not a listing of what exists: callers check existence, and the same derivation names the
 destination once the transcript has moved. Archive and unarchive pair each companion with
 `scanner.companion_moves()`, which asks the source's `companion_destination()`: beside the
-transcript for Claude Code and Droid, and back under `chats/<md5(cwd)>/` for a Cursor chat
+transcript for Claude Code, Droid and Pi, and back under `chats/<md5(cwd)>/` for a Cursor chat
 restored from the archive, where the chat directory sits beside the archived transcript.
 
 **Picker hiding** exists because Codex keeps a sqlite index separate from the rollout files.
@@ -211,6 +212,16 @@ does, and the session is not in it) need opposite handling from the caller, and
 - **Droid's title is on line 1, so it declines `applies_names`.** `session_start` carries `title`
   and there is no later override record; renaming would mean rewriting the first line of a file
   the agent may still be appending to.
+- **Pi runs a session in its header's cwd, and files it under the physical one.** `pi_slug()`
+  drops one leading separator and maps `/`, `\` and `:` to `-`, wrapped in `--`; it is as lossy
+  as Cursor's (`/x/a/b` and `/x/a-b` share a directory), so `relocate_storage()` refuses a
+  directory holding a session whose header names another cwd. Pi takes its cwd from
+  `process.cwd()`, so `PiSource.storage_for()` resolves symlinks before encoding and the rewritten
+  header records the resolved path. Moving a session rewrites line 1 — the step Droid's rename
+  declined — by streaming to a temp file and refusing if the transcript changed during the copy;
+  Pi appends by path, so its next write after the replace lands in the new file.
+  `portability/pi.py` still builds the same name inline: editing it would change the conversion
+  harness digest and force every target to re-self-verify.
 - **A Cursor session spans two roots.** The chat store sits under `CURSOR_CONFIG_DIR` (else
   `$XDG_CONFIG_HOME/cursor`, else `~/.cursor`) and the transcript under `CURSOR_DATA_DIR` (else
   `~/.cursor`). The transcript is the session file because its name, `<id>.jsonl`, is unique, and

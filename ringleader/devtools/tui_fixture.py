@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from .. import refresh, registry
-from ..slug import droid_slug, slugify
+from ..slug import droid_slug
 from ..sources.claude_code import ClaudeCodeSource
+from ..sources.pi import PiSource
 from .isolation import agent_store_env
 
 FILTERS = ("zz-hidden*",)
@@ -124,14 +125,13 @@ def _hide(plan: _Plan) -> _Plan:
 
 
 def _transcript_path(root: Path, plan: _Plan) -> Path:
-    slug = slugify(plan.project)
     stem = plan.session_id
     return {
         "claude-code": ClaudeCodeSource(projects_dir=root / "_claude").storage_for(plan.project)
         / f"{stem}.jsonl",
         "codex": root / "_codex" / "sessions" / f"{plan.mtime:%Y/%m/%d}" / f"rollout-{stem}.jsonl",
         "opencode": root / "xdg-data" / "opencode" / "storage" / "session" / f"{stem}.json",
-        "pi": root / "_pi" / slug / f"{stem}.jsonl",
+        "pi": PiSource(sessions_dir=root / "_pi").storage_for(plan.project) / f"{stem}.jsonl",
         "droid": root
         / "_factory"
         / ".factory"
