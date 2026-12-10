@@ -4,20 +4,30 @@ into each detected agent's own configuration.
 Three formats: Claude Code, Codex, Droid and Cursor keep JSON hook files
 (read/patch/write) — a list of `SessionEnd` matcher groups under `hooks`, except that
 Droid's standalone `hooks.json` is keyed by event name directly and Cursor lists bare
-entries under `hooks.sessionEnd`; Pi discovers extensions by symlink, same as `skills.py`
-links skill directories; OpenCode has no session-end event at all and is only ever
-reported on, never written to.
+entries under `hooks.sessionEnd`; Pi loads a copy of the bundled extension from its
+extensions dir; OpenCode has no session-end event at all and is only ever reported on,
+never written to.
+
+The entry is the command `rl session sweep --from-hook`, found on PATH, so it survives a
+reinstall anywhere. Entries naming a bundled `session_end.sh`, and Pi symlinks into a
+bundled dir, are older forms: install and update rewrite them, uninstall removes them.
+A file loadout generates is never edited; the entry to add to its source is printed instead.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
+import os
+import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from .. import safe_write
+from .. import safe_write, stateio
+from ..generated import TOOL, GeneratedFiles, loadout_outputs
 from ..paths import (
     cursor_cli_installed,
     exists_or_report,
@@ -26,6 +36,11 @@ from ..paths import (
 )
 
 HOOK_EVENT = "SessionEnd"
+SESSION_END_COMMAND = "rl session sweep --from-hook"
+_CURRENT_FORM = re.compile(r"(?:\S*/)?rl session sweep --from-hook")
+_LEGACY_SCRIPT_SUFFIX = "/ringleader/hooks/session_end.sh"
+_LEGACY_PI_SUFFIX = "/ringleader/hooks/pi-ringleader-finish.ts"
+_PI_MARKER = "// ringleader:"
 
 
 class JsonAgent(NamedTuple):
@@ -41,10 +56,6 @@ class JsonAgent(NamedTuple):
 
 def bundled_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "hooks"
-
-
-def _session_end_script() -> Path:
-    return bundled_dir() / "session_end.sh"
 
 
 def _pi_extension() -> Path:
@@ -104,15 +115,15 @@ def _opencode_detected(home: Path) -> bool:
     return exists_or_report(home / ".config" / "opencode")
 
 
+def _is_legacy(command: str) -> bool:
+    return command.strip().strip("'\"").endswith(_LEGACY_SCRIPT_SUFFIX)
+
+
 def _is_ours(command: object) -> bool:
-    """An entry is ours only if its command path lies inside `bundled_dir()` — this is
-    what `uninstall` matches on, so a user's own session-end hook is never touched."""
-    if not isinstance(command, str) or not command:
+    """What `uninstall` matches on, so a user's own session-end hook is never touched."""
+    if not isinstance(command, str):
         return False
-    try:
-        return Path(command).resolve().is_relative_to(bundled_dir())
-    except OSError:
-        return False
+    return _CURRENT_FORM.fullmatch(command.strip()) is not None or _is_legacy(command)
 
 
 def _load_json_raw(path: Path) -> tuple[str, dict[str, Any]] | None:
@@ -148,11 +159,6 @@ def _load_json_raw(path: Path) -> tuple[str, dict[str, Any]] | None:
     return raw, data
 
 
-def _load_json_or_none(path: Path) -> dict[str, Any] | None:
-    loaded = _load_json_raw(path)
-    return None if loaded is None else loaded[1]
-
-
 def _event_container(data: dict[str, Any], agent: JsonAgent) -> dict[str, Any] | None:
     """The object that holds the event lists: the file's root when it is keyed by event
     name, else its `hooks` value."""
@@ -186,11 +192,12 @@ def _has_our_entry(data: dict[str, Any], agent: JsonAgent) -> bool:
     return any(_is_ours(h.get("command")) for h in _hook_entries(events, agent))
 
 
-def _with_our_entry(data: dict[str, Any], timeout_seconds: int, agent: JsonAgent) -> dict[str, Any]:
-    """`data`, with our session-end entry appended (and the agent's `version` key set if
-    missing), or its timeout refreshed if already present. Mutates and returns `data`
-    in place; raises `ValueError` (caller skips the file) if the event
-    key or its container already exist with the wrong shape."""
+def _with_our_entry(data: dict[str, Any], agent: JsonAgent) -> dict[str, Any]:
+    """A copy of `data` with our session-end entry appended (and the agent's `version`
+    key set if missing), or, if present, its timeout refreshed, an older command form
+    rewritten and any duplicate of ours dropped. Raises `ValueError` (caller skips the
+    file) if the event key or its container already exist with the wrong shape."""
+    data = copy.deepcopy(data)
     if agent.flat:
         container = data
     else:
@@ -202,27 +209,31 @@ def _with_our_entry(data: dict[str, Any], timeout_seconds: int, agent: JsonAgent
         key = agent.event if agent.flat else f"hooks.{agent.event}"
         raise ValueError(f"'{key}' is not an array")
     ours = [h for h in _hook_entries(events, agent) if _is_ours(h.get("command"))]
-    for h in ours:
-        h["timeout"] = timeout_seconds
     if ours:
+        keep = next((h for h in ours if not _is_legacy(h["command"])), ours[0])
+        keep["timeout"] = agent.timeout
+        if _is_legacy(keep["command"]):
+            keep["command"] = SESSION_END_COMMAND
+        if len(ours) > 1:
+            container[agent.event], _ = _kept_events(
+                events, agent, lambda h: _is_ours(h.get("command")) and h is not keep
+            )
         return data
     if agent.version is not None:
         data.setdefault("version", agent.version)
-    entry = {
-        "type": "command",
-        "command": str(_session_end_script()),
-        "timeout": timeout_seconds,
-    }
+    entry = {"type": "command", "command": SESSION_END_COMMAND, "timeout": agent.timeout}
     events.append({"hooks": [entry]} if agent.grouped else entry)
     return data
 
 
-def _kept_events(events: list[Any], agent: JsonAgent) -> tuple[list[Any], int]:
-    def ours(h: object) -> bool:
-        return isinstance(h, dict) and _is_ours(h.get("command"))
+def _kept_events(
+    events: list[Any], agent: JsonAgent, drop: Callable[[dict[str, Any]], bool]
+) -> tuple[list[Any], int]:
+    def dropped(h: object) -> bool:
+        return isinstance(h, dict) and drop(h)
 
     if not agent.grouped:
-        kept = [h for h in events if not ours(h)]
+        kept = [h for h in events if not dropped(h)]
         return kept, len(events) - len(kept)
     removed = 0
     new_events = []
@@ -230,7 +241,7 @@ def _kept_events(events: list[Any], agent: JsonAgent) -> tuple[list[Any], int]:
         if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
             new_events.append(group)
             continue
-        hooks = [h for h in group["hooks"] if not ours(h)]
+        hooks = [h for h in group["hooks"] if not dropped(h)]
         removed += len(group["hooks"]) - len(hooks)
         if hooks:
             new_events.append({**group, "hooks": hooks})
@@ -246,7 +257,7 @@ def _without_our_entries(data: dict[str, Any], agent: JsonAgent) -> tuple[dict[s
     events = container.get(agent.event)
     if not isinstance(events, list):
         return data, 0
-    new_events, removed = _kept_events(events, agent)
+    new_events, removed = _kept_events(events, agent, lambda h: _is_ours(h.get("command")))
     new_container = dict(container)
     if new_events:
         new_container[agent.event] = new_events
@@ -262,25 +273,29 @@ def _without_our_entries(data: dict[str, Any], agent: JsonAgent) -> tuple[dict[s
     return new_data, removed
 
 
-def _planned_text(data: dict[str, Any], timeout_seconds: int, agent: JsonAgent) -> str | None:
+def _planned_text(data: dict[str, Any], agent: JsonAgent) -> str | None:
     """The full text to write once our entry is in `data`, or None if it is already
     there. Raises `ValueError` (caller skips the file) on a wrong-shaped event key."""
-    before = json.dumps(data, indent=2)
-    after = json.dumps(_with_our_entry(data, timeout_seconds, agent), indent=2)
-    return None if after == before else after + "\n"
+    after = json.dumps(_with_our_entry(data, agent), indent=2)
+    return None if after == json.dumps(data, indent=2) else after + "\n"
+
+
+def _ensure_dir(folder: Path) -> bool:
+    """Whether `folder` exists or could be made. An inaccessible one (e.g. a sandbox
+    hiding part of $HOME) is reported but kept out of `failed`: nonzero is reserved for a
+    write that should have succeeded and didn't, so an unattended `rl update all --yes`
+    isn't failed by an environment condition — the same convention as `skills.py`."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"  {folder}: unreadable ({e.strerror or e})", file=sys.stderr)
+        return False
+    return True
 
 
 def _write_json(path: Path, text: str) -> tuple[int, int]:
     """Write `text` to `path`, backed up and atomically. Returns (changed, failed)."""
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        # the directory itself is inaccessible (e.g. a sandbox hiding part of $HOME).
-        # Report it, but keep it out of `failed` — same convention as `_sync_pi` and
-        # `skills.py`: nonzero is reserved for a write that should have succeeded and
-        # didn't, so an unattended `rl update all --yes` isn't failed by an
-        # environment condition.
-        print(f"  {path.parent}: unreadable ({e.strerror or e})", file=sys.stderr)
+    if not _ensure_dir(path.parent):
         return 0, 0
     try:
         backup = safe_write.backup_and_write(path, text)
@@ -303,76 +318,140 @@ def _remove_json(path: Path) -> tuple[int, int]:
     return 1, 0
 
 
-def _already_installed_pi(link: Path) -> bool:
-    try:
-        return link.is_symlink() and link.resolve() == _pi_extension().resolve()
-    except OSError:
-        return False
+PiState = Literal["current", "outdated", "foreign", "missing", "unreadable"]
+_PI_OURS: tuple[PiState, ...] = ("current", "outdated")
+_PI_STATUS: dict[PiState, str] = {
+    "current": "installed",
+    "outdated": "an older copy or link — run `rl update hooks`",
+    "foreign": "a file that is not ringleader's sits there",
+    "missing": "missing",
+    "unreadable": "unreadable",
+}
 
 
-def _pi_link_state(link: Path) -> str:
+def _pi_state(link: Path) -> tuple[PiState, str]:
+    """The state of the Pi extension at `link`, and a description for display: an older
+    copy or a link into a bundled dir is `outdated`."""
     try:
         if link.is_symlink():
-            return "linked" if link.resolve() == _pi_extension().resolve() else "broken/wrong"
-        return "exists (not a symlink)" if link.exists() else "missing"
+            state: PiState = (
+                "outdated" if os.readlink(link).endswith(_LEGACY_PI_SUFFIX) else "foreign"
+            )
+            return state, _PI_STATUS[state]
+        if not link.exists():
+            return "missing", _PI_STATUS["missing"]
+        text = link.read_text(encoding="utf-8")
     except OSError as e:
-        return f"unreadable ({e.strerror or e})"
+        return "unreadable", f"unreadable ({e.strerror or e})"
+    except UnicodeDecodeError:
+        return "foreign", _PI_STATUS["foreign"]
+    if text == _pi_extension().read_text(encoding="utf-8"):
+        return "current", _PI_STATUS["current"]
+    state = "outdated" if text.startswith(_PI_MARKER) else "foreign"
+    return state, _PI_STATUS[state]
 
 
-def _sync_pi(pi_dir: Path) -> tuple[int, int]:
-    """Symlink the Pi extension into `pi_dir`, exactly as `skills.py` links skill
-    directories: a no-op if already linked to us, skipped (with a message) if a
-    non-symlink already sits there. Returns (changed, failed)."""
-    target = _pi_extension()
-    try:
-        pi_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        print(f"  {pi_dir}: unreadable ({e.strerror or e})", file=sys.stderr)
+def _sync_pi(link: Path) -> tuple[int, int]:
+    """Copy the Pi extension to `link`, replacing an older copy or link; a file that is
+    not ours is skipped with a message. Returns (changed, failed)."""
+    state, detail = _pi_state(link)
+    if state == "current":
         return 0, 0
-    link = pi_dir / target.name
+    if state not in ("missing", "outdated"):
+        print(f"skip {link}: {detail}", file=sys.stderr)
+        return 0, 0
+    if not _ensure_dir(link.parent):
+        return 0, 0
     try:
-        if link.is_symlink():
-            if link.resolve() == target.resolve():
-                return 0, 0
-            link.unlink()
-        elif link.exists():
-            print(f"skip {link}: a non-symlink already exists there", file=sys.stderr)
-            return 0, 0
-        link.symlink_to(target)
-        return 1, 0
+        stateio.atomic_write_text(link, _pi_extension().read_text(encoding="utf-8"), mode=0o644)
     except OSError as e:
-        print(f"could not link {link}: {e}", file=sys.stderr)
+        print(f"could not write {link}: {e}", file=sys.stderr)
         return 0, 1
+    print(f"  wrote {link}")
+    return 1, 0
 
 
-def _json_plan(
-    candidates: list[JsonAgent], *, opt_in: bool
-) -> tuple[list[tuple[str, Path, str, str | None]], int]:
-    """(label, path, current text, text to write or None if already installed) per
-    writable target, plus a count of targets skipped as malformed."""
-    plan: list[tuple[str, Path, str, str | None]] = []
+class FileChange(NamedTuple):
+    label: str
+    path: Path
+    before: str
+    after: str | None
+
+
+class GeneratedEntry(NamedTuple):
+    agent: JsonAgent
+    replaces: bool
+
+
+class JsonPlan(NamedTuple):
+    writes: list[FileChange]
+    generated: list[GeneratedEntry]
+    failed: int
+
+
+class PiPlan(NamedTuple):
+    link: Path
+    state: PiState
+    generated: bool
+
+
+def _json_plan(candidates: list[JsonAgent], generated: GeneratedFiles, *, opt_in: bool) -> JsonPlan:
+    """The change per writable target (`after` None if already installed), the agents
+    whose file needs a change but is generated by another tool, and a count of targets
+    skipped as malformed."""
+    writes: list[FileChange] = []
+    left: list[GeneratedEntry] = []
     failed = 0
     for agent in candidates:
         loaded = _load_json_raw(agent.path)
         if loaded is None:
             continue
         raw, data = loaded
-        if not (opt_in or _has_our_entry(data, agent)):
+        has_ours = _has_our_entry(data, agent)
+        if not (opt_in or has_ours):
             continue
         try:
-            text = _planned_text(data, agent.timeout, agent)
+            text = _planned_text(data, agent)
         except ValueError as e:
             print(f"{agent.path}: {e}; leaving untouched", file=sys.stderr)
             failed += 1
             continue
-        plan.append((agent.label, agent.path, raw, text))
-    return plan, failed
+        if text is not None and generated.owns(agent.path):
+            left.append(GeneratedEntry(agent, has_ours))
+            continue
+        writes.append(FileChange(agent.label, agent.path, raw, text))
+    return JsonPlan(writes, left, failed)
 
 
-def _warn_if_droid_settings_shadowed(plan: list[tuple[str, Path, str, str | None]]) -> None:
+def _indented(text: str) -> str:
+    return "\n".join(f"    {line}" for line in text.splitlines())
+
+
+def _print_generated(action: str, lines: list[str]) -> None:
+    if lines:
+        print(f"Left alone, generated by {TOOL} — {action} in its source instead:")
+        print("\n".join(lines))
+
+
+def _generated_install_lines(entries: list[GeneratedEntry], pi: PiPlan | None) -> list[str]:
+    lines = []
+    for agent, replaces in entries:
+        verb = (
+            f"replace ringleader's {agent.event} entry (a ...{_LEGACY_SCRIPT_SUFFIX} path) with"
+            if replaces
+            else "add"
+        )
+        lines.append(f"  {agent.label}: {agent.path} — {verb}:")
+        lines.append(_indented(json.dumps(_with_our_entry({}, agent), indent=2)))
+    if pi is not None and pi.generated:
+        lines.append(f"  pi: {pi.link} — a copy of {_pi_extension()}")
+    return lines
+
+
+def _warn_if_droid_settings_shadowed(plan: list[FileChange]) -> None:
     """Droid merges its hooks file over `settings.json` per event, hooks file winning,
     so our SessionEnd replaces one declared there rather than joining it."""
-    if not any(label == "droid" and text is not None for label, _p, _r, text in plan):
+    if not any(change.label == "droid" and change.after is not None for change in plan):
         return
     settings = factory_dir() / "settings.json"
     loaded = _load_json_raw(settings)
@@ -387,7 +466,47 @@ def _warn_if_droid_settings_shadowed(plan: list[tuple[str, Path, str, str | None
         )
 
 
-def _sync(home: Path, yes: bool, *, opt_in: bool) -> int:
+def _pi_plan(pi_dir: Path | None, generated: GeneratedFiles, *, opt_in: bool) -> PiPlan | None:
+    if pi_dir is None:
+        return None
+    link = pi_dir / _pi_extension().name
+    state, _ = _pi_state(link)
+    if not (opt_in or state in _PI_OURS):
+        return None
+    return PiPlan(link, state, state != "current" and generated.owns(link))
+
+
+def _go_ahead(*, yes: bool, dry_run: bool) -> bool:
+    if dry_run:
+        print("dry run — nothing written")
+        return False
+    if not yes and input("Proceed? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("aborted")
+        return False
+    return True
+
+
+def _print_install_plan(plan: JsonPlan, pi: PiPlan | None) -> None:
+    print("Will register the session-end hook for:")
+    for change in plan.writes:
+        if change.after is None:
+            print(f"  {change.label}: {change.path} (already installed)")
+            continue
+        print(f"  {change.label}: {change.path}")
+        print(safe_write.diff(change.path, change.before, change.after), end="")
+    if pi is not None and not pi.generated:
+        note = {"current": " (already installed)", "outdated": " (replacing an older copy or link)"}
+        print(f"  pi: {pi.link}{note.get(pi.state, '')}")
+
+
+def _apply_install(plan: JsonPlan, pi: PiPlan | None) -> tuple[int, int]:
+    results = [_write_json(c.path, c.after) for c in plan.writes if c.after is not None]
+    if pi is not None and not pi.generated:
+        results.append(_sync_pi(pi.link))
+    return sum(c for c, _ in results), sum(f for _, f in results)
+
+
+def _sync(home: Path, *, yes: bool, opt_in: bool, dry_run: bool) -> int:
     """Shared body for `install` (opt_in=True: wires up every detected agent) and
     `update` (opt_in=False: re-syncs only agents that already carry our entry, and
     never opts a new one in — the contract `just install`'s unattended
@@ -401,72 +520,65 @@ def _sync(home: Path, yes: bool, *, opt_in: bool) -> int:
         )
         return 0
 
-    json_plan, failed = _json_plan(candidates, opt_in=opt_in)
+    generated = loadout_outputs(os.environ, home)
+    plan = _json_plan(candidates, generated, opt_in=opt_in)
+    pi = _pi_plan(pi_dir, generated, opt_in=opt_in)
+    generated_lines = _generated_install_lines(plan.generated, pi)
 
-    pi_target = None
-    if pi_dir is not None:
-        link = pi_dir / _pi_extension().name
-        if opt_in or _already_installed_pi(link):
-            pi_target = pi_dir
+    if not plan.writes and (pi is None or pi.generated):
+        _print_generated("add the session-end hook", generated_lines)
+        if not generated_lines:
+            print("nothing to do" if opt_in else "no agents currently carry the ringleader hook")
+        return 1 if plan.failed else 0
 
-    if not json_plan and pi_target is None:
-        print("nothing to do" if opt_in else "no agents currently carry the ringleader hook")
-        return 1 if failed else 0
+    _print_install_plan(plan, pi)
+    _print_generated("add the session-end hook", generated_lines)
+    _warn_if_droid_settings_shadowed(plan.writes)
+    if not _go_ahead(yes=yes, dry_run=dry_run):
+        return 1 if plan.failed else 0
 
-    print("Will register the session-end hook for:")
-    for label, path, raw, text in json_plan:
-        if text is None:
-            print(f"  {label}: {path} (already installed)")
-            continue
-        print(f"  {label}: {path}")
-        print(safe_write.diff(path, raw, text), end="")
-    if pi_target is not None:
-        print(f"  pi: {pi_target / _pi_extension().name}")
-    _warn_if_droid_settings_shadowed(json_plan)
-    if not yes and input("Proceed? [y/N] ").strip().lower() not in ("y", "yes"):
-        print("aborted")
-        return 1 if failed else 0
-
-    changed = 0
-    for _label, path, _raw, text in json_plan:
-        if text is None:
-            continue
-        c, f = _write_json(path, text)
-        changed += c
-        failed += f
-    if pi_target is not None:
-        c, f = _sync_pi(pi_target)
-        changed += c
-        failed += f
-
+    changed, failed = _apply_install(plan, pi)
+    failed += plan.failed
     print(f"synced {changed} target(s)" + (f", {failed} failed" if failed else ""))
     return 1 if failed else 0
 
 
-def cmd_install(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="rl install hooks")
+def _parse(prog: str, argv: list[str]) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog=prog)
     ap.add_argument("--yes", "-y", action="store_true", help="skip the confirmation prompt")
-    args = ap.parse_args(argv)
-    return _sync(Path.home(), args.yes, opt_in=True)
+    ap.add_argument(
+        "--dry-run", action="store_true", help="show what would change and write nothing"
+    )
+    return ap.parse_args(argv)
+
+
+def cmd_install(argv: list[str]) -> int:
+    args = _parse("rl install hooks", argv)
+    return _sync(Path.home(), yes=args.yes, opt_in=True, dry_run=args.dry_run)
 
 
 def cmd_update(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="rl update hooks")
-    ap.add_argument("--yes", "-y", action="store_true", help="skip the confirmation prompt")
-    args = ap.parse_args(argv)
-    return _sync(Path.home(), args.yes, opt_in=False)
+    args = _parse("rl update hooks", argv)
+    return _sync(Path.home(), yes=args.yes, opt_in=False, dry_run=args.dry_run)
 
 
-def cmd_uninstall(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="rl uninstall hooks")
-    ap.add_argument("--yes", "-y", action="store_true", help="skip the confirmation prompt")
-    args = ap.parse_args(argv)
-    home = Path.home()
+class UninstallPlan(NamedTuple):
+    removals: list[FileChange]
+    generated: list[JsonAgent]
+    pi: PiPlan | None
 
-    json_victims: list[tuple[str, Path, str, str]] = []
+
+def _uninstall_plan(home: Path, generated: GeneratedFiles) -> UninstallPlan:
+    """Each JSON file's text without our entries ("" to delete the file), the agents
+    whose file another tool generates, and Pi's copy to remove or leave."""
+    removals: list[FileChange] = []
+    left: list[JsonAgent] = []
     for agent in _json_agents(home):
         loaded = _load_json_raw(agent.path)
         if loaded is None or not _has_our_entry(loaded[1], agent):
+            continue
+        if generated.owns(agent.path):
+            left.append(agent)
             continue
         raw, data = loaded
         new_data, removed = _without_our_entries(data, agent)
@@ -474,60 +586,96 @@ def cmd_uninstall(argv: list[str]) -> int:
             continue
         gone = agent.prune_when_empty and not new_data
         text = "" if gone else json.dumps(new_data, indent=2) + "\n"
-        json_victims.append((agent.label, agent.path, raw, text))
+        removals.append(FileChange(agent.label, agent.path, raw, text))
 
     pi_dir = _pi_dir(home)
-    pi_link = None
+    pi = None
     if pi_dir is not None:
-        candidate = pi_dir / _pi_extension().name
-        if _already_installed_pi(candidate):
-            pi_link = candidate
+        link = pi_dir / _pi_extension().name
+        state, _ = _pi_state(link)
+        if state in _PI_OURS:
+            pi = PiPlan(link, state, generated.owns(link))
+    return UninstallPlan(removals, left, pi)
 
-    if not json_victims and pi_link is None:
-        print("nothing installed")
+
+def _generated_uninstall_lines(agents: list[JsonAgent], pi: PiPlan | None) -> list[str]:
+    lines = [
+        f"  {agent.label}: the {agent.event} hook running `{SESSION_END_COMMAND}` or a"
+        f" ...{_LEGACY_SCRIPT_SUFFIX} path, in {agent.path}"
+        for agent in agents
+    ]
+    if pi is not None and pi.generated:
+        lines.append(f"  pi: {pi.link}")
+    return lines
+
+
+def _apply_uninstall(plan: UninstallPlan) -> int:
+    failed = sum(
+        (_write_json(c.path, c.after) if c.after else _remove_json(c.path))[1]
+        for c in plan.removals
+    )
+    if plan.pi is not None and not plan.pi.generated:
+        try:
+            plan.pi.link.unlink()
+        except OSError as e:
+            print(f"could not remove {plan.pi.link}: {e}", file=sys.stderr)
+            failed += 1
+    return failed
+
+
+def cmd_uninstall(argv: list[str]) -> int:
+    args = _parse("rl uninstall hooks", argv)
+    plan = _uninstall_plan(Path.home(), loadout_outputs(os.environ, Path.home()))
+    generated_lines = _generated_uninstall_lines(plan.generated, plan.pi)
+    removes_pi = plan.pi is not None and not plan.pi.generated
+
+    if not plan.removals and not removes_pi:
+        _print_generated("remove ringleader's entry", generated_lines)
+        if not generated_lines:
+            print("nothing installed")
         return 0
 
     print("Will remove:")
-    for label, path, raw, text in json_victims:
-        print(f"  {label}: {path}" + ("" if text else " (deleting the file)"))
-        print(safe_write.diff(path, raw, text), end="")
-    if pi_link is not None:
-        print(f"  pi: {pi_link}")
-    if not args.yes and input("Proceed? [y/N] ").strip().lower() not in ("y", "yes"):
-        print("aborted")
+    for change in plan.removals:
+        print(f"  {change.label}: {change.path}" + ("" if change.after else " (deleting the file)"))
+        print(safe_write.diff(change.path, change.before, change.after or ""), end="")
+    if plan.pi is not None and removes_pi:
+        print(f"  pi: {plan.pi.link}")
+    _print_generated("remove ringleader's entry", generated_lines)
+    if not _go_ahead(yes=args.yes, dry_run=args.dry_run):
         return 0
 
-    failed = 0
-    for _label, path, _raw, text in json_victims:
-        _c, f = _write_json(path, text) if text else _remove_json(path)
-        failed += f
-
-    if pi_link is not None:
-        try:
-            pi_link.unlink()
-        except OSError as e:
-            print(f"could not remove {pi_link}: {e}", file=sys.stderr)
-            failed += 1
-
+    failed = _apply_uninstall(plan)
     print("removed" + (f", {failed} failed" if failed else ""))
     return 1 if failed else 0
+
+
+def _json_status(data: dict[str, Any] | None, agent: JsonAgent, *, generated: bool) -> str:
+    if data is None:
+        return "could not read/parse (see above)"
+    where = f"generated by {TOOL}: update its source" if generated else "run `rl update hooks`"
+    if not _has_our_entry(data, agent):
+        return f"not installed ({where})" if generated else "not installed"
+    try:
+        current = _planned_text(data, agent) is None
+    except ValueError:
+        current = False
+    return "installed" if current else f"installed, older form ({where})"
 
 
 def cmd_status(argv: list[str]) -> int:
     argparse.ArgumentParser(prog="rl doctor").parse_args(argv)
     home = Path.home()
+    generated = loadout_outputs(os.environ, home)
     any_agent = False
 
     for agent in _json_agents(home):
         any_agent = True
         print(f"{agent.label}: {agent.path}")
-        data = _load_json_or_none(agent.path)
-        if data is None:
-            status = "could not read/parse (see above)"
-        elif _has_our_entry(data, agent):
-            status = "installed"
-        else:
-            status = "not installed"
+        loaded = _load_json_raw(agent.path)
+        status = _json_status(
+            None if loaded is None else loaded[1], agent, generated=generated.owns(agent.path)
+        )
         print(f"  status: {status}")
 
     pi_dir = _pi_dir(home)
@@ -535,7 +683,9 @@ def cmd_status(argv: list[str]) -> int:
         any_agent = True
         link = pi_dir / _pi_extension().name
         print(f"pi: {link}")
-        print(f"  status: {_pi_link_state(link)}")
+        _, detail = _pi_state(link)
+        owner = f" (generated by {TOOL})" if generated.owns(link) else ""
+        print(f"  status: {detail}{owner}")
 
     if _opencode_detected(home):
         any_agent = True

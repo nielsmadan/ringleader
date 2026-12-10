@@ -261,3 +261,16 @@ def test_sweep_reports_an_oserror_instead_of_propagating_it(tmp_path, monkeypatc
     assert "s1" in captured.err
     assert "Permission denied" in captured.err
     assert transcript.exists()
+
+
+def test_from_hook_exits_zero_and_silent_when_the_registry_is_unreadable(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    reg, transcript = _world(tmp_path, mark=True, age_seconds=0)
+    reg.write_text("{broken")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s1"})))
+
+    assert sweep.cmd_sweep(["--from-hook", "--registry", str(reg)]) == 0
+    assert transcript.exists()
+    assert capsys.readouterr() == ("", "")

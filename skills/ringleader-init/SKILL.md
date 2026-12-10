@@ -42,10 +42,11 @@ this file only adds the flow.
    the first deleting run prints a notice and skips the purge) — see `docs/user/archives-and-retention.md`.
 
 5. **Check live-session presence.** Run `rl data presence status`. It reports whether the
-   shared status binary (hooklinesinker, bundled with ringleader — **not** a separate Brew
-   install) is active and whether ringleader is registered as one of its consumers. If it is
-   already set up, say so and move on. If it is not, explain before touching anything:
-   activating it writes status hooks into each detected agent's own configuration
+   status binary it uses (a hooklinesinker already on `PATH`, else the copy bundled with
+   ringleader — **not** a separate Brew install), why, and whether ringleader is registered as
+   one of its consumers. If it is already set up, say so and move on. If it is not, run
+   `rl data presence install --dry-run` and explain the plan before touching anything:
+   activating it can write status hooks into each detected agent's own configuration
    (`~/.claude/settings.json`, `~/.codex/hooks.json`, the OpenCode plugin directory, the Pi
    extension directory, `~/.factory/hooks.json`, `~/.qwen/settings.json`,
    `~/.kimi-code/config.toml`, `~/.cursor/hooks.json`) and registers ringleader alongside any other tool already using

@@ -147,7 +147,10 @@ Each noun takes `--yes`.
 | `hooks` | the session-end hook that archives finished sessions | ✓ | ✓ | ✓ |
 | `all` | every noun above | ✓ | ✓ | ✓ |
 
-`rl install statusline` also takes `--settings PATH`.
+`rl install statusline` also takes `--settings PATH`. The `hooks` verbs also take `--dry-run`,
+which prints the diff and writes nothing; `--dry-run` with any other noun (or none) is refused.
+The hooks and statusline verbs never edit a file loadout generates: they print the entry to add
+to (or remove from) loadout's source instead.
 
 ## `rl session`
 
@@ -396,11 +399,14 @@ readable transcript for roughly a cent per session.
 | `rl data export <id>…` | Render a session to markdown. `--out`. With `--json`, print the end of up to 16 transcripts as one JSON document; `--max-chars` sets the cap per transcript. |
 | `rl data tokens` | Run the local usage summary with `--source claude` preselected. Accepts the local summary flags, including additional `--source` values. |
 | `rl data migrate [<old_dir>]` | One-time move of legacy repo-root state into `~/.local/share/ringleader/`. Safe to re-run. |
-| `rl data presence install` | Register Ringleader with Hooklinesinker and install status hooks. Confirms first; `--agent` is repeatable and defaults to detected agents. `--yes`, `--json` |
-| `rl data presence status` | Report the active and bundled binaries, consumer registration, hooks, running-session count, and problems. `--json` |
-| `rl data presence uninstall` | Remove Ringleader's consumer registration. Hooks and the shared binary remain while other consumers are registered. Confirms first. `--yes`, `--json` |
+| `rl data presence install` | Register Ringleader with Hooklinesinker and install status hooks. Shows the binary it will use, why, and each agent's action, then confirms; `--dry-run` stops after that, and with `--json` prints the plan as one document. `--agent` is repeatable and defaults to detected agents. Hooks another Hooklinesinker installed, and config files loadout generates, are left alone. `--yes`, `--dry-run`, `--json` |
+| `rl data presence status` | Report the binary in use and why, the bundled binary, consumer registration, hooks, running-session count, and problems. `--json` |
+| `rl data presence uninstall` | Remove Ringleader's consumer registration. Hooks and the shared binary remain while other consumers are registered; when Ringleader is the last, it says so and names hook files loadout generates. Confirms first. `--yes`, `--json` |
 
-Presence installation and uninstallation require `--yes` when combined with `--json`.
+Presence installation (except `--dry-run`) and uninstallation require `--yes` when combined with
+`--json`. Every presence command uses the Hooklinesinker at the absolute path in
+`RINGLEADER_HOOKLINESINKER`, else one on `PATH`, else the shared installation under
+`$XDG_DATA_HOME/hooklinesinker`.
 `just install` and `just install-editable` also run presence
 installation after installing Ringleader. A direct `uv tool install .` leaves activation
 to the explicit presence command or onboarding skill.

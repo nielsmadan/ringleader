@@ -8,7 +8,9 @@ file. The sweep therefore waits for quiet before archiving.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import sys
 import time
 from datetime import UTC, datetime
@@ -91,12 +93,27 @@ def cmd_sweep(argv: list[str]) -> int:
     ap.add_argument("--registry", default=str(default_registry()))
     ap.add_argument("--grace", type=int, default=lifecycle.GRACE_SECONDS)
     args = ap.parse_args(argv)
-
-    session_id = args.session
     if args.from_hook:
+        return _sweep_from_hook(args)
+    return _sweep(args, args.session)
+
+
+def _sweep_from_hook(args: argparse.Namespace) -> int:
+    """The agent's session-end hook runs this directly. Once `rl` starts, it prints
+    nothing and exits 0 whatever the sweep does, so it never surfaces as a hook failure."""
+    with (
+        open(os.devnull, "w", encoding="utf-8") as sink,
+        contextlib.redirect_stdout(sink),
+        contextlib.redirect_stderr(sink),
+        contextlib.suppress(Exception),
+    ):
         session_id = _session_id_from_hook_payload(sys.stdin.read())
-        if session_id is None:
-            return 0
+        if session_id is not None:
+            _sweep(args, session_id)
+    return 0
+
+
+def _sweep(args: argparse.Namespace, session_id: str | None) -> int:
     if args.current:
         found = current_session()
         if found is None:

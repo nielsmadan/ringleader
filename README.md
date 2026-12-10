@@ -231,13 +231,16 @@ Qwen Code, Kimi Code and Cursor CLI. **You do not install a separate Brew depend
 for all four supported architectures ride along inside ringleader's own wheel.
 
 ```sh
-rl data presence install [--agent claude]... [--yes]   # register + install hooks
+rl data presence install [--agent claude]... [--yes] [--dry-run] [--json]  # register + install hooks
 rl data presence status [--json]                       # what is wired up
 rl data presence uninstall [--yes]                     # remove only ringleader's consumer
 ```
 
 A plain `uv tool install .` leaves presence setup to you; `just install` and
 `just install-editable` also activate presence.
+A hooklinesinker already on `PATH` (or named by `RINGLEADER_HOOKLINESINKER`) is used instead of
+the bundled copy, and its hooks are left as they are. `install` adds hooks only for agents that
+have none, and never edits a config file loadout generates. `install --dry-run` shows the plan.
 `ringleader-init` runs `status` and asks before running `install`. Installing registers
 ringleader as a *consumer* — several tools can share one binary and one set of hooks, and
 uninstalling removes only ringleader's registration, leaving the hooks in place for whoever
@@ -246,7 +249,8 @@ names `rl data presence install`.
 
 The shared binary is never downgraded, so whichever consumer bundles a newer hooklinesinker
 first activates it for all of them. Hooks written by an older version then show as `drifted`
-in `rl data presence status` until `rl data presence install` rewrites them, and Codex asks
+in `rl data presence status` until `rl data presence install` rewrites them (with the shared
+binary; hooks of an external one are left to whoever installed it), and Codex asks
 you to approve new or changed hooks in its `/hooks` menu before they run.
 
 **The privacy boundary:** presence reads use Hooklinesinker's CLI JSON commands with a

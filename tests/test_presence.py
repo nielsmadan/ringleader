@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from ringleader import presence
+from ringleader.generated import GeneratedFiles
 from ringleader.presence import PresenceClient, PresenceResult, PresenceUnavailable
 
 
@@ -23,11 +26,15 @@ class FakeRunner:
 
     ``results`` is keyed by the leading non-flag arguments ("sessions",
     "hooks install"), optionally prefixed with ``<executable>|`` when a test needs
-    the active binary and the bundled candidate to answer differently."""
+    the active binary and the bundled candidate to answer differently. A list replays
+    its results in order, repeating the last."""
 
     def __init__(self, stdout="", stderr="", returncode=0, *, results=None, raises=None):
         self.default = presence.RunResult(returncode, stdout, stderr)
-        self.results = dict(results or {})
+        self.results = {
+            key: list(value) if isinstance(value, list) else value
+            for key, value in (results or {}).items()
+        }
         self.raises = raises
         self.calls: list[list[str]] = []
 
@@ -38,6 +45,8 @@ class FakeRunner:
         for candidate in (f"{cmd[0]}|{_key(cmd)}", " ".join(cmd[1:]), _key(cmd)):
             if candidate in self.results:
                 outcome = self.results[candidate]
+                if isinstance(outcome, list):
+                    outcome = outcome.pop(0) if len(outcome) > 1 else outcome[0]
                 if isinstance(outcome, Exception):
                     raise outcome
                 return outcome
@@ -45,6 +54,10 @@ class FakeRunner:
 
     def commands(self) -> list[str]:
         return [_key(c) for c in self.calls]
+
+
+def install(client, agents, generated=None):
+    return client.apply_install(client.plan_install(agents, generated or GeneratedFiles()))
 
 
 def ok(payload) -> presence.RunResult:
@@ -56,6 +69,16 @@ def installed_hooks(*agents):
         f"hooks status --agent {agent} --json": ok(
             {"protocol": 1, "agent": agent, "state": "installed"}
         )
+        for agent in agents
+    }
+
+
+def hooks_to_install(*agents):
+    return {
+        f"hooks status --agent {agent} --json": [
+            ok({"protocol": 1, "agent": agent, "state": "missing"}),
+            ok({"protocol": 1, "agent": agent, "state": "installed"}),
+        ]
         for agent in agents
     }
 
@@ -327,15 +350,14 @@ def test_install_reuses_a_compatible_active_binary(tmp_path, monkeypatch):
             f"{exe}|hooks status": ok({"protocol": 1, "agent": "claude", "state": "installed"}),
         }
     )
-    outcome = client_for(tmp_path, vendor, runner, executable=exe).install_consumer(["claude"])
+    outcome = install(client_for(tmp_path, vendor, runner, executable=exe), ["claude"])
     assert outcome.ok is True
     assert outcome.reused_active is True
     assert runner.calls == [
         [str(exe), "version", "--json"],
         [str(candidate), "version", "--json"],
-        [str(exe), "install", "--consumer", "ringleader"],
-        [str(exe), "hooks", "install", "--agent", "claude"],
         [str(exe), "hooks", "status", "--agent", "claude", "--json"],
+        [str(exe), "install", "--consumer", "ringleader"],
     ]
 
 
@@ -349,15 +371,14 @@ def test_install_activates_the_bundled_candidate_when_nothing_is_active(tmp_path
             **installed_hooks("claude"),
         }
     )
-    outcome = client_for(tmp_path, vendor, runner).install_consumer(["claude"])
+    outcome = install(client_for(tmp_path, vendor, runner), ["claude"])
     assert outcome.ok is True
     assert outcome.reused_active is False
     assert outcome.binary == str(candidate)
     assert runner.calls == [
         [str(candidate), "version", "--json"],
-        [str(candidate), "install", "--consumer", "ringleader"],
-        [str(candidate), "hooks", "install", "--agent", "claude"],
         [str(candidate), "hooks", "status", "--agent", "claude", "--json"],
+        [str(candidate), "install", "--consumer", "ringleader"],
     ]
 
 
@@ -375,7 +396,7 @@ def test_install_upgrades_to_a_newer_compatible_candidate(tmp_path, monkeypatch)
             ),
         }
     )
-    outcome = client_for(tmp_path, vendor, runner, executable=exe).install_consumer(["claude"])
+    outcome = install(client_for(tmp_path, vendor, runner, executable=exe), ["claude"])
     assert outcome.ok is True
     assert outcome.reused_active is False
     assert outcome.binary == str(candidate)
@@ -387,7 +408,7 @@ def test_install_refuses_an_incompatible_active_protocol(tmp_path):
     exe = active_binary(tmp_path)
     runner = FakeRunner(results={f"{exe}|version": ok({"protocol": 2, "version": "9.0.0"})})
     with pytest.raises(PresenceUnavailable) as excinfo:
-        client_for(tmp_path, vendor, runner, executable=exe).install_consumer(["claude"])
+        install(client_for(tmp_path, vendor, runner, executable=exe), ["claude"])
     assert "protocol 2" in str(excinfo.value)
     assert "install" not in runner.commands()
 
@@ -397,7 +418,7 @@ def test_install_verifies_the_checksum_before_invoking_anything(tmp_path):
     stage_candidate(vendor, digest="0" * 64)
     runner = FakeRunner()
     with pytest.raises(PresenceUnavailable) as excinfo:
-        client_for(tmp_path, vendor, runner).install_consumer(["claude"])
+        install(client_for(tmp_path, vendor, runner), ["claude"])
     assert "checksum mismatch" in str(excinfo.value)
     assert runner.calls == []
 
@@ -412,7 +433,7 @@ def test_install_registers_the_consumer_with_no_sink(tmp_path, monkeypatch):
             **installed_hooks("claude"),
         }
     )
-    client_for(tmp_path, vendor, runner).install_consumer(["claude"])
+    install(client_for(tmp_path, vendor, runner), ["claude"])
     install_call = next(c for c in runner.calls if c[1] == "install")
     assert "--sink" not in install_call
 
@@ -430,27 +451,9 @@ def test_install_hooks_for_explicit_agents_only(tmp_path, monkeypatch):
             **installed_hooks("pi"),
         }
     )
-    outcome = client_for(tmp_path, vendor, runner).install_consumer(["pi"])
+    outcome = install(client_for(tmp_path, vendor, runner), ["pi"])
     assert outcome.ok is True
     assert [h.agent for h in outcome.hooks] == ["pi"]
-
-
-def test_install_hooks_for_detected_agents_when_none_are_named(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".config" / "opencode").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    vendor = tmp_path / "_vendor"
-    candidate = stage_candidate(vendor)
-    runner = FakeRunner(
-        results={
-            f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("claude", "opencode"),
-        }
-    )
-    outcome = client_for(tmp_path, vendor, runner).install_consumer()
-    assert outcome.ok is True
-    assert [h.agent for h in outcome.hooks] == ["claude", "opencode"]
 
 
 def test_install_reports_a_failing_hook_install(tmp_path, monkeypatch):
@@ -463,10 +466,10 @@ def test_install_reports_a_failing_hook_install(tmp_path, monkeypatch):
             "hooks install": presence.RunResult(1, "", "settings.json is not writable"),
         }
     )
-    outcome = client_for(tmp_path, vendor, runner).install_consumer(["claude"])
+    outcome = install(client_for(tmp_path, vendor, runner), ["claude"])
     assert outcome.ok is False
     assert outcome.hooks[0].detail == "settings.json is not writable"
-    assert runner.commands() == ["version", "install", "hooks install"]
+    assert runner.commands() == ["version", "hooks status", "install", "hooks install"]
 
 
 @pytest.mark.parametrize("state", ["unsupported", "missing", "drifted"])
@@ -484,11 +487,17 @@ def test_install_requires_installed_hooks_after_a_successful_process(tmp_path, s
         }
     )
 
-    outcome = client_for(tmp_path, vendor, runner).install_consumer(["claude"])
+    outcome = install(client_for(tmp_path, vendor, runner), ["claude"])
 
     assert outcome.ok is False
     assert outcome.hooks == (presence.HookOutcome("claude", False, f"{state} at {config}"),)
-    assert runner.commands() == ["version", "install", "hooks install", "hooks status"]
+    assert runner.commands() == [
+        "version",
+        "hooks status",
+        "install",
+        "hooks install",
+        "hooks status",
+    ]
 
 
 @pytest.fixture(
@@ -539,7 +548,7 @@ def test_install_reports_failed_hook_verification(tmp_path, invalid_hook_status)
         }
     )
 
-    outcome = client_for(tmp_path, vendor, runner).install_consumer(["claude"])
+    outcome = install(client_for(tmp_path, vendor, runner), ["claude"])
 
     assert outcome.ok is False
     assert outcome.hooks[0].ok is False
@@ -950,3 +959,258 @@ def test_detected_agents_skips_a_devin_dir_without_a_sessions_database(tmp_path,
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_DATA_HOME", str(data))
     assert presence.detected_agents() == ()
+
+
+def fake_binary(folder):
+    binary = folder / "hooklinesinker"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    return binary
+
+
+def test_a_hooklinesinker_on_path_is_preferred_over_the_shared_one(tmp_path):
+    on_path = fake_binary(tmp_path / "opt" / "bin")
+    env = {"XDG_DATA_HOME": str(tmp_path / "data"), "PATH": str(on_path.parent)}
+    assert presence.resolve_binary(env) == presence.BinaryChoice(on_path, True, "found on PATH")
+
+
+def test_the_configured_binary_wins_over_path(tmp_path):
+    fake_binary(tmp_path / "opt" / "bin")
+    configured = tmp_path / "pinned" / "hooklinesinker"
+    env = {
+        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "PATH": str(tmp_path / "opt" / "bin"),
+        presence.BINARY_ENV: str(configured),
+    }
+    choice = presence.resolve_binary(env)
+    assert (choice.path, choice.external) == (configured, True)
+    assert presence.BINARY_ENV in choice.reason
+
+
+def test_the_shared_installation_on_path_stays_ringleaders(tmp_path):
+    env = {"XDG_DATA_HOME": str(tmp_path / "data")}
+    shared = fake_binary(presence.active_binary_path(env).parent)
+    env["PATH"] = str(shared.parent)
+    assert presence.resolve_binary(env).external is False
+
+
+def test_without_any_hooklinesinker_on_path_the_shared_one_is_used(tmp_path):
+    env = {"XDG_DATA_HOME": str(tmp_path / "data"), "PATH": str(tmp_path / "empty")}
+    choice = presence.resolve_binary(env)
+    assert (choice.path, choice.external) == (presence.active_binary_path(env), False)
+
+
+def test_the_default_client_reads_through_the_binary_on_path(tmp_path, monkeypatch):
+    on_path = fake_binary(tmp_path / "opt" / "bin")
+    monkeypatch.setenv("PATH", str(on_path.parent))
+    runner = FakeRunner(stdout=envelope([session()]))
+
+    PresenceClient(runner=runner).sessions()
+
+    assert runner.calls == [[str(on_path), "sessions", "--json"]]
+
+
+def external_client(tmp_path, monkeypatch, runner):
+    on_path = fake_binary(tmp_path / "opt" / "bin")
+    monkeypatch.setenv("PATH", str(on_path.parent))
+    return PresenceClient(runner=runner, system="Darwin", machine="arm64"), on_path
+
+
+def test_install_with_a_binary_on_path_leaves_its_existing_hooks_alone(tmp_path, monkeypatch):
+    runner = FakeRunner(
+        results={
+            "version": ok({"protocol": 1, "version": "0.5.0"}),
+            "hooks status --agent claude --json": ok(
+                {"protocol": 1, "agent": "claude", "state": "drifted"}
+            ),
+        }
+    )
+    client, on_path = external_client(tmp_path, monkeypatch, runner)
+
+    outcome = install(client, ["claude"])
+
+    assert outcome.ok is True
+    assert outcome.binary == str(on_path)
+    assert outcome.hooks[0].detail.startswith("left alone: its hooks name another hooklinesinker")
+    assert runner.commands() == ["version", "hooks status", "install"]
+
+
+def test_install_with_a_binary_on_path_adds_hooks_an_agent_lacks(tmp_path, monkeypatch):
+    runner = FakeRunner(
+        results={"version": ok({"protocol": 1, "version": "0.5.0"}), **hooks_to_install("codex")}
+    )
+    client, on_path = external_client(tmp_path, monkeypatch, runner)
+
+    outcome = install(client, ["codex"])
+
+    assert outcome.ok is True
+    assert [str(on_path), "hooks", "install", "--agent", "codex"] in runner.calls
+
+
+def test_install_refuses_a_binary_on_path_with_another_protocol(tmp_path, monkeypatch):
+    runner = FakeRunner(results={"version": ok({"protocol": 2, "version": "2.0.0"})})
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    with pytest.raises(PresenceUnavailable, match="protocol 2"):
+        install(client, ["claude"])
+    assert runner.commands() == ["version"]
+
+
+def test_install_leaves_a_config_file_loadout_generates(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    vendor = tmp_path / "_vendor"
+    candidate = stage_candidate(vendor)
+    config = tmp_path / "home" / ".claude" / "settings.json"
+    runner = FakeRunner(
+        results={
+            f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
+            "hooks status": ok(
+                {"protocol": 1, "agent": "claude", "state": "missing", "path": str(config)}
+            ),
+        }
+    )
+    generated = GeneratedFiles(frozenset({Path(os.path.realpath(config))}))
+
+    outcome = install(client_for(tmp_path, vendor, runner), ["claude"], generated)
+
+    assert outcome.hooks == (
+        presence.HookOutcome(
+            "claude",
+            True,
+            f"left alone: {config} is generated by loadout; add hooklinesinker's hooks in its"
+            " source",
+        ),
+    )
+    assert runner.commands() == ["version", "hooks status", "install"]
+
+
+def test_a_relative_path_lookup_never_selects_a_binary_from_the_cwd(tmp_path):
+    env = {"XDG_DATA_HOME": str(tmp_path / "data"), "PATH": "/nonexistent::"}
+    choice = presence.resolve_binary(env, which=lambda _name, _path: "hooklinesinker")
+    assert choice == presence.BinaryChoice(
+        presence.active_binary_path(env), False, "the shared installation ringleader manages"
+    )
+
+
+def test_a_relative_configured_binary_is_ignored(tmp_path):
+    env = {"XDG_DATA_HOME": str(tmp_path / "data"), "PATH": "", presence.BINARY_ENV: "bin/x"}
+    assert presence.resolve_binary(env).path == presence.active_binary_path(env)
+
+
+def test_a_path_symlink_to_the_shared_binary_stays_ringleaders(tmp_path):
+    env = {"XDG_DATA_HOME": str(tmp_path / "data")}
+    shared = fake_binary(presence.active_binary_path(env).parent)
+    link = tmp_path / "bin" / "hooklinesinker"
+    link.parent.mkdir()
+    link.symlink_to(shared)
+    env["PATH"] = str(link.parent)
+    assert presence.resolve_binary(env) == presence.BinaryChoice(
+        shared, False, "the shared installation ringleader manages"
+    )
+
+
+def test_a_configured_shared_path_stays_ringleaders(tmp_path):
+    env = {"XDG_DATA_HOME": str(tmp_path / "data"), "PATH": ""}
+    env[presence.BINARY_ENV] = str(presence.active_binary_path(env))
+    assert presence.resolve_binary(env).external is False
+
+
+def test_the_shared_path_follows_home_from_the_given_env(tmp_path):
+    env = {"HOME": str(tmp_path / "someone")}
+    assert presence.active_binary_path(env) == (
+        tmp_path / "someone" / ".local/share/hooklinesinker/bin/hooklinesinker"
+    )
+
+
+def test_a_missing_configured_binary_names_itself_not_the_setup_command(tmp_path, monkeypatch):
+    missing = tmp_path / "nowhere" / "hooklinesinker"
+    monkeypatch.setenv(presence.BINARY_ENV, str(missing))
+    runner = FakeRunner(raises=FileNotFoundError(2, "No such file or directory"))
+
+    result = PresenceClient(runner=runner).sessions()
+
+    assert result.problems == (f"no hooklinesinker at {missing} (set by {presence.BINARY_ENV})",)
+
+
+@pytest.mark.parametrize("state", ["unsupported", "unknown"])
+def test_an_external_binary_that_cannot_handle_an_agent_fails_it(tmp_path, monkeypatch, state):
+    runner = FakeRunner(
+        results={
+            "version": ok({"protocol": 1, "version": "0.5.0"}),
+            "hooks status": ok({"protocol": 1, "agent": "claude", "state": state})
+            if state != "unknown"
+            else presence.RunResult(2, "", "cannot read settings.json"),
+        }
+    )
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    outcome = install(client, ["claude"])
+
+    assert (outcome.ok, outcome.hooks[0].ok) == (False, False)
+    assert outcome.hooks[0].detail.startswith("left alone: ")
+
+
+def test_the_plan_says_when_an_external_binary_becomes_the_shared_one(tmp_path, monkeypatch):
+    runner = FakeRunner(results={"version": ok({"protocol": 1, "version": "0.5.0"})})
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    plan = client.plan_install([], GeneratedFiles())
+
+    assert plan.reason == (
+        f"found on PATH; registering copies it in as the shared {presence.active_binary_path()}"
+    )
+
+
+def test_the_plan_keeps_a_newer_shared_binary(tmp_path, monkeypatch):
+    shared = fake_binary(presence.active_binary_path().parent)
+    runner = FakeRunner(
+        results={
+            f"{shared}|version": ok({"protocol": 1, "version": "0.9.0"}),
+            "version": ok({"protocol": 1, "version": "0.5.0"}),
+        }
+    )
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    assert client.plan_install([], GeneratedFiles()).reason == "found on PATH"
+
+
+def test_a_hook_that_was_written_is_marked_changed(tmp_path, monkeypatch):
+    runner = FakeRunner(
+        results={"version": ok({"protocol": 1, "version": "0.5.0"}), **hooks_to_install("codex")}
+    )
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    outcome = install(client, ["codex"])
+
+    assert outcome.hooks == (presence.HookOutcome("codex", True, "installed", changed=True),)
+
+
+def test_uninstall_warns_when_ringleader_is_the_last_consumer(tmp_path):
+    config = Path(os.path.realpath(tmp_path)) / "settings.json"
+    runner = FakeRunner(
+        results={
+            "consumers": ok({"protocol": 1, "consumers": [{"name": "ringleader"}], "problems": []}),
+            "hooks status": ok(
+                {"protocol": 1, "agent": "claude", "state": "installed", "path": str(config)}
+            ),
+        }
+    )
+    client = PresenceClient(executable=tmp_path / "hls", runner=runner)
+
+    warnings = client.uninstall_warnings(["claude"], GeneratedFiles(frozenset({config})))
+
+    assert warnings == [
+        "ringleader is the last consumer, so hooklinesinker also removes its hooks from every agent",
+        f"  {config} is generated by loadout; remove hooklinesinker's hooks from its source too",
+    ]
+
+
+def test_uninstall_has_no_warning_while_another_consumer_remains(tmp_path):
+    consumers = [{"name": "ringleader"}, {"name": "juggler"}]
+    runner = FakeRunner(
+        results={"consumers": ok({"protocol": 1, "consumers": consumers, "problems": []})}
+    )
+    client = PresenceClient(executable=tmp_path / "hls", runner=runner)
+
+    assert client.uninstall_warnings(["claude"], GeneratedFiles()) == []

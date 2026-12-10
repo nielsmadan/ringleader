@@ -21,13 +21,20 @@ These installers **detect** the agents present, **preview** their edits, and ski
 ## Live-session presence
 
 `rl data presence install` registers Ringleader as a consumer of the shared Hooklinesinker
-binary and installs its status hooks. `status` reports the wiring and running-session count;
-`uninstall` removes only Ringleader's registration. Hooks remain while another consumer needs them.
+binary and installs its status hooks. `status` reports the wiring, which binary it uses and why,
+and the running-session count; `uninstall` removes only Ringleader's registration. Hooks remain
+while another consumer needs them.
+
+A Hooklinesinker already on `PATH` (or named by `RINGLEADER_HOOKLINESINKER`) is preferred over
+the bundled copy. Ringleader then treats its hooks as someone else's: it adds hooks only for an
+agent that has none, and leaves existing ones as they are. A config file loadout generates is
+never edited; install reports it so the hooks can go into loadout's source.
 
 Presence supports Claude Code, Codex, OpenCode, Pi, Factory Droid, Qwen Code, Kimi Code, Cursor
 CLI, and Devin CLI.
-Installation names the detected agents and confirms before changing their configuration;
-repeat `--agent` to choose explicitly, or use `--yes` for unattended setup.
+Installation shows the binary it will use and what it will do for each agent, then confirms
+before changing their configuration; `--dry-run` shows the same and stops. Repeat `--agent` to
+choose explicitly, or use `--yes` for unattended setup.
 `just install` and `just install-editable` run that setup too.
 Dormant-session views do not yet use presence to exclude running sessions.
 
@@ -59,8 +66,13 @@ personal skills directory get their own, the rest share. The repo-local Claude
 
 `rl install hooks` registers a session-end hook running `rl session sweep --from-hook`, so a
 finished session is archived seconds after the agent exits instead of on the next roundup.
-JSON-configured agents (Claude Code, Codex, Droid, Cursor CLI) get a hooks-file entry; Pi gets a bundled
-TypeScript extension; OpenCode has no session-end event and is only ever reported on.
+JSON-configured agents (Claude Code, Codex, Droid, Cursor CLI) get a hooks-file entry; Pi gets a copy
+of a bundled TypeScript extension; OpenCode has no session-end event and is only ever reported on.
+The entry names `rl` on `PATH` rather than a file inside the install, so reinstalling ringleader
+elsewhere does not break it. An entry an older version wrote (a path to a bundled
+`session_end.sh`, or a Pi symlink) is rewritten by `install` or `update` and removed by
+`uninstall`. A file loadout generates is left alone: install prints the entry to add to loadout's
+source instead. `--dry-run` shows the diff and writes nothing.
 
 Droid's hooks file is the awkward one. `~/.factory/hooks.json` is keyed by event name
 **directly** rather than under a `hooks` key — that nesting is only valid inside
@@ -82,8 +94,9 @@ placement instead.
 ## Removable by design
 
 Uninstall is ownership-scoped. A skill symlink counts as ours only if its name starts with
-`ringleader-` **and** it points inside the bundled skills dir; a hook entry only if its command
-path lies inside the bundled dir. Your own `SessionEnd` hook is never touched.
+`ringleader-` **and** it points inside the bundled skills dir; a hook entry only if it runs
+`rl session sweep --from-hook` or an older `.../ringleader/hooks/session_end.sh` path. Any other
+`SessionEnd` hook is never touched.
 
 ## Key entry points
 

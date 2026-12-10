@@ -54,7 +54,10 @@ rl install hooks
 ```
 
 Registers a session-end hook running `rl session sweep --from-hook`, so a finished session is
-archived within seconds of quitting instead of at the next roundup. Wired for Claude Code, Codex,
+archived within seconds of quitting instead of at the next roundup. The hook finds `rl` on
+`PATH`, so it keeps working when ringleader is reinstalled elsewhere; `rl update hooks` rewrites
+entries an older version wrote. `--dry-run` previews the change. A config file loadout generates
+is left alone, and the entry to add to loadout's source is printed instead. Wired for Claude Code, Codex,
 Droid, Pi and Cursor CLI (in `~/.cursor/hooks.json`); OpenCode has no session-end event, so the sweep there runs from `rl roundup` and
 `rl session refresh` instead.
 

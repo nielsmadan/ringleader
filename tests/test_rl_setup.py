@@ -93,3 +93,10 @@ def test_nonzero_from_any_noun_propagates(monkeypatch):
         },
     )
     assert setup.cmd_install([]) == 1
+
+
+def test_dry_run_outside_hooks_is_refused_before_anything_runs(nouns, capsys):
+    assert setup.cmd_install(["--dry-run"]) == 2
+
+    assert nouns == []
+    assert "--dry-run is supported only by `rl install hooks`" in capsys.readouterr().err

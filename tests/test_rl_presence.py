@@ -7,7 +7,7 @@ from ringleader import presence
 from ringleader.cli import main
 from ringleader.commands import presence as presence_cmd
 
-from test_presence import FakeRunner, installed_hooks, ok, stage_candidate
+from test_presence import FakeRunner, fake_binary, hooks_to_install, ok, stage_candidate
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def test_install_registers_the_consumer_and_installs_hooks(world, monkeypatch, c
     runner = FakeRunner(
         results={
             f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("claude"),
+            **hooks_to_install("claude"),
         }
     )
     bind(monkeypatch, install_client(world, runner))
@@ -53,6 +53,7 @@ def test_install_registers_the_consumer_and_installs_hooks(world, monkeypatch, c
     out = capsys.readouterr().out
     assert "ringleader" in out
     assert [c[1:] for c in runner.calls if c[1] != "version"] == [
+        ["hooks", "status", "--agent", "claude", "--json"],
         ["install", "--consumer", "ringleader"],
         ["hooks", "install", "--agent", "claude"],
         ["hooks", "status", "--agent", "claude", "--json"],
@@ -64,7 +65,7 @@ def test_install_json_reports_the_outcome(world, monkeypatch, capsys):
     runner = FakeRunner(
         results={
             f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("claude"),
+            **hooks_to_install("claude"),
         }
     )
     bind(monkeypatch, install_client(world, runner))
@@ -132,7 +133,9 @@ def test_install_json_refuses_to_run_unattended_without_yes(world, monkeypatch, 
 
 
 def test_install_asks_before_changing_agent_configuration(world, monkeypatch, capsys):
-    runner = FakeRunner()
+    runner = FakeRunner(
+        results={"version": ok({"protocol": 1, "version": "0.1.0"}), **hooks_to_install("claude")}
+    )
     bind(monkeypatch, install_client(world, runner))
     monkeypatch.setattr("builtins.input", lambda _="": "n")
 
@@ -140,8 +143,8 @@ def test_install_asks_before_changing_agent_configuration(world, monkeypatch, ca
 
     out = capsys.readouterr().out
     assert "aborted" in out
-    assert "claude" in out
-    assert runner.calls == []
+    assert "claude: missing -> `hooks install` adds" in out
+    assert [c[1:3] for c in runner.calls] == [["version", "--json"], ["hooks", "status"]]
 
 
 def test_install_names_the_vendor_command_when_no_artifact_is_staged(tmp_path, monkeypatch, capsys):
@@ -167,7 +170,7 @@ def test_install_accepts_explicit_agents(world, monkeypatch, capsys):
     runner = FakeRunner(
         results={
             f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("codex", "pi"),
+            **hooks_to_install("codex", "pi"),
         }
     )
     bind(monkeypatch, install_client(world, runner))
@@ -184,7 +187,7 @@ def test_install_without_codex_prints_no_codex_trust_hint(world, monkeypatch, ca
     runner = FakeRunner(
         results={
             f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("pi"),
+            **hooks_to_install("pi"),
         }
     )
     bind(monkeypatch, install_client(world, runner))
@@ -193,7 +196,7 @@ def test_install_without_codex_prints_no_codex_trust_hint(world, monkeypatch, ca
 
     out = capsys.readouterr().out
     assert "pi: ok" in out
-    assert "codex" not in out
+    assert presence_cmd.CODEX_TRUST_HINT not in out
 
 
 def test_install_accepts_the_new_agents(world, monkeypatch, capsys):
@@ -201,7 +204,7 @@ def test_install_accepts_the_new_agents(world, monkeypatch, capsys):
     runner = FakeRunner(
         results={
             f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("droid", "qwen", "kimi", "devin"),
+            **hooks_to_install("droid", "qwen", "kimi", "devin"),
         }
     )
     bind(monkeypatch, install_client(world, runner))
@@ -334,4 +337,129 @@ def test_uninstall_asks_first(world, monkeypatch, capsys):
     assert main(["data", "presence", "uninstall"]) == 0
 
     assert "aborted" in capsys.readouterr().out
-    assert runner.calls == []
+    assert [c[1:] for c in runner.calls] == [["consumers", "--json"]]
+
+
+def test_install_dry_run_shows_the_plan_and_changes_nothing(world, monkeypatch, capsys):
+    _, candidate = world
+    runner = FakeRunner(
+        results={
+            f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
+            **hooks_to_install("claude"),
+        }
+    )
+    bind(monkeypatch, install_client(world, runner))
+
+    assert main(["data", "presence", "install", "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert f"using {candidate}" in out
+    assert "claude: missing -> `hooks install` adds" in out
+    assert "dry run — nothing changed" in out
+    assert [c[1:3] for c in runner.calls] == [["version", "--json"], ["hooks", "status"]]
+
+
+def test_status_says_why_it_chose_the_binary(world, monkeypatch, capsys):
+    tmp_path, _ = world
+    binary = fake_binary(tmp_path / "opt" / "bin")
+    monkeypatch.setenv("PATH", str(binary.parent))
+    runner = FakeRunner(
+        results={
+            "doctor": ok({"protocol": 1, "version": "0.5.0", "checks": []}),
+            "consumers": ok({"protocol": 1, "consumers": [{"name": "ringleader"}], "problems": []}),
+            "hooks status": ok({"protocol": 1, "agent": "claude", "state": "drifted"}),
+            "sessions": ok({"protocol": 1, "sessions": [], "problems": []}),
+        }
+    )
+    bind(monkeypatch, presence.PresenceClient(runner=runner, system="Darwin", machine="arm64"))
+
+    assert main(["data", "presence", "status", "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["executable"], payload["executable_reason"], payload["external"]) == (
+        str(binary),
+        "found on PATH",
+        True,
+    )
+
+
+def test_install_dry_run_json_prints_the_plan_without_yes(world, monkeypatch, capsys):
+    _, candidate = world
+    runner = FakeRunner(
+        results={
+            f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
+            **hooks_to_install("claude"),
+        }
+    )
+    bind(monkeypatch, install_client(world, runner))
+
+    assert main(["data", "presence", "install", "--dry-run", "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["dry_run"], payload["binary"], payload["external"]) == (
+        True,
+        str(candidate),
+        False,
+    )
+    assert [(h["agent"], h["state"], h["install"]) for h in payload["hooks"]] == [
+        ("claude", "missing", True)
+    ]
+
+
+def test_install_defaults_to_the_detected_agents(world, monkeypatch, capsys):
+    tmp_path, candidate = world
+    (tmp_path / "home" / ".config" / "opencode").mkdir(parents=True)
+    runner = FakeRunner(
+        results={
+            f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
+            **hooks_to_install("claude", "opencode"),
+        }
+    )
+    bind(monkeypatch, install_client(world, runner))
+
+    assert main(["data", "presence", "install", "--yes", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["agents"] == ["claude", "opencode"]
+
+
+def test_install_names_codex_trust_only_after_writing_a_codex_hook(world, monkeypatch, capsys):
+    _, candidate = world
+    runner = FakeRunner(
+        results={
+            f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
+            "hooks status --agent codex --json": ok(
+                {"protocol": 1, "agent": "codex", "state": "installed"}
+            ),
+        }
+    )
+    bind(monkeypatch, install_client(world, runner))
+
+    assert main(["data", "presence", "install", "--yes", "--agent", "codex"]) == 0
+
+    out = capsys.readouterr().out
+    assert "codex: ok already installed" in out
+    assert presence_cmd.CODEX_TRUST_HINT not in out
+
+
+def test_status_prints_why_and_leaves_an_external_binarys_drifted_hooks(world, monkeypatch, capsys):
+    tmp_path, _ = world
+    binary = fake_binary(tmp_path / "opt" / "bin")
+    monkeypatch.setenv("PATH", str(binary.parent))
+    runner = FakeRunner(
+        results={
+            "doctor": ok({"protocol": 1, "version": "0.5.0", "checks": []}),
+            "consumers": ok({"protocol": 1, "consumers": [{"name": "ringleader"}], "problems": []}),
+            "hooks status": ok({"protocol": 1, "agent": "claude", "state": "drifted"}),
+            "sessions": ok({"protocol": 1, "sessions": [], "problems": []}),
+        }
+    )
+    bind(monkeypatch, presence.PresenceClient(runner=runner, system="Darwin", machine="arm64"))
+
+    assert main(["data", "presence", "status"]) == 0
+
+    out = capsys.readouterr().out
+    assert "  chosen because: found on PATH" in out
+    assert (
+        "drifted hooks name another hooklinesinker or predate this one; ringleader leaves them"
+        in out
+    )

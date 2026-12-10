@@ -59,6 +59,9 @@ def _run(verb: str, argv: list[str], *, default_all: bool) -> int:
         return 2
 
     targets = [noun] if noun and noun != "all" else list(NOUNS)
+    if "--dry-run" in rest and targets != ["hooks"]:
+        print(f"rl {verb}: --dry-run is supported only by `rl {verb} hooks`", file=sys.stderr)
+        return 2
     rc = 0
     for name in targets:
         run = NOUNS[name].get(verb)

@@ -11,13 +11,15 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 from .devin_db import default_devin_db
+from .generated import TOOL, GeneratedFiles
 from .paths import cursor_dir
 
 PROTOCOL = 1
@@ -26,6 +28,7 @@ CONSUMER = "ringleader"
 SETUP_COMMAND = "rl data presence install"
 VENDOR_COMMAND = "just install"
 CHECKSUM_MANIFEST = "checksums.txt"
+BINARY_ENV = "RINGLEADER_HOOKLINESINKER"
 AGENTS = ("claude", "codex", "opencode", "pi", "droid", "qwen", "kimi", "cursor", "devin")
 
 _ARTIFACTS = {
@@ -107,6 +110,7 @@ class HookOutcome:
     agent: str
     ok: bool
     detail: str
+    changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,32 @@ class HookStatus:
     state: str
     detail: str
     path: Path | None = None
+
+
+@dataclass(frozen=True)
+class BinaryChoice:
+    path: Path
+    external: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class HookPlan:
+    agent: str
+    state: str
+    path: Path | None
+    install: bool
+    ok: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class InstallPlan:
+    binary: Path
+    reused_active: bool
+    external: bool
+    reason: str
+    hooks: tuple[HookPlan, ...]
 
 
 @dataclass(frozen=True)
@@ -150,9 +180,40 @@ def vendor_root() -> Path:
     return Path(__file__).resolve().parent / "_vendor"
 
 
-def active_binary_path() -> Path:
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+def active_binary_path(env: Mapping[str, str] | None = None) -> Path:
+    environ = os.environ if env is None else env
+    home = Path(environ["HOME"]) if environ.get("HOME") else Path.home()
+    base = environ.get("XDG_DATA_HOME") or str(home / ".local" / "share")
     return Path(base) / "hooklinesinker" / "bin" / "hooklinesinker"
+
+
+PathLookup = Callable[[str, str | None], str | None]
+
+
+def _which(name: str, path: str | None) -> str | None:
+    return shutil.which(name, path=path)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a == b or os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def resolve_binary(env: Mapping[str, str], which: PathLookup = _which) -> BinaryChoice:
+    """The hooklinesinker to use: the one `RINGLEADER_HOOKLINESINKER` names, else one on
+    PATH, else the shared installation under `$XDG_DATA_HOME`. Any but the shared one is
+    external: someone else installed it, so its agents' hooks are theirs. Only absolute
+    paths count, so an empty or `.` PATH entry never runs a binary from the cwd."""
+    shared = active_binary_path(env)
+    configured = Path(env.get(BINARY_ENV) or "")
+    if configured.is_absolute():
+        return BinaryChoice(configured, not _same_file(configured, shared), f"set by {BINARY_ENV}")
+    found = Path(which("hooklinesinker", env.get("PATH")) or "")
+    if found.is_absolute() and not _same_file(found, shared):
+        return BinaryChoice(found, True, "found on PATH")
+    return BinaryChoice(shared, False, "the shared installation ringleader manages")
 
 
 def _agent_home_override(root: Path, env_var: str, default_relative: str) -> Path:
@@ -298,11 +359,19 @@ class PresenceClient:
         machine: str | None = None,
         vendor_dir: Path | str | None = None,
     ) -> None:
-        self.executable = Path(executable) if executable is not None else active_binary_path()
+        self.binary = (
+            BinaryChoice(Path(executable), False, "given")
+            if executable is not None
+            else resolve_binary(os.environ)
+        )
         self._run: Runner = runner if runner is not None else _default_runner
         self._system = system
         self._machine = machine
         self._vendor_dir = Path(vendor_dir) if vendor_dir is not None else None
+
+    @property
+    def executable(self) -> Path:
+        return self.binary.path
 
     @property
     def vendor_dir(self) -> Path:
@@ -328,11 +397,16 @@ class PresenceClient:
         try:
             return self._run([str(binary), *args])
         except FileNotFoundError:
-            return _not_installed()
+            return self._missing()
         except subprocess.TimeoutExpired:
             return f"`hooklinesinker {args[0]}` timed out after {TIMEOUT_SECONDS}s"
         except OSError as e:
             return f"could not run {binary}: {e}"
+
+    def _missing(self) -> str:
+        if self.binary.external:
+            return f"no hooklinesinker at {self.executable} ({self.binary.reason})"
+        return _not_installed()
 
     def candidate_path(self) -> Path:
         relative = f"{self.artifact}/hooklinesinker"
@@ -390,7 +464,7 @@ class PresenceClient:
                 exit_code=1,
                 problems=(result,),
                 available=False,
-                installed=result != _not_installed(),
+                installed=result != self._missing(),
             )
         payload = _load_json(result.stdout)
         if payload is None:
@@ -492,8 +566,31 @@ class PresenceClient:
         except (KeyError, TypeError, ValueError):
             return None
 
-    def _choose_binary(self) -> tuple[Path, bool]:
-        """The binary to install from, and whether it is the already-active one."""
+    def _choose_external(self) -> tuple[Path, bool, str]:
+        info = self._probe(self.executable)
+        where = f"the hooklinesinker at {self.executable} ({self.binary.reason})"
+        if info is None:
+            raise PresenceUnavailable(f"{where} did not answer `version --json`")
+        if info.protocol != PROTOCOL:
+            raise PresenceUnavailable(
+                f"{where} speaks protocol {info.protocol}; ringleader speaks protocol "
+                f"{PROTOCOL} — refusing to use it"
+            )
+        shared = active_binary_path()
+        current = self._probe(shared) if shared.is_file() else None
+        if current is None or _semver(info.version) > _semver(current.version):
+            return (
+                self.executable,
+                True,
+                f"{self.binary.reason}; registering copies it in as the shared {shared}",
+            )
+        return self.executable, True, self.binary.reason
+
+    def _choose_binary(self) -> tuple[Path, bool, str]:
+        """The binary to install from, whether it is the already-active one, and why."""
+        if self.binary.external:
+            return self._choose_external()
+        bundled_reason = f"ringleader's bundled copy, to activate as the shared {self.executable}"
         active = self._probe(self.executable) if self.is_installed() else None
         if active is not None and active.protocol != PROTOCOL:
             raise PresenceUnavailable(
@@ -505,28 +602,98 @@ class PresenceClient:
         except PresenceUnavailable:
             if active is None:
                 raise
-            return self.executable, True
+            return self.executable, True, self.binary.reason
         bundled = self._probe(candidate)
         if bundled is None or bundled.protocol != PROTOCOL:
             if active is None:
                 raise PresenceUnavailable(
                     f"the staged artifact at {candidate} is not a protocol-{PROTOCOL} hooklinesinker"
                 )
-            return self.executable, True
+            return self.executable, True, self.binary.reason
         if active is None or _semver(bundled.version) > _semver(active.version):
-            return candidate, False
-        return self.executable, True
+            return candidate, False, bundled_reason
+        return self.executable, True, self.binary.reason
 
-    def install_consumer(self, agents: Sequence[str] | None = None) -> InstallOutcome:
-        binary, reused = self._choose_binary()
-        result = self._invoke(binary, ["install", "--consumer", CONSUMER])
+    def _plan_hook(self, binary: Path, agent: str, generated: GeneratedFiles) -> HookPlan:
+        status = self._hook_status(binary, agent)
+        where = str(status.path) if status.path is not None else agent
+        if status.state == "installed":
+            return HookPlan(agent, status.state, status.path, False, True, "already installed")
+        if status.path is not None and generated.owns(status.path):
+            return HookPlan(
+                agent,
+                status.state,
+                status.path,
+                False,
+                True,
+                f"left alone: {where} is generated by {TOOL}; add hooklinesinker's hooks"
+                " in its source",
+            )
+        if self.binary.external and status.state != "missing":
+            detail = (
+                "its hooks name another hooklinesinker or predate this one; "
+                f"`hooklinesinker hooks install --agent {agent}` would rewrite them"
+                if status.state == "drifted"
+                else status.detail
+            )
+            return HookPlan(
+                agent,
+                status.state,
+                status.path,
+                False,
+                status.state == "drifted",
+                f"left alone: {detail}",
+            )
+        change = "adds" if status.state == "missing" else "rewrites"
+        return HookPlan(
+            agent,
+            status.state,
+            status.path,
+            True,
+            False,
+            f"`hooks install` {change} hooklinesinker's commands in {where} to run"
+            f" {active_binary_path()}",
+        )
+
+    def plan_install(self, agents: Sequence[str], generated: GeneratedFiles) -> InstallPlan:
+        binary, reused, reason = self._choose_binary()
+        hooks = tuple(self._plan_hook(binary, agent, generated) for agent in agents)
+        return InstallPlan(binary, reused, self.binary.external, reason, hooks)
+
+    def apply_install(self, plan: InstallPlan) -> InstallOutcome:
+        result = self._invoke(plan.binary, ["install", "--consumer", CONSUMER])
         if isinstance(result, str):
             raise PresenceUnavailable(result)
         detail = (result.stdout or result.stderr).strip()
         if result.returncode != 0:
-            return InstallOutcome(str(binary), reused, detail, (), False)
-        hooks = tuple(self._install_hook(binary, agent) for agent in (agents or detected_agents()))
-        return InstallOutcome(str(binary), reused, detail, hooks, all(h.ok for h in hooks))
+            return InstallOutcome(str(plan.binary), plan.reused_active, detail, (), False)
+        hooks = tuple(
+            self._install_hook(plan.binary, hook.agent)
+            if hook.install
+            else HookOutcome(hook.agent, hook.ok, hook.detail)
+            for hook in plan.hooks
+        )
+        return InstallOutcome(
+            str(plan.binary), plan.reused_active, detail, hooks, all(h.ok for h in hooks)
+        )
+
+    def uninstall_warnings(self, agents: Sequence[str], generated: GeneratedFiles) -> list[str]:
+        """What hooklinesinker's own cleanup will touch when ringleader is its last
+        consumer: it then removes its hooks from every agent, wherever they live."""
+        listed = self.consumers()
+        if not listed.available or listed.names != (CONSUMER,):
+            return []
+        paths = [self.hook_status(agent).path for agent in agents]
+        return [
+            f"{CONSUMER} is the last consumer, so hooklinesinker also removes its hooks from"
+            + " every agent",
+            *(
+                f"  {path} is generated by {TOOL}; remove hooklinesinker's hooks from its"
+                " source too"
+                for path in paths
+                if path is not None and generated.owns(path)
+            ),
+        ]
 
     def _install_hook(self, binary: Path, agent: str) -> HookOutcome:
         result = self._invoke(binary, ["hooks", "install", "--agent", agent])
@@ -536,7 +703,8 @@ class PresenceClient:
         if result.returncode != 0:
             return HookOutcome(agent, False, detail)
         status = self._hook_status(binary, agent)
-        return HookOutcome(agent, status.state == "installed", status.detail)
+        installed = status.state == "installed"
+        return HookOutcome(agent, installed, status.detail, changed=installed)
 
     def uninstall_consumer(self) -> UninstallOutcome:
         if not self.is_installed():
@@ -580,7 +748,9 @@ def presence_rows(client: PresenceClient) -> list[dict[str, Any]]:
         return [_row("hooklinesinker", "error", "; ".join(report.problems))]
 
     version = report.version or "unknown version"
-    rows = [_row("hooklinesinker", "ok", f"{version} at {client.executable}")]
+    rows = [
+        _row("hooklinesinker", "ok", f"{version} at {client.executable} ({client.binary.reason})")
+    ]
     consumers = client.consumers()
     if not consumers.available:
         rows.append(_row("consumer", "error", "; ".join(consumers.problems)))

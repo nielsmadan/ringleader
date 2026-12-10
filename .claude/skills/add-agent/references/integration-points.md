@@ -11,7 +11,8 @@ Agent names: the source name is what the registry stores (`claude-code`, `codex`
 
 ## Tier 0: presence (live sessions)
 
-Live sessions come from the bundled hooklinesinker, so this tier is only ringleader's half.
+Live sessions come from hooklinesinker (one on `PATH`, else the bundled copy), so this tier is
+only ringleader's half.
 hooklinesinker must already report the agent.
 
 - `ringleader/presence.py`: `AGENTS` and the `homes` map in `detected_agents()`. A documented

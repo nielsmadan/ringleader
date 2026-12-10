@@ -16,7 +16,9 @@ def test_install_registers_a_claude_session_end_hook(tmp_path, monkeypatch):
 
     data = json.loads(settings.read_text())
     entries = data["hooks"]["SessionEnd"]
-    assert any("session_end.sh" in h["command"] for group in entries for h in group["hooks"])
+    assert any(
+        h["command"] == hooks.SESSION_END_COMMAND for group in entries for h in group["hooks"]
+    )
 
 
 def test_install_uses_codex_session_end_timeout_limit(tmp_path, monkeypatch):
@@ -28,7 +30,9 @@ def test_install_uses_codex_session_end_timeout_limit(tmp_path, monkeypatch):
     assert hooks.cmd_install(["--yes"]) == 0
 
     entries = json.loads(settings.read_text())["hooks"]["SessionEnd"]
-    ours = next(h for group in entries for h in group["hooks"] if "session_end.sh" in h["command"])
+    ours = next(
+        h for group in entries for h in group["hooks"] if h["command"] == hooks.SESSION_END_COMMAND
+    )
     assert ours["timeout"] == 3
 
 
@@ -45,7 +49,7 @@ def test_update_repairs_an_existing_codex_timeout(tmp_path, monkeypatch):
                             "hooks": [
                                 {
                                     "type": "command",
-                                    "command": str(hooks._session_end_script()),
+                                    "command": hooks.SESSION_END_COMMAND,
                                     "timeout": 5,
                                 }
                             ]
@@ -140,7 +144,7 @@ def test_install_preserves_a_foreign_hook(tmp_path, monkeypatch):
         for h in g["hooks"]
     ]
     assert "/other/thing.sh" in commands
-    assert any("session_end.sh" in c for c in commands)
+    assert hooks.SESSION_END_COMMAND in commands
 
 
 def test_install_is_idempotent(tmp_path, monkeypatch):
@@ -177,13 +181,6 @@ def test_uninstall_removes_only_our_entry(tmp_path, monkeypatch):
         for h in g["hooks"]
     ]
     assert commands == ["/other/thing.sh"]
-
-
-def test_install_links_the_pi_extension(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / ".pi" / "agent").mkdir(parents=True)
-    hooks.cmd_install(["--yes"])
-    assert (tmp_path / ".pi" / "agent" / "extensions" / "pi-ringleader-finish.ts").exists()
 
 
 def test_status_names_opencode_as_unsupported(tmp_path, monkeypatch, capsys):
@@ -313,7 +310,7 @@ def test_install_registers_a_droid_hook_keyed_by_event_name(tmp_path, monkeypatc
     data = json.loads(hooks_json.read_text())
     assert list(data) == [hooks.HOOK_EVENT]
     commands = [h["command"] for g in data[hooks.HOOK_EVENT] for h in g["hooks"]]
-    assert any("session_end.sh" in c for c in commands)
+    assert hooks.SESSION_END_COMMAND in commands
 
 
 def test_install_is_idempotent_for_droid(tmp_path, monkeypatch):
@@ -336,7 +333,7 @@ def test_install_uses_the_droid_session_end_timeout(tmp_path, monkeypatch):
     assert hooks.cmd_install(["--yes"]) == 0
 
     groups = json.loads(hooks_json.read_text())[hooks.HOOK_EVENT]
-    ours = next(h for g in groups for h in g["hooks"] if "session_end.sh" in h["command"])
+    ours = next(h for g in groups for h in g["hooks"] if h["command"] == hooks.SESSION_END_COMMAND)
     assert ours["timeout"] == 5
 
 
@@ -353,7 +350,7 @@ def test_update_repairs_a_droid_timeout_and_keeps_a_foreign_hook(tmp_path, monke
                         "hooks": [
                             {
                                 "type": "command",
-                                "command": str(hooks._session_end_script()),
+                                "command": hooks.SESSION_END_COMMAND,
                                 "timeout": 60,
                             }
                         ]
@@ -368,7 +365,7 @@ def test_update_repairs_a_droid_timeout_and_keeps_a_foreign_hook(tmp_path, monke
     groups = json.loads(hooks_json.read_text())[hooks.HOOK_EVENT]
     commands = [h["command"] for g in groups for h in g["hooks"]]
     assert "/other/thing.sh" in commands
-    ours = next(h for g in groups for h in g["hooks"] if "session_end.sh" in h["command"])
+    ours = next(h for g in groups for h in g["hooks"] if h["command"] == hooks.SESSION_END_COMMAND)
     assert ours["timeout"] == 5
 
 
@@ -435,7 +432,7 @@ def test_install_writes_into_a_legacy_droid_hooks_file_rather_than_shadowing_it(
         h["command"] for g in json.loads(legacy.read_text())[hooks.HOOK_EVENT] for h in g["hooks"]
     ]
     assert "/other/thing.sh" in commands
-    assert any("session_end.sh" in c for c in commands)
+    assert hooks.SESSION_END_COMMAND in commands
 
 
 def test_uninstall_deletes_a_droid_hooks_file_that_held_only_our_entry(tmp_path, monkeypatch):
@@ -604,9 +601,7 @@ def test_install_registers_a_bare_cursor_session_end_entry(tmp_path, monkeypatch
 
     assert json.loads(target.read_text()) == {
         "hooks": {
-            "sessionEnd": [
-                {"type": "command", "command": str(hooks._session_end_script()), "timeout": 5}
-            ]
+            "sessionEnd": [{"type": "command", "command": hooks.SESSION_END_COMMAND, "timeout": 5}]
         },
         "version": 1,
     }
@@ -627,7 +622,7 @@ def test_install_keeps_cursors_other_hooks_and_is_idempotent(tmp_path, monkeypat
     data = json.loads(target.read_text())
     assert [h["command"] for h in data["hooks"]["sessionEnd"]] == [
         "/opt/other ingest",
-        str(hooks._session_end_script()),
+        hooks.SESSION_END_COMMAND,
     ]
     assert data["hooks"]["stop"] == [foreign]
 
@@ -652,3 +647,292 @@ def test_a_cursor_dir_without_the_cli_gets_no_hook(tmp_path, monkeypatch, capsys
     assert hooks.cmd_install(["--yes"]) == 0
 
     assert "no supported agents detected" in capsys.readouterr().out
+
+
+LEGACY_SCRIPT = (
+    "/opt/tools/ringleader/current/lib/python3.14/site-packages/ringleader/hooks/session_end.sh"
+)
+
+
+def _claude_settings(home: Path, *commands: str) -> Path:
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    groups = [{"hooks": [{"type": "command", "command": c, "timeout": 5}]} for c in commands]
+    settings.write_text(json.dumps({"hooks": {"SessionEnd": groups}}, indent=2) + "\n")
+    return settings
+
+
+def _session_end_commands(settings: Path) -> list[str]:
+    groups = json.loads(settings.read_text())["hooks"]["SessionEnd"]
+    return [h["command"] for g in groups for h in g["hooks"]]
+
+
+def _record_loadout_output(home: Path, *paths: Path) -> None:
+    record = home / ".config" / "loadout" / "written" / "root.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    written = {str(p): {"kind": "text", "sha256": "0" * 64} for p in paths}
+    record.write_text(json.dumps({"version": 1, "root": "/src", "written": written}))
+
+
+def test_update_rewrites_a_hook_installed_from_another_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, "/other/thing.sh", LEGACY_SCRIPT)
+
+    assert hooks.cmd_update(["--yes"]) == 0
+
+    assert _session_end_commands(settings) == ["/other/thing.sh", hooks.SESSION_END_COMMAND]
+
+
+def test_install_collapses_an_old_and_a_new_entry_into_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, LEGACY_SCRIPT, hooks.SESSION_END_COMMAND)
+
+    assert hooks.cmd_install(["--yes"]) == 0
+
+    assert _session_end_commands(settings) == [hooks.SESSION_END_COMMAND]
+
+
+def test_install_keeps_an_absolute_rl_in_the_command(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    command = "/opt/bin/rl session sweep --from-hook"
+    settings = _claude_settings(tmp_path, command)
+
+    assert hooks.cmd_install(["--yes"]) == 0
+
+    assert _session_end_commands(settings) == [command]
+
+
+def test_uninstall_removes_a_hook_installed_from_another_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, "/other/thing.sh", LEGACY_SCRIPT)
+
+    assert hooks.cmd_uninstall(["--yes"]) == 0
+
+    assert _session_end_commands(settings) == ["/other/thing.sh"]
+
+
+def test_a_file_loadout_generates_is_left_untouched(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, "/other/thing.sh")
+    original = settings.read_text()
+    _record_loadout_output(tmp_path, settings)
+
+    assert hooks.cmd_install(["--yes"]) == 0
+
+    assert settings.read_text() == original
+    out = capsys.readouterr().out
+    assert "generated by loadout" in out
+    assert f'"command": "{hooks.SESSION_END_COMMAND}"' in out
+
+
+def test_uninstall_leaves_a_loadout_file_untouched(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, LEGACY_SCRIPT)
+    original = settings.read_text()
+    _record_loadout_output(tmp_path, settings)
+
+    assert hooks.cmd_uninstall(["--yes"]) == 0
+
+    assert settings.read_text() == original
+    assert "remove ringleader's entry in its source" in capsys.readouterr().out
+
+
+def test_dry_run_shows_the_diff_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, LEGACY_SCRIPT)
+    original = settings.read_text()
+
+    def no_prompt(_: str = "") -> str:
+        raise AssertionError("a dry run never prompts")
+
+    monkeypatch.setattr("builtins.input", no_prompt)
+
+    assert hooks.cmd_update(["--dry-run"]) == 0
+
+    assert settings.read_text() == original
+    out = capsys.readouterr().out
+    assert f'-            "command": "{LEGACY_SCRIPT}",' in out
+    assert f'+            "command": "{hooks.SESSION_END_COMMAND}",' in out
+    assert "dry run — nothing written" in out
+
+
+def test_status_flags_an_entry_in_the_older_form(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _claude_settings(tmp_path, LEGACY_SCRIPT)
+
+    hooks.cmd_status([])
+
+    assert "installed, older form (run `rl update hooks`)" in capsys.readouterr().out
+
+
+def _pi_extension_path(home: Path) -> Path:
+    return home / ".pi" / "agent" / "extensions" / "pi-ringleader-finish.ts"
+
+
+def test_install_copies_the_pi_extension(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".pi" / "agent").mkdir(parents=True)
+
+    assert hooks.cmd_install(["--yes"]) == 0
+
+    copy = _pi_extension_path(tmp_path)
+    assert copy.read_text() == (hooks.bundled_dir() / copy.name).read_text()
+
+
+def test_update_replaces_a_pi_link_into_an_old_install(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    link = _pi_extension_path(tmp_path)
+    link.parent.mkdir(parents=True)
+    link.symlink_to("/gone/venv/site-packages/ringleader/hooks/pi-ringleader-finish.ts")
+
+    assert hooks.cmd_update(["--yes"]) == 0
+
+    assert link.read_text() == (hooks.bundled_dir() / link.name).read_text()
+
+
+def test_uninstall_removes_a_pi_link_into_an_old_install(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    link = _pi_extension_path(tmp_path)
+    link.parent.mkdir(parents=True)
+    link.symlink_to("/gone/venv/site-packages/ringleader/hooks/pi-ringleader-finish.ts")
+
+    assert hooks.cmd_uninstall(["--yes"]) == 0
+
+    assert not link.is_symlink()
+
+
+def _own_pi_file(home: Path) -> Path:
+    own = _pi_extension_path(home)
+    own.parent.mkdir(parents=True)
+    own.write_text("// my own extension\n")
+    return own
+
+
+def test_install_keeps_a_pi_file_that_is_not_ours(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    own = _own_pi_file(tmp_path)
+
+    assert hooks.cmd_install(["--yes"]) == 0
+
+    assert own.read_text() == "// my own extension\n"
+
+
+def test_uninstall_keeps_a_pi_file_that_is_not_ours(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    own = _own_pi_file(tmp_path)
+
+    assert hooks.cmd_uninstall(["--yes"]) == 0
+
+    assert own.read_text() == "// my own extension\n"
+
+
+def _older_pi_copy(home: Path) -> Path:
+    copy = _pi_extension_path(home)
+    copy.parent.mkdir(parents=True)
+    copy.write_text("// ringleader: an older copy\n")
+    return copy
+
+
+def test_update_refreshes_an_older_pi_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    copy = _older_pi_copy(tmp_path)
+
+    assert hooks.cmd_update(["--yes"]) == 0
+
+    assert copy.read_text() == (hooks.bundled_dir() / copy.name).read_text()
+
+
+def test_uninstall_removes_an_older_pi_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    copy = _older_pi_copy(tmp_path)
+
+    assert hooks.cmd_uninstall(["--yes"]) == 0
+
+    assert not copy.exists()
+
+
+def test_a_pi_extension_loadout_generates_is_left_alone(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    copy = _pi_extension_path(tmp_path)
+    copy.parent.mkdir(parents=True)
+    copy.write_text("// ringleader: an older copy\n")
+    _record_loadout_output(tmp_path, copy)
+
+    assert hooks.cmd_update(["--yes"]) == 0
+    assert hooks.cmd_uninstall(["--yes"]) == 0
+
+    assert copy.read_text() == "// ringleader: an older copy\n"
+    assert "generated by loadout" in capsys.readouterr().out
+
+
+def test_a_loadout_file_beside_the_pi_extension_does_not_block_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    extensions = tmp_path / ".pi" / "agent" / "extensions"
+    extensions.mkdir(parents=True)
+    (extensions / "other.ts").write_text("// loadout's\n")
+    _record_loadout_output(tmp_path, extensions / "other.ts")
+
+    assert hooks.cmd_install(["--yes"]) == 0
+
+    copy = _pi_extension_path(tmp_path)
+    assert copy.read_text() == (hooks.bundled_dir() / copy.name).read_text()
+
+
+def _cursor_hooks(path: Path, *commands: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = [{"type": "command", "command": c, "timeout": 5} for c in commands]
+    path.write_text(json.dumps({"version": 1, "hooks": {"sessionEnd": entries}}))
+
+
+def test_install_collapses_old_and_new_cursor_entries_into_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    hooks_json = _cursor_cli(tmp_path)
+    _cursor_hooks(hooks_json, "/other/thing.sh", LEGACY_SCRIPT, hooks.SESSION_END_COMMAND)
+
+    assert hooks.cmd_install(["--yes"]) == 0
+
+    entries = json.loads(hooks_json.read_text())["hooks"]["sessionEnd"]
+    assert [e["command"] for e in entries] == ["/other/thing.sh", hooks.SESSION_END_COMMAND]
+
+
+def test_update_rewrites_a_legacy_droid_entry_in_place(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _droid_dir(tmp_path).mkdir(parents=True)
+    hooks_json = _droid_dir(tmp_path) / "hooks.json"
+    groups = [
+        {"hooks": [{"type": "command", "command": c, "timeout": 5}]}
+        for c in ("/other/thing.sh", LEGACY_SCRIPT, LEGACY_SCRIPT)
+    ]
+    hooks_json.write_text(json.dumps({"SessionEnd": groups}))
+
+    assert hooks.cmd_update(["--yes"]) == 0
+
+    groups = json.loads(hooks_json.read_text())["SessionEnd"]
+    assert [h["command"] for g in groups for h in g["hooks"]] == [
+        "/other/thing.sh",
+        hooks.SESSION_END_COMMAND,
+    ]
+
+
+def test_a_legacy_entry_in_a_loadout_file_is_reported_as_one_to_replace(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, LEGACY_SCRIPT)
+    _record_loadout_output(tmp_path, settings)
+
+    assert hooks.cmd_update(["--yes"]) == 0
+
+    expected = "replace ringleader's SessionEnd entry (a .../ringleader/hooks/session_end.sh path)"
+    assert expected in capsys.readouterr().out
+
+
+def test_status_points_a_loadout_file_at_its_source(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _claude_settings(tmp_path, LEGACY_SCRIPT)
+    _record_loadout_output(tmp_path, settings)
+
+    hooks.cmd_status([])
+
+    expected = "installed, older form (generated by loadout: update its source)"
+    assert expected in capsys.readouterr().out

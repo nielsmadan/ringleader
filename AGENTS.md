@@ -167,6 +167,13 @@ pruning them before the GC clock deletes them.
   `scripts/vendored.py` stages both, and staging one never touches the other's files. Activation is explicit
   (`rl data presence install`) and never implicit — a caller that needs live sessions gets
   `PresenceUnavailable` naming the setup command, not a silent install and not an empty result.
+  A `hooklinesinker` on `PATH` (or `RINGLEADER_HOOKLINESINKER`) wins over the shared copy, and
+  its hooks are left alone; the test conftest strips such dirs from `PATH` so tests never run
+  the machine's real one.
+- **Hook setup never edits a file loadout generates.** `rl install hooks`, `rl install statusline`
+  and `rl data presence install` read loadout's `written` records (`ringleader/generated.py`) and
+  print the entry for loadout's source instead. The session-end hook is the command
+  `rl session sweep --from-hook`, not a path into the install.
 - **Scanning goes through a `Source` seam.** `ringleader/sources/` defines the
   `discover()`/`parse()` protocol plus opt-in capability protocols (native rename, picker
   hiding, companion files, workspace relocation, workspace rebinding, session launching); all
