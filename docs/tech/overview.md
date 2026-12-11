@@ -46,6 +46,9 @@ go deeper, per subsystem.
   scope, archived-tombstone fallbacks) is kept apart from the renderer that colours it,
   so `jsonout.py` never depends on terminal formatting. `tty.py` owns the `--color`
   policy for whatever command wants it next.
+- `slimetrail.py` / `contentsearch.py` / `bundled.py` — `rl session search --content`: the
+  slimetrail protocol adapter, the join of its hits to the registry, and the checksum
+  verification both bundled binaries share ([integration.md](integration.md#transcript-search-slimetrail)).
 
 ## Data flow (end to end)
 

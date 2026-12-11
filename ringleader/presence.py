@@ -7,7 +7,6 @@ those files, so the protocol below is the whole contract.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import platform
@@ -16,8 +15,9 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
+from . import bundled
 from .devin_db import default_devin_db
 from .generated import TOOL, GeneratedFiles
 from .paths import cursor_dir
@@ -26,18 +26,8 @@ PROTOCOL = 1
 TIMEOUT_SECONDS = 2
 CONSUMER = "ringleader"
 SETUP_COMMAND = "rl data presence install"
-VENDOR_COMMAND = "just install"
-CHECKSUM_MANIFEST = "checksums.txt"
 BINARY_ENV = "RINGLEADER_HOOKLINESINKER"
 AGENTS = ("claude", "codex", "opencode", "pi", "droid", "qwen", "kimi", "cursor", "devin")
-
-_ARTIFACTS = {
-    ("Darwin", "arm64"): "macos-universal",
-    ("Darwin", "x86_64"): "macos-universal",
-    ("Linux", "aarch64"): "linux-aarch64",
-    ("Linux", "x86_64"): "linux-x86_64",
-}
-VENDOR_PLATFORMS: Final[tuple[str, ...]] = tuple(dict.fromkeys(_ARTIFACTS.values()))
 
 
 class PresenceUnavailable(RuntimeError):
@@ -54,9 +44,12 @@ class RunResult:
 Runner = Callable[[list[str]], RunResult]
 
 
-def _default_runner(cmd: list[str]) -> RunResult:
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
-    return RunResult(out.returncode, out.stdout, out.stderr)
+def subprocess_runner(timeout: float) -> Runner:
+    def run(cmd: list[str]) -> RunResult:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return RunResult(out.returncode, out.stdout, out.stderr)
+
+    return run
 
 
 @dataclass(frozen=True)
@@ -162,24 +155,6 @@ class UninstallOutcome:
     ran: bool
 
 
-def artifact_dir(system: str | None = None, machine: str | None = None) -> str:
-    key = (system or platform.system(), machine or platform.machine())
-    artifact = _ARTIFACTS.get(key)
-    if artifact is None:
-        supported = ", ".join(f"{s}/{m}" for s, m in _ARTIFACTS)
-        raise PresenceUnavailable(
-            f"no hooklinesinker artifact for {key[0]}/{key[1]} — supported: {supported}"
-        )
-    return artifact
-
-
-def vendor_root() -> Path:
-    override = os.environ.get("RINGLEADER_VENDOR_DIR")
-    if override:
-        return Path(override)
-    return Path(__file__).resolve().parent / "_vendor"
-
-
 def active_binary_path(env: Mapping[str, str] | None = None) -> Path:
     environ = os.environ if env is None else env
     home = Path(environ["HOME"]) if environ.get("HOME") else Path.home()
@@ -239,29 +214,6 @@ def detected_agents(home: Path | None = None) -> tuple[str, ...]:
     return tuple(agent for agent in AGENTS if homes[agent].exists())
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def read_manifest(root: Path) -> dict[str, str]:
-    manifest = root / CHECKSUM_MANIFEST
-    try:
-        text = manifest.read_text()
-    except OSError as e:
-        raise PresenceUnavailable(f"cannot read {manifest}: {e}") from e
-    entries = {}
-    for line in text.splitlines():
-        digest, _, name = line.strip().partition(" ")
-        relative = name.strip().lstrip("*")
-        if digest and relative:
-            entries[relative] = digest
-    return entries
-
-
 def _not_installed() -> str:
     return f"hooklinesinker is not installed — run `{SETUP_COMMAND}`"
 
@@ -273,7 +225,7 @@ def _semver(value: str) -> tuple[int, ...]:
         return ()
 
 
-def _load_json(text: str) -> dict[str, Any] | None:
+def load_json_object(text: str) -> dict[str, Any] | None:
     try:
         payload = json.loads(text)
     except (json.JSONDecodeError, TypeError):
@@ -314,7 +266,7 @@ def _envelope_problems(raw: object) -> tuple[str, ...]:
 
 
 def _parse_sessions(text: str) -> PresenceResult:
-    payload = _load_json(text)
+    payload = load_json_object(text)
     if payload is None:
         return PresenceResult(
             problems=(f"could not parse hooklinesinker sessions --json: {text[:200]}",),
@@ -364,7 +316,7 @@ class PresenceClient:
             if executable is not None
             else resolve_binary(os.environ)
         )
-        self._run: Runner = runner if runner is not None else _default_runner
+        self._run: Runner = runner if runner is not None else subprocess_runner(TIMEOUT_SECONDS)
         self._system = system
         self._machine = machine
         self._vendor_dir = Path(vendor_dir) if vendor_dir is not None else None
@@ -375,7 +327,7 @@ class PresenceClient:
 
     @property
     def vendor_dir(self) -> Path:
-        return self._vendor_dir if self._vendor_dir is not None else vendor_root()
+        return self._vendor_dir if self._vendor_dir is not None else bundled.vendor_root()
 
     @property
     def system(self) -> str:
@@ -387,7 +339,10 @@ class PresenceClient:
 
     @property
     def artifact(self) -> str:
-        return artifact_dir(self.system, self.machine)
+        try:
+            return bundled.artifact_dir(self.system, self.machine)
+        except bundled.ArtifactUnavailable as e:
+            raise PresenceUnavailable(str(e)) from e
 
     def is_installed(self) -> bool:
         return self.executable.is_file()
@@ -409,24 +364,10 @@ class PresenceClient:
         return _not_installed()
 
     def candidate_path(self) -> Path:
-        relative = f"{self.artifact}/hooklinesinker"
-        path = self.vendor_dir / relative
-        if not path.is_file():
-            raise PresenceUnavailable(
-                f"no hooklinesinker artifact staged at {path} — run `{VENDOR_COMMAND}`"
-            )
-        expected = read_manifest(self.vendor_dir).get(relative)
-        if expected is None:
-            raise PresenceUnavailable(
-                f"{self.vendor_dir / CHECKSUM_MANIFEST} has no entry for {relative} — "
-                f"run `{VENDOR_COMMAND}`"
-            )
-        actual = sha256_file(path)
-        if actual != expected:
-            raise PresenceUnavailable(
-                f"checksum mismatch for {relative}: manifest says {expected}, staged file is {actual}"
-            )
-        return path
+        try:
+            return bundled.verified_artifact(self.vendor_dir, self.artifact, "hooklinesinker")
+        except bundled.ArtifactUnavailable as e:
+            raise PresenceUnavailable(str(e)) from e
 
     def sessions(self) -> PresenceResult:
         result = self._invoke(self.executable, ["sessions", "--json"])
@@ -466,7 +407,7 @@ class PresenceClient:
                 available=False,
                 installed=result != self._missing(),
             )
-        payload = _load_json(result.stdout)
+        payload = load_json_object(result.stdout)
         if payload is None:
             detail = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
             return DoctorReport(
@@ -501,7 +442,7 @@ class PresenceClient:
         result = self._invoke(self.executable, ["consumers", "--json"])
         if isinstance(result, str):
             return ConsumerList(problems=(result,), available=False)
-        payload = _load_json(result.stdout)
+        payload = load_json_object(result.stdout)
         if payload is None or payload.get("protocol") != PROTOCOL:
             detail = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
             return ConsumerList(
@@ -530,7 +471,7 @@ class PresenceClient:
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip() or "no output"
             return HookStatus("unknown", f"{command} exited {result.returncode}: {detail}")
-        payload = _load_json(result.stdout)
+        payload = load_json_object(result.stdout)
         if payload is None:
             return HookStatus("unknown", f"could not parse {command}: {result.stdout[:200]}")
         protocol = payload.get("protocol")
@@ -558,7 +499,7 @@ class PresenceClient:
         result = self._invoke(binary, ["version", "--json"])
         if isinstance(result, str) or result.returncode != 0:
             return None
-        payload = _load_json(result.stdout)
+        payload = load_json_object(result.stdout)
         if payload is None:
             return None
         try:
@@ -732,7 +673,7 @@ def _running_ids(result: PresenceResult) -> frozenset[tuple[str, str]]:
     return frozenset((s.agent, s.session_id) for s in result.sessions if s.running)
 
 
-def _row(label: str, state: str, detail: str) -> dict[str, Any]:
+def doctor_row(label: str, state: str, detail: str) -> dict[str, Any]:
     return {"label": label, "state": state, "detail": detail}
 
 
@@ -743,27 +684,29 @@ def presence_rows(client: PresenceClient) -> list[dict[str, Any]]:
     caller asks for live sessions. An installed but unreadable one is an error."""
     report = client.doctor()
     if not report.installed:
-        return [_row("hooklinesinker", "warn", _not_installed())]
+        return [doctor_row("hooklinesinker", "warn", _not_installed())]
     if not report.available:
-        return [_row("hooklinesinker", "error", "; ".join(report.problems))]
+        return [doctor_row("hooklinesinker", "error", "; ".join(report.problems))]
 
     version = report.version or "unknown version"
     rows = [
-        _row("hooklinesinker", "ok", f"{version} at {client.executable} ({client.binary.reason})")
+        doctor_row(
+            "hooklinesinker", "ok", f"{version} at {client.executable} ({client.binary.reason})"
+        )
     ]
     consumers = client.consumers()
     if not consumers.available:
-        rows.append(_row("consumer", "error", "; ".join(consumers.problems)))
+        rows.append(doctor_row("consumer", "error", "; ".join(consumers.problems)))
     elif CONSUMER in consumers.names:
         others = [name for name in consumers.names if name != CONSUMER]
         detail = f"registered (sharing with {', '.join(others)})" if others else "registered"
-        rows.append(_row("consumer", "ok", detail))
+        rows.append(doctor_row("consumer", "ok", detail))
     else:
         rows.append(
-            _row("consumer", "warn", f"{CONSUMER} is not registered — run `{SETUP_COMMAND}`")
+            doctor_row("consumer", "warn", f"{CONSUMER} is not registered — run `{SETUP_COMMAND}`")
         )
     for check in report.checks:
         if check.name == "version":
             continue
-        rows.append(_row(check.name, "ok" if check.ok else "error", check.detail))
+        rows.append(doctor_row(check.name, "ok" if check.ok else "error", check.detail))
     return rows

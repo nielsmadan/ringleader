@@ -419,8 +419,15 @@ def _for_query(
         raise _Abort(f"no session matches '{args.query}' on this machine, even after a fresh scan")
     raise _Abort(
         f"no session matches '{args.query}' {_where(scope, cwd)}, "
-        f"even after a fresh scan{_WIDEN[scope]}"
+        f"even after a fresh scan{_WIDEN[scope]}{_content_hint(args.query)}"
     )
+
+
+def _content_hint(query: str) -> str:
+    # a glob is a name pattern; transcript search would look for the literal * or ?
+    if any(c in query for c in "*?"):
+        return ""
+    return f" — `rl session search --content {shlex.quote(query)}` searches what was said"
 
 
 def _for_last(

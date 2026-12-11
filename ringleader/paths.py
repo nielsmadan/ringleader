@@ -73,9 +73,12 @@ def cursor_cli_installed(home: Path | None = None) -> bool:
     return exists_or_report(cursor_dir(home) / "cli-config.json")
 
 
+def data_home() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+
+
 def state_dir() -> Path:
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "ringleader"
+    return data_home() / "ringleader"
 
 
 def ensure_state_dir() -> Path:

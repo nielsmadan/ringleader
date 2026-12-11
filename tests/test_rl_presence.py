@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from ringleader import presence
+from ringleader import bundled, presence
 from ringleader.cli import main
 from ringleader.commands import presence as presence_cmd
 
@@ -162,7 +162,7 @@ def test_install_names_the_vendor_command_when_no_artifact_is_staged(tmp_path, m
 
     assert main(["data", "presence", "install", "--yes"]) == 1
 
-    assert presence.VENDOR_COMMAND in capsys.readouterr().err
+    assert bundled.VENDOR_COMMAND in capsys.readouterr().err
 
 
 def test_install_accepts_explicit_agents(world, monkeypatch, capsys):

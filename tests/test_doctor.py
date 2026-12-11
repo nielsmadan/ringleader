@@ -1,8 +1,15 @@
 import itertools
 import json
 
+import pytest
 from ringleader import presence
 from ringleader.commands import doctor, hooks, skills
+
+
+@pytest.fixture(autouse=True)
+def no_staged_binaries(monkeypatch, tmp_path):
+    # keeps `rl doctor` from hashing and running the checkout's own staged slimetrail
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
 
 
 def test_reports_low_retention(tmp_path):
@@ -71,6 +78,8 @@ def test_doctor_warns_when_hooklinesinker_is_absent(tmp_path, monkeypatch, capsy
     assert "--- presence ---" in out
     assert presence.SETUP_COMMAND in out
     assert "⚠ hooklinesinker" in out
+    assert "--- search ---" in out
+    assert f"⚠ slimetrail: no slimetrail artifact staged at {tmp_path / '_vendor'}" in out
 
 
 def test_doctor_reports_malformed_presence_state_as_an_error_and_still_exits_zero(

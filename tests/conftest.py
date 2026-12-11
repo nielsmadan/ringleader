@@ -141,6 +141,7 @@ def isolate_agent_environment(monkeypatch, tmp_path, path_without_hooklinesinker
         "FACTORY_API_KEY",
         "OPENCODE_API_KEY",
         "CODEX_HOME",
+        "OPENCODE_DB",
         "RINGLEADER_USAGE_SECRET_FILE",
     ):
         monkeypatch.delenv(name, raising=False)

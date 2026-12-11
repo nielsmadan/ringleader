@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 from . import overview
 
 if TYPE_CHECKING:
+    from .contentsearch import ContentMatch
     from .search import Match
+    from .slimetrail import SearchOutcome
 
 
 # search reports which field matched; the JSON contract is snake_case throughout
@@ -112,5 +114,47 @@ def search_json(matches: list[Match], now_iso: str, *, limit: int | None = None)
                 "filtered": m.filtered,
             }
             for m in shown
+        ],
+    }
+
+
+def _content_session(m: ContentMatch, now_iso: str) -> dict[str, Any]:
+    if m.thread is not None:
+        return _session_json(m.thread, now_iso)
+    untracked = {
+        "sessionId": m.hit.id,
+        "project": m.hit.cwd,
+        "title": m.hit.title,
+        "mtime": m.hit.last_ts,
+    }
+    return {**_session_json(untracked, now_iso), "status": None}
+
+
+def content_search_json(
+    matches: list[ContentMatch], outcome: SearchOutcome, now_iso: str
+) -> dict[str, Any]:
+    """Transcript hits joined to the registry. `count` is the rows shown and `limited`
+    says slimetrail stopped at --limit hits, so older matches may exist. Diagnostic
+    messages stay out: they name private paths, and the agent and code say what went
+    wrong."""
+    return {
+        "incomplete": outcome.incomplete,
+        "limited": outcome.limited,
+        "diagnostics": [{"agent": d.agent, "code": d.code} for d in outcome.diagnostics],
+        "count": len(matches),
+        "matches": [
+            {
+                **_content_session(m, now_iso),
+                "source": m.hit.agent,
+                "registered": m.registered,
+                "archived": m.archived,
+                "filtered": m.filtered,
+                "match_count": m.matches,
+                "subagent_hits": m.subagent_hits,
+                "snippets": [s.text for s in m.snippets],
+                "snippet_locations": [s.location for s in m.snippets],
+                "first_match_ts": m.first_match_ts,
+            }
+            for m in matches
         ],
     }

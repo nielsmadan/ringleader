@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from ringleader import presence
+from ringleader import bundled, presence
 
 REPO = Path(__file__).resolve().parent.parent
 ARTIFACT_DIRS = ("macos-universal", "linux-aarch64", "linux-x86_64")
@@ -39,7 +39,7 @@ def release_manifest(
     lines = []
     for artifact in artifacts:
         name = f"{tool}-{artifact}"
-        digest = presence.sha256_file(dist / name)
+        digest = bundled.sha256_file(dist / name)
         lines.append(f"{digest}{separator}{prefix}{name}\n")
     (dist / "SHA256SUMS").write_text("".join(lines))
 
@@ -73,7 +73,7 @@ def test_vendor_stages_every_verified_release_artifact(vendor_release, separator
     assert result.returncode == 0, result.stdout + result.stderr
     expected_manifest = {
         relative: digest
-        for relative, digest in presence.read_manifest(vendor).items()
+        for relative, digest in bundled.read_manifest(vendor).items()
         if not relative.endswith("/hooklinesinker")
     }
     for artifact in ARTIFACT_DIRS:
@@ -81,8 +81,8 @@ def test_vendor_stages_every_verified_release_artifact(vendor_release, separator
         installed = vendor / artifact / "hooklinesinker"
         assert installed.read_bytes() == source.read_bytes()
         assert installed.stat().st_mode & 0o111 == 0o111
-        expected_manifest[f"{artifact}/hooklinesinker"] = presence.sha256_file(source)
-    assert presence.read_manifest(vendor) == expected_manifest
+        expected_manifest[f"{artifact}/hooklinesinker"] = bundled.sha256_file(source)
+    assert bundled.read_manifest(vendor) == expected_manifest
 
 
 def test_staging_one_tool_keeps_the_other_tools_binaries_and_checksums(vendor_release):
@@ -92,7 +92,7 @@ def test_staging_one_tool_keeps_the_other_tools_binaries_and_checksums(vendor_re
     }
     slimetrail_lines = {
         relative: digest
-        for relative, digest in presence.read_manifest(vendor).items()
+        for relative, digest in bundled.read_manifest(vendor).items()
         if relative.endswith("/slimetrail")
     }
     release_manifest(dist)
@@ -103,7 +103,7 @@ def test_staging_one_tool_keeps_the_other_tools_binaries_and_checksums(vendor_re
     assert {
         path: data for path, data in bundle_contents(vendor).items() if path.endswith("/slimetrail")
     } == slimetrail_before
-    entries = presence.read_manifest(vendor)
+    entries = bundled.read_manifest(vendor)
     assert {k: v for k, v in entries.items() if k.endswith("/slimetrail")} == slimetrail_lines
     assert len(entries) == len(ARTIFACT_DIRS) * len(TOOLS)
 
@@ -122,7 +122,7 @@ def test_staging_slimetrail_verifies_and_stages_its_own_release(vendor_release, 
     for artifact in ARTIFACT_DIRS:
         staged = vendor / artifact / "slimetrail"
         assert staged.read_bytes() == f"slimetrail {artifact}\n".encode()
-        assert presence.read_manifest(vendor)[f"{artifact}/slimetrail"] == presence.sha256_file(
+        assert bundled.read_manifest(vendor)[f"{artifact}/slimetrail"] == bundled.sha256_file(
             staged
         )
 
@@ -219,7 +219,7 @@ def stage_artifacts(project: Path) -> dict[str, str]:
             digest = hashlib.sha256(body).hexdigest()
             digests[f"{artifact}/{tool}"] = digest
             lines.append(f"{digest}  {artifact}/{tool}")
-    (vendor / presence.CHECKSUM_MANIFEST).write_text("\n".join(lines) + "\n")
+    (vendor / bundled.CHECKSUM_MANIFEST).write_text("\n".join(lines) + "\n")
     return digests
 
 
@@ -282,7 +282,7 @@ def test_wheel_carries_every_staged_artifact_and_the_manifest(tmp_path):
         member = f"ringleader/_vendor/{relative}"
         assert member in names
         assert hashlib.sha256(wheel.read(member)).hexdigest() == digest
-    manifest = wheel.read(f"ringleader/_vendor/{presence.CHECKSUM_MANIFEST}").decode()
+    manifest = wheel.read(f"ringleader/_vendor/{bundled.CHECKSUM_MANIFEST}").decode()
     for relative, digest in digests.items():
         assert f"{digest}  {relative}" in manifest
 
@@ -340,7 +340,7 @@ def test_runtime_selection_finds_the_staged_binary(tmp_path, system, machine, ar
     binary = vendor / artifact / "hooklinesinker"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(body)
-    (vendor / presence.CHECKSUM_MANIFEST).write_text(
+    (vendor / bundled.CHECKSUM_MANIFEST).write_text(
         f"{hashlib.sha256(body).hexdigest()}  {artifact}/hooklinesinker\n"
     )
     client = presence.PresenceClient(
@@ -353,15 +353,15 @@ def test_runtime_selection_finds_the_staged_binary(tmp_path, system, machine, ar
     assert client.candidate_path() == binary
 
 
-STAGED = presence.vendor_root() / presence.CHECKSUM_MANIFEST
+STAGED = bundled.vendor_root() / bundled.CHECKSUM_MANIFEST
 
 
 @pytest.mark.skipif(not STAGED.is_file(), reason="no vendored artifacts staged in this checkout")
 def test_staged_artifacts_match_their_manifest():
-    root = presence.vendor_root()
-    entries = presence.read_manifest(root)
+    root = bundled.vendor_root()
+    entries = bundled.read_manifest(root)
     assert entries
     for relative, digest in entries.items():
         path = root / relative
         assert path.is_file(), f"{relative} is listed in the manifest but not staged"
-        assert presence.sha256_file(path) == digest
+        assert bundled.sha256_file(path) == digest

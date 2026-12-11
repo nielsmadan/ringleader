@@ -164,7 +164,12 @@ pruning them before the GC clock deletes them.
   first when a newer release exists. `pyproject.toml`'s wheel
   `artifacts` key is what carries them into the wheel. The slimetrail search binary is bundled
   the same way (`just update-slimetrail`, `just check-slimetrail`);
-  `scripts/vendored.py` stages both, and staging one never touches the other's files. Activation is explicit
+  `scripts/vendored.py` stages both, and staging one never touches the other's files.
+  `ringleader/bundled.py` verifies either binary against the staged checksums at run time.
+  `rl session search --content` runs slimetrail and speaks its JSON protocol 1 only
+  (`ringleader/slimetrail.py`). Its index under `$XDG_DATA_HOME/slimetrail` holds transcript
+  text: rl only stats it. Tests inject the runner and spawner and isolate `XDG_DATA_HOME` and
+  every store variable. A real run reads real transcripts. Activation is explicit
   (`rl data presence install`) and never implicit — a caller that needs live sessions gets
   `PresenceUnavailable` naming the setup command, not a silent install and not an empty result.
   A `hooklinesinker` on `PATH` (or `RINGLEADER_HOOKLINESINKER`) wins over the shared copy, and
@@ -271,6 +276,7 @@ rl analyze reports [save ...]       # saved findings and recommendations
 rl harvests [--json]                # shared queue for session and memory harvests
 rl session <sub>                    # session plumbing: refresh, set, archive, delete, ...
 rl session search <query>           # find sessions by name; id prefix and cached blurbs too
+rl session search --content <query> # search transcript text through the bundled slimetrail
 rl session keep <id>                # keep long-term: out of triage for good (unkeep to undo)
 rl session enrich                   # classify pending sessions via an LLM (vs. by hand in the triage/cleanup skill)
 rl session harvest <id> [--dry-run] # distill a finished session into a harvest via an LLM

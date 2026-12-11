@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from ringleader import presence
+from ringleader import bundled, presence
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = ROOT / "scripts" / "pins.json"
@@ -57,7 +57,7 @@ class Tool:
 
     @property
     def artifacts(self) -> tuple[str, ...]:
-        return tuple(f"{self.name}-{platform}" for platform in presence.VENDOR_PLATFORMS)
+        return tuple(f"{self.name}-{platform}" for platform in bundled.VENDOR_PLATFORMS)
 
     @property
     def dist_variable(self) -> str:
@@ -148,7 +148,7 @@ def verify_pinned(tool: Tool, dist: Path, pin: Pin) -> None:
 
 
 def verify_binary(tool: Tool, dist: Path, pin: Pin) -> str:
-    binary = dist / f"{tool.name}-{presence.artifact_dir()}"
+    binary = dist / f"{tool.name}-{bundled.artifact_dir()}"
     binary.chmod(0o755)
     result = subprocess.run(
         [str(binary), *tool.version_args],
@@ -249,7 +249,7 @@ def _dist_from_env(tool: Tool) -> Path | None:
 def _attempt(tool: Tool, action: Callable[[Tool], None]) -> int:
     try:
         action(tool)
-    except (OSError, ValueError, subprocess.SubprocessError, presence.PresenceUnavailable) as error:
+    except (OSError, ValueError, subprocess.SubprocessError, bundled.ArtifactUnavailable) as error:
         print(f"{tool.name}: {error}", file=sys.stderr)
         return 1
     return 0

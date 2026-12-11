@@ -72,7 +72,7 @@ rl
 | `rl analyze reports` | List saved reports, newest first. `--json` prints `{"schema", "reports": [...]}`. | `--kind findings\|recommendations`, `--limit`, `--json` |
 | `rl analyze reports save <kind> <file\|->` | Store a report under the state dir. Exits 2 on an unreadable file, an empty body or an unknown `--based-on` id. `--json` prints `{"schema", "report_id", "path"}`. | `--title`, `--window`, `--based-on` (repeatable), `--json` |
 | `rl harvests` | The pending harvest queue. | `--json` |
-| `rl doctor` | Per-agent report: skills, hooks, statusline, retention. `--verify-conversion [AGENT]` runs the offline self-verification harness for installed conversion targets (or one named agent) and records a pass. | `--settings`, `--verify-conversion [AGENT]`, `--verified` |
+| `rl doctor` | Per-agent report: skills, hooks, statusline, retention, and a `search` section with the bundled slimetrail's version and its index size. `--verify-conversion [AGENT]` runs the offline self-verification harness for installed conversion targets (or one named agent) and records a pass. | `--settings`, `--verify-conversion [AGENT]`, `--verified` |
 
 Session views exclude Codex exec runs and Droid runs explicitly tagged `exec` in their
 settings sidecars. Codex sessions recorded as `vscode` (a TUI attached to Codex's background
@@ -165,6 +165,39 @@ export) plus registry-only parking decisions. File lifecycle verbs (`finish`, `c
 | Command | Does |
 |---|---|
 | `rl session search <query>` | Find sessions by name. Case-insensitive substring, or an **anchored** glob when the query holds `*`/`?` — quote it, or the shell eats it. Hits are ranked: names first, then a session-id prefix, then the cached blurbs. Archived and name-filtered sessions are included and labelled. `--live`, `--archived`, `--limit` (default 50), `--json`, `--color auto\|always\|never` |
+| `rl session search --content <query>` | Search what was said in each session instead: the bundled slimetrail reads every agent's transcripts and the live and archived stores. One row per session, newest first, with up to three snippets. A subagent's hit folds into the session that spawned it (`also matched in N subagents`); a session the registry does not hold shows `[not in registry]`. See [Transcript search](#transcript-search). | `--regex`, `--source AGENT` (repeatable), `--days N`, `--cwd`, `--no-scan`, `--live`, `--archived`, `--limit`, `--json` |
+
+#### Transcript search
+
+- **The query** is a case-insensitive literal, or a Rust regex with `--regex`. A query starting
+  with `-` goes after `--`.
+- **Which agents:** every agent whose session store exists, or only those named by `--source`
+  (repeatable). A store ringleader cannot read is still searched, so the result says it was
+  partial rather than leaving it out silently. `--days N` keeps sessions changed in the last
+  N days, `--cwd` those started in the current directory or below, and `--live`/`--archived`
+  limit the buckets as for a name search.
+- **`--limit`** is the number of newest transcript hits slimetrail returns (default 50).
+  Subagent hits fold, so fewer rows can show. When slimetrail stopped at the limit the output
+  ends with `(newest matches only — raise --limit to see more)`.
+- **New sessions:** when a hit is a session newer than the registry's last scan, the command
+  scans once and labels it from the registry. The scan moves the last-scan time, so a hit that
+  stays unregistered (a `codex exec` run, say) never triggers another one. `--no-scan` skips it.
+- **The index:** slimetrail keeps a search index under `$XDG_DATA_HOME/slimetrail`. The first
+  search reads the transcripts directly, says so, and leaves slimetrail building the index in
+  the background. On a long history that build takes a while and several GB, and it holds
+  transcript text, including sessions `rl retention` or `rl prune` later delete. `rl doctor`
+  shows its size. By default slimetrail indexes compactly: reasoning, and tool output before
+  its last 2 KB, are not searched, and the output says so.
+- **Timeouts:** a search gets 300 s. One that runs out starts `slimetrail index` in the
+  background, so the next search can use the index, and exits 2.
+- **Exit codes:** 0 complete; 1 partial, with the hits printed and each problem on stderr
+  (`code: [agent] message`); 2 when slimetrail is missing, fails its checksum, times out or
+  cannot answer.
+- **`--json`** prints `{incomplete, limited, diagnostics: [{agent, code}], count, matches}`.
+  Each match carries the name-search session fields plus `source`, `registered`, `archived`,
+  `filtered`, `match_count`, `subagent_hits`, `snippets`, `snippet_locations` (the transcript
+  entry each snippet came from, `null` for a subagent's) and `first_match_ts`. Diagnostic
+  messages are left out because they name private paths.
 
 **Scan and classify**
 
@@ -534,8 +567,9 @@ so keep secrets in environment variables, not launcher arguments. An invalid ent
 - **`--project` is repeatable** wherever it appears, and aliases the positional selector on
   `overview`.
 - **`overview` and `triage` scan the disk first** unless you pass `--no-scan`.
-- **`session search` never scans.** It reads the registry as it stands, so run
-  `rl session refresh` first if a session created minutes ago is missing.
+- **`session search` never scans a name search.** It reads the registry as it stands, so run
+  `rl session refresh` first if a session created minutes ago is missing. `--content` scans
+  once when a transcript hit is a session newer than the last scan.
 - **`prune`, `mem recovery prune` and `retention` preview by default.** Use `--delete` to apply
   the first two and `--apply` for `retention`. `rl roundup` runs prune *with* deletion.
 - State lives in `~/.local/share/ringleader/` (`$XDG_DATA_HOME/ringleader` if set), not the repo.

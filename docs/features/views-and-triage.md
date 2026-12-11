@@ -138,6 +138,20 @@ browsing view. Edits take effect on the next scan, which every default view runs
 for a specific session, so filtered hits are returned with a `[filtered]` label rather than
 withheld.
 
+## Searching what was said
+
+`rl session search --content <query>` finds sessions by what was said in them, not by name.
+It covers every agent and both the live and archived stores, and labels each hit from the
+registry: live or archived, `[filtered]`, or `[not in registry]` for a session ringleader does
+not track, such as a `codex exec` run. A subagent's matches count toward the session that
+spawned it. A partial search still prints its hits and exits 1.
+
+The search runs on slimetrail, a bundled binary with an index of its own. The first search
+starts that index building, which takes a while and disk space on a long history. The index
+holds transcript text, including sessions that `rl retention` or `rl prune` later delete.
+`rl resume` points at `--content` when a name query finds nothing.
+[Flags and output](../user/cli.md#transcript-search).
+
 ## Selectors
 
 A `<selector>` is a git-project label (`ringleader`) or a cwd path — **never a session id**.

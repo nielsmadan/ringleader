@@ -207,6 +207,7 @@ def test_corrupt_verified_state_fails_gracefully_instead_of_crashing(
     assert rejected.value.code == 2
 
     monkeypatch.setattr(doctor, "presence_rows", lambda _: [])
+    monkeypatch.setattr(doctor, "search_rows", list)
     for module in (doctor.skills, doctor.hooks, doctor.statusline):
         monkeypatch.setattr(module, "cmd_status", lambda _: 0)
     assert (
@@ -567,6 +568,7 @@ def test_transactions_restart_resume_rollback_and_no_write_list(environment, mon
 def test_doctor_conversion_sections_are_read_only(environment, monkeypatch, capsys):
     path = environment / "absent-registry.json"
     monkeypatch.setattr(doctor, "presence_rows", lambda _: [])
+    monkeypatch.setattr(doctor, "search_rows", list)
     for module in (doctor.skills, doctor.hooks, doctor.statusline):
         monkeypatch.setattr(module, "cmd_status", lambda _: 0)
     before = tree(environment)

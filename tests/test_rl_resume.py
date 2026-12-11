@@ -494,9 +494,18 @@ def test_a_query_no_scan_can_explain_is_refused_as_stale(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "zzz" in err
     assert "even after a fresh scan" in err
+    assert "— `rl session search --content zzz` searches what was said" in err
     assert rescan.calls == [reg]
     assert runner.calls == []
     assert picker.calls == []
+
+
+def test_a_glob_query_no_scan_can_explain_gets_no_transcript_hint(tmp_path, capsys):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+
+    assert _run(["--all", "zz*", "--registry", reg], refresher=Rescanner()) == 1
+    err = capsys.readouterr().err
+    assert err.rstrip().endswith("even after a fresh scan")
 
 
 def test_a_dry_run_with_no_match_does_not_persist_its_scan(tmp_path, monkeypatch):

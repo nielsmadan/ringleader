@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from ringleader import presence
+from ringleader import bundled, presence
 from ringleader.generated import GeneratedFiles
 from ringleader.presence import PresenceClient, PresenceResult, PresenceUnavailable
 
@@ -272,7 +272,7 @@ def test_consumers_lists_registered_names(tmp_path):
     ],
 )
 def test_artifact_dir_maps_the_supported_pairs(system, machine, expected):
-    assert presence.artifact_dir(system, machine) == expected
+    assert bundled.artifact_dir(system, machine) == expected
 
 
 @pytest.mark.parametrize(
@@ -280,8 +280,8 @@ def test_artifact_dir_maps_the_supported_pairs(system, machine, expected):
     [("Windows", "AMD64"), ("Linux", "armv7l"), ("Darwin", "ppc")],
 )
 def test_artifact_dir_refuses_unsupported_pairs(system, machine):
-    with pytest.raises(PresenceUnavailable) as excinfo:
-        presence.artifact_dir(system, machine)
+    with pytest.raises(bundled.ArtifactNotStaged) as excinfo:
+        bundled.artifact_dir(system, machine)
     assert machine in str(excinfo.value)
 
 
@@ -291,7 +291,7 @@ def stage_candidate(root, artifact="macos-universal", body=b"#!/bin/sh\nexit 0\n
     binary.write_bytes(body)
     binary.chmod(0o755)
     checksum = digest or hashlib.sha256(body).hexdigest()
-    (root / presence.CHECKSUM_MANIFEST).write_text(f"{checksum}  {artifact}/hooklinesinker\n")
+    (root / bundled.CHECKSUM_MANIFEST).write_text(f"{checksum}  {artifact}/hooklinesinker\n")
     return binary
 
 
@@ -321,13 +321,22 @@ def test_candidate_checksum_mismatch_is_refused(tmp_path):
     assert "checksum mismatch" in str(excinfo.value)
 
 
+def test_a_candidate_without_its_checksum_manifest_is_refused(tmp_path):
+    vendor = tmp_path / "_vendor"
+    stage_candidate(vendor)
+    (vendor / bundled.CHECKSUM_MANIFEST).unlink()
+    client = client_for(tmp_path, vendor, FakeRunner())
+    with pytest.raises(PresenceUnavailable, match=r"cannot read .*checksums\.txt"):
+        client.candidate_path()
+
+
 def test_a_missing_candidate_names_the_vendor_command(tmp_path):
     vendor = tmp_path / "_vendor"
     vendor.mkdir()
     client = client_for(tmp_path, vendor, FakeRunner())
     with pytest.raises(PresenceUnavailable) as excinfo:
         client.candidate_path()
-    assert presence.VENDOR_COMMAND in str(excinfo.value)
+    assert bundled.VENDOR_COMMAND in str(excinfo.value)
 
 
 def active_binary(tmp_path, version="0.1.0"):

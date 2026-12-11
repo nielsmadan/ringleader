@@ -200,6 +200,42 @@ Linux x86_64).
 Hatchling includes those ignored artifacts in the wheel. Source installs without artifacts
 still work; presence installation reports the missing bundle.
 
+At run time `bundled.py` finds a tool's binary under `_vendor/<platform>/` (or
+`RINGLEADER_VENDOR_DIR`) and checks it against `checksums.txt` before anything executes it.
+It raises `ArtifactNotStaged` when nothing is staged for this platform and `ArtifactUnavailable`
+when a staged binary is unreadable, unlisted or altered. `presence.py` turns both into
+`PresenceUnavailable`. `slimetrail.py` turns them into `SlimetrailNotStaged` (a doctor warning)
+or `SlimetrailUnavailable` (a doctor error).
+
+### Transcript search (slimetrail)
+
+`rl session search --content` runs the bundled slimetrail. `slimetrail.py` builds its argv
+from the request, parses only its CLI JSON protocol 1 (envelope `version`, `incomplete`,
+`diagnostics`, `data.results`) and maps its agent names to ringleader's at that boundary.
+`contentsearch.py` then joins the hits to the registry.
+
+- **Exit codes:** slimetrail's exit 1 or `incomplete: true` is a partial result. An unknown
+  protocol version, an exit of 2 or above, or output with no results is an error. A hit missing
+  a field ringleader needs, or naming an agent it does not know, is skipped and makes the
+  result partial.
+- **Agents:** every source whose store root exists is selected, as is one whose root cannot be
+  stat'ed, so slimetrail reports it (`source_unavailable`) instead of the search dropping it
+  silently. slimetrail treats a selected store that is missing as incomplete, so an agent with
+  no store is never selected.
+- **Joining hits:** a hit joins on `(agent, id)`, and the live thread wins over an archived
+  record of the same session. An untracked hit whose `parent_ref` leads, through other hits,
+  to a tracked session or to the topmost session that matched folds into that row. The row is
+  described by the session's own hit, keeps the earliest `first_match_ts`, and lists the own
+  hit's snippets first.
+- **Rescan:** when an untracked hit is newer than `lastScan`, the command runs one full
+  `auto_refresh` with a fresh clock. That moves `lastScan`, so a hit that can never be
+  registered (`codex exec`, droid exec) does not rescan on every search.
+- **Index:** slimetrail schedules its own background index update only after a search
+  finishes. A search killed by the 300 s timeout therefore starts `slimetrail index` detached
+  (its own session, stdio to `/dev/null`) and waits 0.5 s to report a build that fails at
+  once. slimetrail serialises concurrent index runs. ringleader only stats the index files
+  (`rl doctor` sizes them) and never opens them.
+
 ### Which session am I in?
 
 `session_env.py` answers that from the **live process**, not from disk: `PROBES` maps a source

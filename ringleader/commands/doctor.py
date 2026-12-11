@@ -13,6 +13,7 @@ from ..portability.diagnostics import compatibility_rows, unfinished_rows
 from ..portability.model import PreservationError
 from ..portability.verify.workflow import NotInstalled, verify_and_record
 from ..presence import PresenceClient, presence_rows
+from ..slimetrail import search_rows
 from . import hooks, skills, statusline
 from .conversion import service
 
@@ -113,9 +114,13 @@ def cmd_doctor(argv: list[str]) -> int:
         print(f"\n--- {label} ---")
         run(run_argv)
 
-    print("\n--- presence ---")
-    for row in presence_rows(PresenceClient()):
-        print(f"{GLYPHS[row['state']]} {row['label']}: {row['detail']}")
+    for label, rows in (
+        ("presence", presence_rows(PresenceClient())),
+        ("search", search_rows()),
+    ):
+        print(f"\n--- {label} ---")
+        for row in rows:
+            print(f"{GLYPHS[row['state']]} {row['label']}: {row['detail']}")
 
     try:
         worker = service(args)

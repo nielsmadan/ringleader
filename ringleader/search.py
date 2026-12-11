@@ -83,7 +83,7 @@ def _match_thread(
     return None
 
 
-def _archived_thread(rec: dict[str, Any]) -> dict[str, Any]:
+def archived_thread(rec: dict[str, Any]) -> dict[str, Any]:
     """The tombstone's own fields fill the gaps in the thread it embeds rather than
     losing to it: `rl session archive` derives a summary from a sidecar when the thread
     has no `whatItIs`, and stores that only on the tombstone. A session archived without
@@ -122,7 +122,7 @@ def search(reg: dict[str, Any], query: str, *, scope: Scope = Scope.ALL) -> list
         for rec in reg.get("archived", []):
             if registry.identity(rec) in live:
                 continue
-            m = _match_thread(_archived_thread(rec), q, glob, archived=True)
+            m = _match_thread(archived_thread(rec), q, glob, archived=True)
             if m is not None:
                 out.append(m)
     out.sort(key=lambda m: m.thread.get("mtime") or "", reverse=True)
