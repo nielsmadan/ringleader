@@ -169,6 +169,7 @@ rl analyze reports [save ...]       # saved findings and recommendations
 rl harvests [--json]                # inbox of harvested knowledge
 rl session search <query>           # find a session by name, id prefix or cached blurb
 rl session search --content <query> # search what was said, through the bundled slimetrail
+rl resume --content <query>         # the same search in the resume picker (ctrl+f there)
 rl handoff triage --project K --agent A # an agent triages one project; --dry-run previews
 rl doctor                           # what's linked, registered, and how retention is set
 rl session <sub>                    # session plumbing: refresh, harvest, finish, archive, ...

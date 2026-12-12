@@ -149,7 +149,10 @@ spawned it. A partial search still prints its hits and exits 1.
 The search runs on slimetrail, a bundled binary with an index of its own. The first search
 starts that index building, which takes a while and disk space on a long history. The index
 holds transcript text, including sessions that `rl retention` or `rl prune` later delete.
-`rl resume` points at `--content` when a name query finds nothing.
+The resume picker searches the same way from `ctrl+f` or `rl resume --content`, listing only
+the sessions it can resume
+([Searching what was said](resuming-sessions.md#searching-what-was-said)), and `rl resume`
+points at it when a name query finds nothing.
 [Flags and output](../user/cli.md#transcript-search).
 
 ## Selectors

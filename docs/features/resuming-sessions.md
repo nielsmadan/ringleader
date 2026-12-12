@@ -42,6 +42,7 @@ rl resume --last           # the most recent session here, no picker
 rl resume 3f2a91c7         # unambiguous id prefix — no picker, straight in
 rl resume codex:<sessionId>    # qualified id — exact match, any directory, no picker
 rl resume auth             # picker, pre-filtered to "auth"
+rl resume --content "flaky test"   # picker, searching what was said in each session
 rl resume 3f2a91c7 --to codex   # hand it to a different agent: native conversion, consented fallback
 rl resume 3f2a91c7 --to codex --markdown   # skip native conversion, go straight to the Markdown handoff
 rl resume 3f2a91c7 --dry-run    # print the directory and argv, launch nothing
@@ -141,6 +142,33 @@ Press `ctrl+r` or `F5` to discover new sessions without reopening the picker. Re
 during a refresh queue one more pass. The filter, scope and highlighted session are preserved.
 A failed scan keeps the last displayed results and can be retried with the same keys. There is
 no periodic refresh. In the inbox, Resume uses the inbox scan service.
+
+## Searching what was said
+
+`ctrl+f` switches the picker from names to transcripts, and `ctrl+f` again switches back.
+`rl resume --content <query>` opens it that way and searches straight away. A name query
+that finds nothing, in the picker or on the command line, points at this search.
+
+In transcript mode `enter` searches when the text differs from the last search, or when the
+last one failed (with the input cleared, it retries the failed text); otherwise it resumes the
+highlighted row. Typing does not search, because one search reads the bundled slimetrail's
+index and takes seconds. While it runs the status line counts the seconds and `enter` waits. A
+newer search, `ctrl+f`, or leaving the picker stops it. The first search on a machine without
+slimetrail's index says it can take minutes; giving it up with `ctrl+f` or by leaving still
+starts the index building, and a search that runs out of time does the same.
+
+Rows are the live sessions in scope that matched, newest first, each with its match count. The
+pane under the list shows the highlighted session's snippets with every occurrence of the
+query highlighted, whatever its case. The status line counts what it could not list: sessions
+the registry files under another directory (`ctrl+a` shows them), and archived or untracked
+sessions, which only `rl session search --content` reaches. It also says when slimetrail stopped
+at its newest matches, read only some stores, or searched a compact index that leaves out
+reasoning and older tool output.
+
+`ctrl+t` and `ctrl+a` search the same text again in the wider scope; with the input cleared they
+reuse the last search's text. The key of the scope already shown searches nothing. slimetrail decides scope by the directory recorded in each
+transcript, so a session moved here ("move it here", or `rl workspace move`) is found only under
+`ctrl+a`.
 
 ## What appears
 

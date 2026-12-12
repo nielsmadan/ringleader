@@ -1,6 +1,11 @@
 import hashlib
 import json
+import signal
 import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 
 import pytest
 from ringleader import bundled, slimetrail
@@ -92,7 +97,13 @@ def test_the_argv_searches_every_directory_newest_first_case_insensitively():
 
 def test_the_argv_narrows_to_a_directory_tree_and_passes_the_filters():
     request = SearchRequest(
-        "t(ime)?out", ("pi",), archived="only", regex=True, days=7, cwd="/w/api", limit=5
+        "t(ime)?out",
+        ("pi",),
+        archived="only",
+        regex=True,
+        days=7,
+        within=slimetrail.Within("/w/api"),
+        limit=5,
     )
     argv = slimetrail.search_argv(BINARY, request)
     assert argv[argv.index("--scope") + 1] == "subtree"
@@ -488,3 +499,68 @@ def test_doctor_flags_a_binary_that_reports_no_version(tmp_path):
     _stage(tmp_path / "_vendor")
     rows = _rows(tmp_path, runner=lambda argv: RunResult(1, ""))
     assert rows[0]["state"] == "error"
+
+
+def test_a_cwd_search_can_stay_in_that_directory():
+    request = SearchRequest("q", ("codex",), within=slimetrail.Within("/w/api", "current"))
+    argv = slimetrail.search_argv(Path(BINARY), request)
+    assert argv[argv.index("--scope") + 1] == "current"
+
+
+def _python(code):
+    return [sys.executable, "-c", code]
+
+
+def test_a_killable_runner_returns_what_the_command_wrote():
+    result = slimetrail.KillableRunner(10)(
+        _python("import sys; print('out'); print('err', file=sys.stderr); sys.exit(1)")
+    )
+    assert result == RunResult(1, "out\n", "err\n")
+
+
+def test_killing_a_runner_ends_the_command_it_is_running_and_keeps_what_it_wrote(tmp_path):
+    printed = tmp_path / "printed"
+    code = (
+        f"import pathlib, time; print('partial', flush=True); "
+        f"pathlib.Path({str(printed)!r}).touch(); time.sleep(30)"
+    )
+    runner = slimetrail.KillableRunner(30)
+    results = []
+    worker = threading.Thread(target=lambda: results.append(runner(_python(code))))
+    started = time.monotonic()
+    worker.start()
+    while not printed.exists() and time.monotonic() - started < 10:
+        time.sleep(0.01)
+    runner.kill()
+    worker.join(10)
+    assert results[0] == RunResult(-signal.SIGKILL, "partial\n", "")
+    assert runner.killed
+    assert time.monotonic() - started < 10
+
+
+def test_a_runner_killed_before_it_starts_runs_nothing(tmp_path):
+    runner = slimetrail.KillableRunner(30)
+    runner.kill()
+    assert runner([str(tmp_path / "no-such-binary")]) == RunResult(-signal.SIGKILL, "", "")
+
+
+def test_a_killable_runner_that_runs_out_of_time_raises():
+    with pytest.raises(subprocess.TimeoutExpired):
+        slimetrail.KillableRunner(0.2)(_python("import time; time.sleep(30)"))
+
+
+def test_after_a_timeout_the_index_build_is_started_and_announced():
+    started = []
+    note = slimetrail.after_timeout(
+        slimetrail.SlimetrailTimeout("timed out after 300s"), ("codex",), started.append
+    )
+    assert started == [("codex",)]
+    assert note.startswith("timed out after 300s; slimetrail is now updating its index")
+
+
+def test_after_a_timeout_an_index_build_that_fails_is_reported():
+    def broken(agents):
+        raise SlimetrailUnavailable("slimetrail index exited with status 3")
+
+    note = slimetrail.after_timeout(slimetrail.SlimetrailTimeout("timed out"), ("codex",), broken)
+    assert note == "timed out; slimetrail index exited with status 3"

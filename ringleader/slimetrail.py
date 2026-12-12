@@ -8,8 +8,10 @@ report their size and never opens them.
 from __future__ import annotations
 
 import os
+import signal
 import stat
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -36,6 +38,7 @@ _INFORMATIONAL = frozenset(
 _COMPACT = frozenset({"search_coverage", "coverage_excluded"})
 
 type Archived = Literal["include", "only", "exclude"]
+type CwdScope = Literal["current", "subtree"]
 type Spawner = Callable[[list[str]], subprocess.Popen[bytes]]
 type IndexState = Literal["absent", "present", "unreadable"]
 
@@ -57,13 +60,19 @@ class SlimetrailTimeout(SlimetrailError):
 
 
 @dataclass(frozen=True)
+class Within:
+    cwd: str
+    scope: CwdScope = "subtree"
+
+
+@dataclass(frozen=True)
 class SearchRequest:
     query: str
     agents: tuple[str, ...]
     archived: Archived = "include"
     regex: bool = False
     days: int | None = None
-    cwd: str | None = None
+    within: Within | None = None
     limit: int = 50
     max_snippets: int = 3
 
@@ -121,6 +130,54 @@ def _detached(argv: list[str]) -> subprocess.Popen[bytes]:
     )
 
 
+class KillableRunner:
+    """Runs one command at a time, like `presence.subprocess_runner`, but `kill` ends it
+    early from another thread; a killed run returns whatever the process had written.
+    A killed runner stays killed: every later command ends at once."""
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen[str] | None = None
+        self._killed = False
+
+    def __call__(self, argv: list[str]) -> RunResult:
+        with self._lock:
+            if self._killed:
+                return RunResult(-signal.SIGKILL, "", "")
+        with subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            with self._lock:
+                self._process = process
+                if self._killed:
+                    process.kill()
+            try:
+                out, err = process.communicate(timeout=self._timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+            finally:
+                with self._lock:
+                    self._process = None
+        return RunResult(process.returncode, out, err)
+
+    @property
+    def killed(self) -> bool:
+        return self._killed
+
+    def kill(self) -> None:
+        with self._lock:
+            self._killed = True
+            if self._process is not None:
+                self._process.kill()
+
+
 def staged_binary(
     vendor_dir: Path | None = None, system: str | None = None, machine: str | None = None
 ) -> Path:
@@ -145,7 +202,7 @@ def search_argv(binary: Path, request: SearchRequest) -> list[str]:
         "json",
         "--ignore-case",
         "--scope",
-        "subtree" if request.cwd else "all",
+        request.within.scope if request.within else "all",
         "--sort",
         "recent",
         "--max-results",
@@ -162,8 +219,8 @@ def search_argv(binary: Path, request: SearchRequest) -> list[str]:
         argv.append("--regex")
     if request.days is not None:
         argv += ["--days", str(request.days)]
-    if request.cwd:
-        argv += ["--cwd", request.cwd]
+    if request.within:
+        argv += ["--cwd", request.within.cwd]
     return [*argv, "--", request.query]
 
 
@@ -314,6 +371,20 @@ def start_index(
         raise SlimetrailUnavailable(f"slimetrail index exited with status {code}")
 
 
+def after_timeout(
+    error: SlimetrailTimeout, agents: Sequence[str], start: Callable[[Sequence[str]], None]
+) -> str:
+    """What to tell someone whose search timed out, once the index build is started."""
+    try:
+        start(agents)
+    except SlimetrailUnavailable as unavailable:
+        return f"{error}; {unavailable}"
+    return (
+        f"{error}; slimetrail is now updating its index in the background — search again "
+        "once it has finished (`rl doctor` shows its size)"
+    )
+
+
 def version(binary: Path, runner: Runner | None = None) -> str | None:
     run = runner if runner is not None else presence.subprocess_runner(VERSION_TIMEOUT_SECONDS)
     try:
@@ -338,6 +409,10 @@ def index_state(directory: Path) -> IndexState:
     except OSError:
         return "unreadable"
     return "present" if stat.S_ISDIR(mode) else "unreadable"
+
+
+def index_absent() -> bool:
+    return index_state(index_dir()) == "absent"
 
 
 def index_bytes(directory: Path) -> int | None:

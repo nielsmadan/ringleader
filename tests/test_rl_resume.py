@@ -472,6 +472,40 @@ def test_a_text_query_opens_the_picker_with_that_filter_already_typed(tmp_path):
     assert runner.argv == ("claude", "--resume", "aaa111")
 
 
+@pytest.mark.parametrize(
+    ("argv", "opened"),
+    [
+        (["--all", "--content", "aaa111"], [("aaa111", True)]),
+        (["--all"], [("", False)]),
+    ],
+)
+def test_the_picker_searches_transcripts_when_content_asks_even_for_an_exact_id(
+    tmp_path, monkeypatch, argv, opened
+):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    seen = []
+
+    class FakeApp:
+        def __init__(self, *args, query, content, **kwargs):
+            seen.append((query, content))
+
+        def run(self):
+            return None
+
+    monkeypatch.setattr("ringleader.picker.app.PickerApp", FakeApp)
+    assert resume_cmd.cmd_resume([*argv, "--registry", reg], presence=frozenset) == 0
+    assert seen == opened
+
+
+@pytest.mark.parametrize("argv", [["--content"], ["--content", " "], ["--content", "--last"]])
+def test_content_needs_a_query_to_search_for(tmp_path, capsys, argv):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    picker = Picker()
+    assert _run([*argv, "--registry", reg], picker=picker) == 1
+    assert "--content searches transcripts for a query" in capsys.readouterr().err
+    assert picker.calls == []
+
+
 def test_quitting_the_picker_exits_cleanly_without_launching_anything(tmp_path):
     reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
     runner = Runner()
@@ -494,10 +528,18 @@ def test_a_query_no_scan_can_explain_is_refused_as_stale(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "zzz" in err
     assert "even after a fresh scan" in err
-    assert "— `rl session search --content zzz` searches what was said" in err
+    assert "— `rl resume --content --all zzz` searches what was said" in err
     assert rescan.calls == [reg]
     assert runner.calls == []
     assert picker.calls == []
+
+
+@pytest.mark.parametrize(("flags", "shown"), [([], ""), (["--recursive"], " --recursive")])
+def test_the_transcript_hint_keeps_the_scope_it_was_refused_in(tmp_path, capsys, flags, shown):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+
+    assert _run([*flags, "zzz", "--registry", reg], refresher=Rescanner()) == 1
+    assert f"— `rl resume --content{shown} zzz` searches what was said" in (capsys.readouterr().err)
 
 
 def test_a_glob_query_no_scan_can_explain_gets_no_transcript_hint(tmp_path, capsys):

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING, Any
 
 from . import namefilter, overview
 from .agents import display_agent
+from .contentsearch import query_pattern, split_label, subagent_line
 from .search import Match, clean
 
 if TYPE_CHECKING:
@@ -15,8 +15,6 @@ _BOLD = "\033[1m"
 _RESET = "\033[0m"
 _SNIPPET_W = 60
 _CONTENT_W = 100
-# slimetrail prefixes each snippet with what it came from: [title] or [role/kind]
-_LABEL = re.compile(r"^(\[[^\]]*\]) (.*)$")
 
 _FIELD_LABELS = {
     "aiTitle": "ai title",
@@ -123,15 +121,13 @@ _COMPACT_NOTE = (
 
 
 def _snippet_span(text: str, query: str, regex: bool) -> tuple[int, int] | None:
-    if regex:
-        return None
-    found = re.search(re.escape(query), text, re.IGNORECASE)
+    pattern = None if regex else query_pattern(query)
+    found = None if pattern is None else pattern.search(text)
     return None if found is None else found.span()
 
 
 def _content_snippet(text: str, query: str, regex: bool, color: bool) -> str:
-    labelled = _LABEL.match(text)
-    label, body = (labelled.group(1) + " ", labelled.group(2)) if labelled else ("", text)
+    label, body = split_label(text)
     span = _snippet_span(body, query, regex)
     shown, shifted = _snippet(body, span or (0, 0), width=_CONTENT_W)
     return label + (shown if span is None else _hl(shown, shifted, color))
@@ -164,10 +160,8 @@ def _content_row(m: ContentMatch, now_iso: str, query: str, regex: bool, color: 
     session_id = m.thread.get("sessionId") if m.thread is not None else m.hit.ref
     lines = [_content_head(m, now_iso), f"    {clean(session_id) or ''}"]
     lines += [f"    ↳ {_content_snippet(s.text, query, regex, color)}" for s in m.snippets]
-    if m.subagent_hits:
-        noun = "subagent" if m.subagent_hits == 1 else "subagents"
-        also = "also matched" if m.has_own_hit else "matched"
-        lines.append(f"    ↳ {also} in {m.subagent_hits} {noun}")
+    if (subagents := subagent_line(m)) is not None:
+        lines.append(f"    ↳ {subagents}")
     return lines
 
 

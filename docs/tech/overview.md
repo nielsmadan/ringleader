@@ -49,6 +49,8 @@ go deeper, per subsystem.
 - `slimetrail.py` / `contentsearch.py` / `bundled.py` — `rl session search --content`: the
   slimetrail protocol adapter, the join of its hits to the registry, and the checksum
   verification both bundled binaries share ([integration.md](integration.md#transcript-search-slimetrail)).
+  `picker/transcripts.py` is the resume picker's transcript mode over the same adapter
+  ([resume.md](resume.md#transcript-mode-pickertranscriptspy)).
 
 ## Data flow (end to end)
 

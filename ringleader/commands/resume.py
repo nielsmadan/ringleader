@@ -84,6 +84,7 @@ _WIDEN = {
     Scope.RECURSIVE: " — --all for every session",
     Scope.ALL: "",
 }
+_SCOPE_FLAG = {Scope.CWD: "", Scope.RECURSIVE: " --recursive", Scope.ALL: " --all"}
 
 
 class _Abort(Exception):
@@ -96,6 +97,7 @@ class _PickerOptions:
     action: SessionAction | None = None
     shell_wrapped: bool = False
     launchers: tuple[launchers.Launcher, ...] = ()
+    content: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,7 @@ def _run_picker(
         action=options.action,
         shell_wrapped=options.shell_wrapped,
         launchers=options.launchers,
+        content=options.content,
     ).run()
 
 
@@ -227,6 +230,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--last", action="store_true", help="take the most recent session in scope, no picker"
+    )
+    ap.add_argument(
+        "--content",
+        action="store_true",
+        help="open the picker searching transcript text for the query (ctrl+f in the picker)",
     )
     ap.add_argument(
         "--to",
@@ -419,15 +427,16 @@ def _for_query(
         raise _Abort(f"no session matches '{args.query}' on this machine, even after a fresh scan")
     raise _Abort(
         f"no session matches '{args.query}' {_where(scope, cwd)}, "
-        f"even after a fresh scan{_WIDEN[scope]}{_content_hint(args.query)}"
+        f"even after a fresh scan{_WIDEN[scope]}{_content_hint(args.query, scope)}"
     )
 
 
-def _content_hint(query: str) -> str:
+def _content_hint(query: str, scope: Scope) -> str:
     # a glob is a name pattern; transcript search would look for the literal * or ?
     if any(c in query for c in "*?"):
         return ""
-    return f" — `rl session search --content {shlex.quote(query)}` searches what was said"
+    flag = _SCOPE_FLAG[scope]
+    return f" — `rl resume --content{flag} {shlex.quote(query)}` searches what was said"
 
 
 def _for_last(
@@ -469,7 +478,7 @@ def _choose(
     if args.last:
         thread, reg = _for_last(args, scope, cwd, scoper, refresher)
         return _direct(args, thread, reg)
-    if args.query:
+    if args.query and not args.content:
         from_digest = None if _live_hit(reg, args.query) else _digest_pick(args, reg)
         if from_digest is not None:
             return from_digest
@@ -1170,6 +1179,8 @@ def cmd_resume(  # noqa: PLR0913 -- injection points the suite drives
     cwd_file = cwd_file if cwd_file is not None else shell.take_cwd_file(os.environ)
     if args.last and args.query:
         return _fail(f"--last takes the most recent session, so it cannot also take '{args.query}'")
+    if args.content and (args.last or not args.query.strip()):
+        return _fail("--content searches transcripts for a query, so it needs one and no --last")
     started = monotonic()
 
     def _scan(registry_path: str, now_iso: str) -> tuple[dict[str, Any], str | None]:
@@ -1197,6 +1208,7 @@ def cmd_resume(  # noqa: PLR0913 -- injection points the suite drives
                     action="worktree" if args.worktree else "fork" if args.fork else None,
                     shell_wrapped=cwd_file is not None,
                     launchers=configured,
+                    content=args.content,
                 ),
             ),
             (scoper or _scan_scope, refresher or _scan),

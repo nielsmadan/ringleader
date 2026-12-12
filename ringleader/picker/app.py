@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -12,14 +13,24 @@ from typing import Any, ClassVar, Literal, cast
 
 from rich.text import Text
 from textual import work
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.screen import Screen
 from textual.timer import Timer
-from textual.widgets import Footer, Header, Input, Label, OptionList
+from textual.widgets import Footer, Header, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-from .. import contract, errorlog, overview, refresh, registry, resume, revalidate, scanner
+from .. import (
+    contract,
+    errorlog,
+    overview,
+    refresh,
+    registry,
+    resume,
+    revalidate,
+    scanner,
+    slimetrail,
+)
 from ..agents import source_of
 from ..launchers import Launcher
 from ..presence import SETUP_COMMAND, PresenceClient
@@ -37,6 +48,8 @@ from ..tui.modals import (
     agent_row_text,
 )
 from ..tui.types import Clock, Presence, Refresher
+from . import transcripts
+from .transcripts import TranscriptSearch
 
 __all__ = [
     "AgentChoice",
@@ -64,6 +77,10 @@ _WIDEN_HINTS: dict[Scope, tuple[str, ...]] = {
     Scope.CWD: ("ctrl+t for this tree", "ctrl+a for everywhere"),
     Scope.RECURSIVE: ("ctrl+a for everywhere",),
     Scope.ALL: (),
+}
+_KEY_HINTS = {
+    scope: transcripts.KeyHints(names="ctrl+f for names", everywhere="ctrl+a", widen=widen)
+    for scope, widen in _WIDEN_HINTS.items()
 }
 
 
@@ -103,6 +120,18 @@ class RefreshResult:
     stage: Literal["workspace", "full", "presence"] = "full"
 
 
+@dataclass(frozen=True, eq=False)
+class _Flight:
+    """A transcript search still running: what stops it and what it reports."""
+
+    query: str
+    runner: transcripts.Killable
+    agents: tuple[str, ...]
+    started: float
+    no_index: bool
+    ticker: Timer
+
+
 @dataclass
 class _RowCache:
     haystacks: dict[tuple[str, str], Haystack] = dataclass_field(default_factory=dict)
@@ -131,7 +160,8 @@ def live_session_ids() -> frozenset[tuple[str, str]]:
 
 
 def empty_hint(scope: Scope, query: str) -> str:
-    options = [*(["clear the filter"] if query else []), *_WIDEN_HINTS[scope]]
+    typed = ["clear the filter", "ctrl+f to search transcripts"] if query else []
+    options = [*typed, *_WIDEN_HINTS[scope]]
     if not options:
         return "nothing here — no sessions on this machine yet"
     return "nothing here — " + ", ".join(options)
@@ -162,6 +192,7 @@ def row_text(
     *,
     running: bool = False,
     sources: Mapping[str, WorkspaceRelocatingSource] | None = None,
+    detail: str | None = None,
 ) -> Text:
     marks = resume.badges(thread, now_iso, sources)
     if running:
@@ -175,9 +206,9 @@ def row_text(
     text.append(resume.label(thread))
     if marks:
         text.append("  [" + " ".join(marks) + "]", style="italic")
-    preview = _preview(thread)
-    if preview:
-        text.append("  " + preview, style="dim")
+    shown = _preview(thread) if detail is None else detail
+    if shown:
+        text.append("  " + shown, style="dim")
     return text
 
 
@@ -384,6 +415,15 @@ class PickerScreen(Screen[Choice | None]):
         color: $text-muted;
         display: none;
     }
+    PickerScreen #search-status {
+        display: none;
+    }
+    PickerScreen #snippets {
+        height: 10;
+        border-top: solid $primary;
+        padding: 0 1;
+        display: none;
+    }
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -393,7 +433,10 @@ class PickerScreen(Screen[Choice | None]):
         Binding("ctrl+a", "scope_all", "everywhere", priority=True),
         Binding("ctrl+t", "scope_recursive", "this tree", priority=True),
         Binding("ctrl+r,f5", "refresh", "refresh", priority=True),
+        Binding("ctrl+f", "transcripts_on", "transcripts", priority=True),
+        Binding("ctrl+f", "transcripts_off", "names", priority=True),
         Binding("enter", "choose", "resume", priority=True),
+        Binding("enter", "search", "search", priority=True),
         Binding("escape", "leave", "quit"),
     ]
 
@@ -416,8 +459,15 @@ class PickerScreen(Screen[Choice | None]):
         filter_delay: float = FILTER_DELAY,
         shell_wrapped: bool = False,
         launchers: Sequence[Launcher] = (),
+        content: bool = False,
+        transcript_search: TranscriptSearch | None = None,
     ) -> None:
         super().__init__()
+        self._content = content
+        self._transcript_search = transcript_search or TranscriptSearch()
+        self._last: transcripts.Searched | None = None
+        self._found = transcripts.Found()
+        self._flight: _Flight | None = None
         self._shell_wrapped = shell_wrapped
         self._launchers = tuple(launchers)
         self._initial = initial
@@ -452,9 +502,11 @@ class PickerScreen(Screen[Choice | None]):
         yield Header()
         yield Input(placeholder="filter…", id="filter")
         yield Label("Refreshing sessions… showing cached results", id="refresh-status")
+        yield Label("", id="search-status", markup=False)
         yield Label(f"{'Agent':<10}{'Last active':<12}{'Started':<12}Session", id="columns")
         yield OptionList(id="rows", compact=True)
-        yield Label("", id="empty")
+        yield Label("", id="empty", markup=False)
+        yield Static("", id="snippets")
         yield Footer()
 
     async def on_mount(self) -> None:
@@ -468,8 +520,14 @@ class PickerScreen(Screen[Choice | None]):
         filter_input = self.query_one("#filter", Input)
         filter_input.value = self._query
         filter_input.focus()
+        self._show_mode()
+        if self._content and self._query.strip():
+            self._start_search(self._query.strip())
         await self._render_rows()
         self._start_refresh()
+
+    def on_unmount(self) -> None:
+        self._cancel_search()
 
     def _full_refresh(self, path: str, now_iso: str) -> refresh.Refreshed:
         return refresh.refresh_registry(
@@ -675,6 +733,9 @@ class PickerScreen(Screen[Choice | None]):
         # the scan lands on a later tick, by which time the user may already have quit
         if not self._alive():
             return
+        if self._content:
+            self._render_transcript_rows()
+            return
         keep = self._highlighted_id()
         in_scope = resume.candidates(self._reg, scope=self._scope, cwd=self.cwd)
         self._rows = resume.rank(in_scope, self._query, self._haystack)
@@ -684,9 +745,12 @@ class PickerScreen(Screen[Choice | None]):
         if not self._cache.advance(now[:16], self._live_ids or frozenset(), self._rows):
             return
         sources = resume.slug_sources()
+        self._fill((self._option(t, now, sources) for t in self._rows), keep)
+
+    def _fill(self, options: Iterable[Option], keep: tuple[str, str] | None) -> None:
         list_view = self._list_view()
         list_view.clear_options()
-        list_view.add_options(self._option(t, now, sources) for t in self._rows)
+        list_view.add_options(options)
         if self._rows:
             list_view.highlighted = next(
                 (i for i, t in enumerate(self._rows) if registry.identity(t) == keep), 0
@@ -698,11 +762,201 @@ class PickerScreen(Screen[Choice | None]):
         list_view.display = bool(self._rows)
         empty.display = not self._rows
         if not self._rows:
-            empty.update(empty_hint(self._scope, self._query))
+            empty.update(self._empty_text())
+
+    def _empty_text(self) -> str:
+        if not self._content:
+            return empty_hint(self._scope, self._query)
+        return transcripts.empty_hint(
+            self._last, running=self._flight is not None, keys=_KEY_HINTS[self._scope]
+        )
+
+    # -- transcript search -------------------------------------------------
+
+    def _typed(self) -> str:
+        filter_input = next(iter(self.query("#filter").results(Input)), None)
+        return filter_input.value.strip() if filter_input is not None else ""
+
+    def _enter_action(self) -> transcripts.EnterAction:
+        return transcripts.enter_action(self._typed(), self._last, running=self._flight is not None)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "transcripts_on":
+            return not self._content
+        if action == "transcripts_off":
+            return self._content
+        if action in ("choose", "search"):
+            enter = self._enter_action() if self._content else "resume"
+            if action == "search":
+                return enter == "search"
+            return None if enter == "wait" else enter == "resume"
+        return True
+
+    def _show_mode(self) -> None:
+        self.query_one("#filter", Input).placeholder = (
+            "search transcripts… (enter searches)" if self._content else "filter…"
+        )
+        self._show_search_status()
+        self.refresh_bindings()
+
+    @property
+    def _last_query(self) -> str:
+        return self._last.query if self._last is not None else ""
+
+    def _joined(self) -> transcripts.Found:
+        if self._last is None or self._last.outcome is None:
+            return transcripts.Found()
+        return transcripts.join(self._reg, self._last.outcome, scope=self._scope, cwd=self.cwd)
+
+    def _render_transcript_rows(self) -> None:
+        keep = self._highlighted_id()
+        self._found = self._joined()
+        self._rows = self._found.threads()
+        self.sub_title = f"[{self._scope.value}] transcripts ({len(self._rows)})"
+        self._cache.shown = None
+        self._render_empty()
+        now = self._now().isoformat()
+        sources = resume.slug_sources()
+        self._fill(
+            (
+                Option(
+                    row_text(
+                        thread,
+                        now,
+                        running=self._is_running(thread),
+                        sources=sources,
+                        detail=transcripts.row_detail(match),
+                    )
+                )
+                for thread, match in self._found.rows
+            ),
+            keep,
+        )
+        self._show_search_status()
+        self._show_snippets()
+
+    def _show_search_status(self) -> None:
+        status = self.query_one("#search-status", Label)
+        status.display = self._content
+        if self._content:
+            status.update(self._search_status())
+
+    def _search_status(self) -> str:
+        flight = self._flight
+        clock = self._transcript_search.clock
+        return transcripts.status(
+            self._last,
+            self._typed(),
+            self._found,
+            None
+            if flight is None
+            else transcripts.Progress(int(clock() - flight.started), flight.no_index),
+            _KEY_HINTS[self._scope],
+        )
+
+    def _show_snippets(self) -> None:
+        pane = self.query_one("#snippets", Static)
+        index = self._list_view().highlighted
+        rows = self._found.rows
+        if not self._content or index is None or not (0 <= index < len(rows)):
+            pane.display = False
+            return
+        pane.display = True
+        pane.update(transcripts.preview(rows[index][1], self._last_query))
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        self._show_snippets()
+
+    async def action_transcripts_on(self) -> None:
+        await self._set_transcripts(True)
+
+    async def action_transcripts_off(self) -> None:
+        await self._set_transcripts(False)
+
+    async def _set_transcripts(self, on: bool) -> None:
+        if on == self._content:
+            return
+        self._content = on
+        self._cancel_search()
+        self._last = None
+        self._found = transcripts.Found()
+        self._cache.shown = None
+        self._show_mode()
+        self._show_snippets()
+        if self._content and self._typed():
+            self._start_search(self._typed())
+        await self._apply_filter()
+
+    def action_search(self) -> None:
+        query = self._typed() or self._last_query
+        if self._content and query:
+            self._start_search(query)
+
+    def _start_search(self, query: str) -> None:
+        self._cancel_search(abandon=False)
+        seam = self._transcript_search
+        agents = transcripts.begin(seam, query)
+        if isinstance(agents, transcripts.Searched):
+            self._last = agents
+            self.call_next(self._render_rows)
+            self.refresh_bindings()
+            return
+        self._last = transcripts.Searched(query)
+        flight = self._flight = _Flight(
+            query=query,
+            runner=seam.new_runner(),
+            agents=agents,
+            started=seam.clock(),
+            no_index=seam.index_absent(),
+            ticker=self.set_interval(1, self._show_search_status),
+        )
+        Thread(
+            target=self._run_search,
+            args=(self.app, flight, transcripts.request(query, self._scope, self.cwd, agents)),
+            daemon=True,
+        ).start()
+        self.call_next(self._render_rows)
+        self.refresh_bindings()
+
+    def _run_search(
+        self, app: App[Any], flight: _Flight, request: slimetrail.SearchRequest
+    ) -> None:
+        result = transcripts.run(self._transcript_search, request, flight.runner)
+        try:
+            app.call_from_thread(self._search_landed, flight, result)
+        except (RuntimeError, CancelledError):
+            return  # the picker closed while slimetrail ran
+
+    def _search_landed(self, flight: _Flight, result: slimetrail.SearchOutcome | str) -> None:
+        if flight is not self._flight or not self._alive():
+            return
+        self._stop_search()
+        self._last = transcripts.Searched(flight.query, result)
+        self.call_next(self._render_rows)
+        self.refresh_bindings()
+
+    def _stop_search(self) -> None:
+        if self._flight is not None:
+            self._flight.ticker.stop()
+        self._flight = None
+
+    def _cancel_search(self, *, abandon: bool = True) -> None:
+        flight = self._flight
+        if flight is None:
+            return
+        self._stop_search()
+        flight.runner.kill()
+        # spawned here, not on a thread: leaving the picker may exec or exit at once
+        if abandon and flight.no_index:
+            transcripts.build_index(self._transcript_search, flight.agents)
 
     # -- filtering ---------------------------------------------------------
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        if self._content:
+            self._show_search_status()
+            self.refresh_bindings()
+            return
         self._cancel_filter()
         self._filter_timer = self.set_timer(self._filter_delay, self._filter_due)
 
@@ -742,7 +996,11 @@ class PickerScreen(Screen[Choice | None]):
         await self._set_scope(Scope.RECURSIVE)
 
     async def _set_scope(self, scope: Scope) -> None:
+        changed = scope is not self._scope
         self._scope = scope
+        query = self._typed() or self._last_query
+        if self._content and query and changed:
+            self._start_search(query)
         await self._apply_filter()
 
     # -- choosing ----------------------------------------------------------
@@ -755,7 +1013,11 @@ class PickerScreen(Screen[Choice | None]):
 
     @work(exclusive=True, group="choose")
     async def action_choose(self) -> None:
-        await self._apply_filter()
+        if self._content:
+            if self._enter_action() != "resume":
+                return
+        else:
+            await self._apply_filter()
         thread = self._current()
         if thread is None:
             return
@@ -777,9 +1039,11 @@ class PickerScreen(Screen[Choice | None]):
             launchers=self._launchers,
         )
         if choice is not None and self._alive():
+            self._cancel_search()
             self.dismiss(choice)
 
     def action_leave(self) -> None:
+        self._cancel_search()
         self.dismiss(None)
 
 
@@ -808,6 +1072,8 @@ class PickerApp(CrashLoggingApp[Choice | None]):
         filter_delay: float = FILTER_DELAY,
         shell_wrapped: bool = False,
         launchers: Sequence[Launcher] = (),
+        content: bool = False,
+        transcript_search: TranscriptSearch | None = None,
     ) -> None:
         super().__init__()
         self._picker = PickerScreen(
@@ -826,6 +1092,8 @@ class PickerApp(CrashLoggingApp[Choice | None]):
             filter_delay=filter_delay,
             shell_wrapped=shell_wrapped,
             launchers=launchers,
+            content=content,
+            transcript_search=transcript_search,
         )
 
     def on_mount(self) -> None:

@@ -78,7 +78,7 @@ async def test_settling_waits_for_a_footer_that_draws_late(tmp_path, monkeypatch
     app = _picker(tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
         await settle_workers(app, pilot)
-        assert "^r refresh  esc quit" in screen_text(app)
+        assert "^f transcripts  esc quit" in screen_text(app)
 
 
 async def test_picker_golden_after_typing_a_filter(tmp_path, golden):

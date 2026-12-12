@@ -303,6 +303,12 @@ def test_the_query_is_highlighted_in_its_snippet_when_color_is_on():
     assert "the \x1b[1mflaky\x1b[0m test" in out
 
 
+def test_a_query_with_extra_spaces_is_highlighted_across_the_snippets_collapsed_spaces():
+    [m] = _join(_reg(_thread("t1")), [_hit()])
+    out = _render([m], request=SearchRequest("flaky   test", ("codex",)), color=True)
+    assert "the \x1b[1mflaky test\x1b[0m" in out
+
+
 def test_a_long_snippet_is_windowed_around_the_match_keeping_its_label():
     text = "[tool/tool] " + "x" * 300 + " flaky " + "y" * 300
     [m] = _join(_reg(_thread("t1")), [_hit(snippets=(text,))])
@@ -405,7 +411,7 @@ def fake_search(monkeypatch):
         return answer["outcome"]
 
     monkeypatch.setattr(slimetrail, "search", fake)
-    monkeypatch.setattr(search_cmd, "_available_agents", lambda: ["claude-code", "codex"])
+    monkeypatch.setattr(contentsearch, "available_agents", lambda: ["claude-code", "codex"])
     return calls, answer
 
 
@@ -443,7 +449,7 @@ def test_content_search_maps_ringleaders_flags_onto_the_request(
         3,
         9,
     )
-    assert request.cwd == str(tmp_path)
+    assert request.within == slimetrail.Within(str(tmp_path))
 
 
 def test_archived_only_maps_to_slimetrails_archived_filter(registry_file, fake_search):
@@ -548,7 +554,7 @@ def test_a_terminal_sees_that_the_search_is_running(
 
 def test_no_agent_store_means_nothing_to_search(registry_file, fake_search, capsys, monkeypatch):
     calls, _ = fake_search
-    monkeypatch.setattr(search_cmd, "_available_agents", lambda: ["qwen"])
+    monkeypatch.setattr(contentsearch, "available_agents", lambda: ["qwen"])
     assert _cli(registry_file, "flaky", "--content") == 2
     captured = capsys.readouterr()
     assert calls == []
@@ -559,7 +565,7 @@ def test_agents_default_to_the_session_stores_ringleader_finds(monkeypatch, tmp_
     claude = tmp_path / "claude-projects"
     claude.mkdir()
     monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(claude))
-    assert search_cmd._available_agents() == ["claude-code"]
+    assert contentsearch.available_agents() == ["claude-code"]
 
 
 def test_a_store_ringleader_cannot_read_is_still_searched_so_slimetrail_can_report_it(
@@ -570,7 +576,7 @@ def test_a_store_ringleader_cannot_read_is_still_searched_so_slimetrail_can_repo
     monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(locked / "projects"))
     locked.chmod(0o000)
     try:
-        agents = search_cmd._available_agents()
+        agents = contentsearch.available_agents()
     finally:
         locked.chmod(0o700)
     assert agents == ["claude-code"]

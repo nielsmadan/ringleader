@@ -173,6 +173,35 @@ Each binds its own keys, because app bindings do not fire under a `ModalScreen`.
 keep=)` rebuilds an `OptionList` keyed by option id and restores the highlight — the kept key,
 else the previous index clamped — since `set_options` resets it.
 
+### Transcript mode (`picker/transcripts.py`)
+
+`ctrl+f` (or `PickerScreen(content=True)`, from `rl resume --content`) swaps the name filter for
+a slimetrail search, adding `Label#search-status` above the rows and a fixed-height
+`Static#snippets` preview below them. `picker/transcripts.py` holds everything that does not
+touch a widget: `begin()` picks the agents to read (or fails with no store), `request()` maps
+the picker's scope to `SearchRequest.within`, `run()` turns slimetrail's failures into a
+cleaned message (and a real timeout into `after_timeout`), `join()` joins an outcome to the
+registry into `Found` — `(thread, match)` rows for resumable live sessions in scope, a count
+filed `elsewhere` by registry project, and a count `unlisted` (archived or untracked) — and
+`enter_action`, `status`, `empty_hint`, `row_detail` and `preview` decide what `enter` does and
+what each label says. Key names reach those messages as `KeyHints` from the screen, which owns
+the bindings. The `TranscriptSearch` seam carries the search, store detection, `index_absent`,
+`start_index`, the runner factory and the clock, so tests drive the screen without a binary or
+real time; `PickerApp`, `PickerScreen` and `InboxApp` all take it as `transcript_search=`.
+
+One search runs at a time, as a `_Flight`: a `KillableRunner`, a ticker counting seconds in the
+status line, and a daemon thread running `transcripts.run`. Its answer reaches the screen through
+`call_from_thread`, and `_search_landed` drops it unless the flight is still `self._flight`.
+`_cancel_search` (a newer search, `ctrl+f`, leaving, unmount) kills the runner. When a search
+is abandoned rather than replaced and its flight began with no slimetrail index, it starts
+`slimetrail index` there and then (`settle=0`, on the UI thread), because a killed search never
+schedules slimetrail's own build and `rl resume` may exec the agent right after; a replacement
+search leaves the build to whichever search is abandoned last. The last result is kept as
+`Searched(query, result)`, where `result` is the outcome, the failure text, or `None` while it
+runs, and `_found` caches its join so typing redraws only the status line; a rescan, `ctrl+t` or
+`ctrl+a` re-joins it. A scope key searches again only when the scope changes (with the input
+cleared, the last search's text).
+
 ### The command (`commands/resume.py`)
 
 `cmd_resume` (and `cmd_inbox`, which hands it on through `run_intent(cwd_file=)`) pops
@@ -373,6 +402,7 @@ chdirs or prompts the test process.
 - `resume.launched_elsewhere`, `resume.moves_sessions`, `resume.forks_across_directories`
 - `shell.take_cwd_file`, `shell.record_launch_dir`, `shell.init_script`; `relocation.relocate`
 - `tui/modals.py`, `tui/rows.py:set_rows`
+- `picker.transcripts.TranscriptSearch`, `picker.transcripts.join`, `picker.transcripts.enter_action`
 - `commands.resume.cmd_resume`
 - `commands.start.cmd_start`, `launch.exec_agent`, `worktrees.plan`, `worktrees.prepare`
 - `launchers.parse`, `launchers.with_args`; `resume.saved_launchers`, `resume.configured_launchers`,
@@ -389,6 +419,11 @@ chdirs or prompts the test process.
 - **Row text is `rich.text.Text`, not `str`.** Session names contain brackets —
   `rl config filter add '[cadet-city]*'` is the documented example — and a `Label` markup-parses a
   `str`, silently eating `[cadet-city]` and raising `MarkupError` on `[/]`.
+- **`ctrl+f` and `enter` each carry two bindings.** `check_action` enables one per mode, so the
+  footer names what the key does now (`transcripts`/`names`, `resume`/`search`; `resume` is
+  shown disabled while a search runs), and the screen calls `refresh_bindings()` when the mode or
+  the typed text changes. The status and empty
+  labels are `markup=False`, since they quote the query.
 - **The deferred re-render must check the app is alive.** The scan runs behind an interactive
   picker, so the user can quit or choose before it lands; an unguarded callback then renders
   against a torn-down screen.

@@ -254,6 +254,7 @@ rl --version                        # rl X.Y.Z, from pyproject.toml
 rl start <agent> [--worktree]        # fresh conversation here or in a new worktree; --dry-run previews
 rl handoff triage --project K --agent A # an agent triages one project; --dry-run [--json] previews
 rl resume [<query>]                 # TUI to re-enter a session, in its own agent or another
+rl resume --content <query>         # the picker searching transcripts (ctrl+f toggles)
 rl shell init zsh                   # the rl shell function that lets "cd there" move your shell
 rl resume --last                    # re-enter the most recent session in scope, no picker
 rl                                  # bare, on an interactive non-agent TTY: opens rl inbox

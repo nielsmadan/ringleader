@@ -230,11 +230,21 @@ from the request, parses only its CLI JSON protocol 1 (envelope `version`, `inco
 - **Rescan:** when an untracked hit is newer than `lastScan`, the command runs one full
   `auto_refresh` with a fresh clock. That moves `lastScan`, so a hit that can never be
   registered (`codex exec`, droid exec) does not rescan on every search.
+- **Scope:** `SearchRequest.within` is a `Within(cwd, scope)` — `subtree` (the CLI's `--cwd`)
+  or `current` (the resume picker's default scope) — or `None` for `--scope all`. slimetrail
+  matches it against the cwd recorded in the transcript, not the registry's project.
 - **Index:** slimetrail schedules its own background index update only after a search
-  finishes. A search killed by the 300 s timeout therefore starts `slimetrail index` detached
-  (its own session, stdio to `/dev/null`) and waits 0.5 s to report a build that fails at
-  once. slimetrail serialises concurrent index runs. ringleader only stats the index files
-  (`rl doctor` sizes them) and never opens them.
+  finishes. `after_timeout(error, agents, start)` turns a search killed by the 300 s timeout
+  into a message and starts `slimetrail index` detached (its own session, stdio to
+  `/dev/null`), waiting 0.5 s to report a build that fails at once. The resume picker starts it
+  without waiting (`settle=0`) when someone gives up a search that began while
+  `index_absent()` held. slimetrail serialises
+  concurrent index runs. ringleader only stats the index files (`rl doctor` sizes them) and
+  never opens them.
+- **Killing a search:** `KillableRunner` is the runner a caller can stop from another thread.
+  `kill()` SIGKILLs the command it is running and every later command returns at once with
+  `-SIGKILL`, so a kill that lands before the spawn still stops it. `killed` lets the caller
+  tell a kill from a real timeout.
 
 ### Which session am I in?
 

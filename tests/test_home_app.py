@@ -21,7 +21,9 @@ from ringleader.home.screens.roundup import RoundupScreen
 from ringleader.home.writer import Snapshot
 from ringleader.memory_types import SessionOrigin
 from ringleader.picker.app import PRESENCE_UNKNOWN_HOW, Choice, PickerScreen
+from ringleader.picker.transcripts import TranscriptSearch
 from ringleader.resume import launchable_agents
+from ringleader.slimetrail import SearchOutcome
 from ringleader.tui.modals import ConfirmModal, SnoozeModal
 from ringleader.tui.snapshot import screen_text
 from scripts.tui_shot import settle_inbox
@@ -205,6 +207,47 @@ async def test_three_opens_the_hosted_picker_and_choosing_exits_with_a_resume_in
         "a",
         "claude-code",
     )
+
+
+class _NoRunner:
+    killed = False
+
+    def kill(self):
+        self.killed = True
+
+
+async def test_the_hosted_picker_searches_transcripts_through_the_inbox_seam(tmp_path):
+    path = _write(tmp_path / "registry.json", _thread("a", days=2))
+    requests = []
+
+    def search(request, runner):
+        requests.append(request.query)
+        return SearchOutcome((), incomplete=False)
+
+    def start_index(agents, *, settle=0.5):
+        return None
+
+    seam = TranscriptSearch(
+        search=search,
+        agents=lambda: ("claude-code",),
+        start_index=start_index,
+        index_absent=lambda: False,
+        runner=lambda timeout: _NoRunner(),
+    )
+    app = _app(path, cwd="/w/a", transcript_search=seam)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(pilot, lambda: app.idle)
+        await pilot.press("3")
+        await until(pilot, lambda: isinstance(app.screen, PickerScreen))
+        await pilot.press("x", "ctrl+f")
+        await until(
+            pilot,
+            lambda: (
+                str(app.screen.query_one("#search-status", Label).render())
+                == '0 sessions match "x"'
+            ),
+        )
+    assert requests == ["x"]
 
 
 async def test_the_hosted_picker_asks_where_for_a_session_from_another_directory(tmp_path):

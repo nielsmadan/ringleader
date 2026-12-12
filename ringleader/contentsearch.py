@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from . import overview, registry, search
 from .slimetrail import Hit, Snippet
+
+NO_STORES = "no agent session stores found to search"
+# slimetrail prefixes each snippet with what it came from: [title] or [role/kind]
+_LABEL = re.compile(r"^(\[[^\]]*\] )(.*)$")
 
 
 @dataclass(frozen=True)
@@ -127,3 +134,41 @@ def untracked_since_scan(matches: Sequence[ContentMatch], last_scan: str | None)
         return True
     scanned = overview.parse_instant(last_scan)
     return any(overview.parse_instant(ts) > scanned for ts in untracked)
+
+
+def _has_store(root: Path) -> bool:
+    try:
+        os.stat(root)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True  # unreadable: slimetrail reports it, so the result says it is partial
+    return True
+
+
+def available_agents() -> list[str]:
+    """The agents with a session store on this machine, readable or not."""
+    from . import scanner  # noqa: PLC0415 -- keeps name search off the source stack
+
+    return [s.name for s in (t() for t in scanner.SOURCE_TYPES) if _has_store(s.root)]
+
+
+def split_label(text: str) -> tuple[str, str]:
+    """A snippet's `[role/kind]` label with the space after it, or "" when it has none,
+    and the text after it."""
+    labelled = _LABEL.match(text)
+    return (labelled.group(1), labelled.group(2)) if labelled else ("", text)
+
+
+def query_pattern(query: str) -> re.Pattern[str] | None:
+    # snippets arrive with their whitespace collapsed, so the query is matched the same way
+    words = query.split()
+    return re.compile(r"\s+".join(map(re.escape, words)), re.IGNORECASE) if words else None
+
+
+def subagent_line(match: ContentMatch) -> str | None:
+    if not match.subagent_hits:
+        return None
+    noun = "subagent" if match.subagent_hits == 1 else "subagents"
+    also = "also matched" if match.has_own_hit else "matched"
+    return f"{also} in {match.subagent_hits} {noun}"

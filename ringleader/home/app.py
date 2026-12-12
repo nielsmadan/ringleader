@@ -59,6 +59,7 @@ from ..memory_operations import RecoveryListing, recovery_listing
 from ..memory_types import MemoryOrigin, MemoryRef
 from ..models import Model, ModelTask, active_model, proc
 from ..picker.app import Choice, PickerScreen, RefreshResult, ask_resume_choice, live_session_ids
+from ..picker.transcripts import TranscriptSearch
 from ..progress import CancelCheck
 from ..resume import Scope
 from ..revalidate import Identity, Seen
@@ -302,6 +303,7 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
         shell_wrapped: bool = False,
         tz: tzinfo | None = None,
         home_dir: str | Path | None = None,
+        transcript_search: TranscriptSearch | None = None,
     ) -> None:
         super().__init__()
         config = load_config()
@@ -325,6 +327,7 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
         self._models: ModelResolver = models or _default_models
         self._cwd = str(cwd) if cwd is not None else os.getcwd()
         self._shell_wrapped = shell_wrapped
+        self._transcript_search = transcript_search
         self._launchers, self._launcher_problems = resume.configured_launchers(config.launchers)
         self._stale_hours = config.roundup_stale_hours
         pool = scanner.SourcePool()
@@ -803,6 +806,7 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
             initial=self._decided_view(None),
             shell_wrapped=self._shell_wrapped,
             launchers=self._launchers,
+            transcript_search=self._transcript_search,
         )
         self.push_screen(picker, callback=self._resume_chosen)
 

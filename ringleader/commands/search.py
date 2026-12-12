@@ -5,7 +5,6 @@ import json
 import os
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from .. import contentsearch, jsonout, registry, search, searchview, slimetrail, tty
@@ -119,22 +118,6 @@ def _err(message: str) -> None:
     print(f"rl session search: {message}", file=sys.stderr)
 
 
-def _has_store(root: Path) -> bool:
-    try:
-        os.stat(root)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:
-        return True  # unreadable: slimetrail reports it, so the result says it is partial
-    return True
-
-
-def _available_agents() -> list[str]:
-    from .. import scanner  # noqa: PLC0415 -- keeps name search off the source stack
-
-    return [s.name for s in (t() for t in scanner.SOURCE_TYPES) if _has_store(s.root)]
-
-
 def _rescanned(registry_path: str, reg: dict[str, Any], now: str) -> tuple[dict[str, Any], str]:
     from .. import refresh  # noqa: PLC0415 -- keeps name search off the source stack
 
@@ -147,15 +130,7 @@ def _rescanned(registry_path: str, reg: dict[str, Any], now: str) -> tuple[dict[
 
 
 def _timed_out(e: slimetrail.SlimetrailTimeout, agents: tuple[str, ...]) -> int:
-    try:
-        slimetrail.start_index(agents)
-        then = (
-            "slimetrail is now updating its index in the background — search again once it "
-            "has finished (`rl doctor` shows its size)"
-        )
-    except slimetrail.SlimetrailUnavailable as unavailable:
-        then = search.clean(str(unavailable)) or "could not start slimetrail index"
-    _err(f"{e}; {then}")
+    _err(search.clean(slimetrail.after_timeout(e, agents, slimetrail.start_index)) or str(e))
     return 2
 
 
@@ -186,11 +161,11 @@ def _content(args: argparse.Namespace, reg: dict[str, Any], scope: search.Scope,
     if not args.query.strip():
         _err("the query is empty")
         return 2
-    agents = slimetrail.searchable(args.source or _available_agents())
+    agents = slimetrail.searchable(args.source or contentsearch.available_agents())
     if not agents:
-        _err("no agent session stores found to search")
+        _err(contentsearch.NO_STORES)
         return 2
-    if slimetrail.index_state(slimetrail.index_dir()) == "absent":
+    if slimetrail.index_absent():
         print(_FIRST_RUN, file=sys.stderr)
     request = slimetrail.SearchRequest(
         query=args.query,
@@ -198,7 +173,7 @@ def _content(args: argparse.Namespace, reg: dict[str, Any], scope: search.Scope,
         archived=_ARCHIVED[scope],
         regex=args.regex,
         days=args.days,
-        cwd=os.getcwd() if args.cwd else None,
+        within=slimetrail.Within(os.getcwd()) if args.cwd else None,
         limit=args.limit,
     )
     if sys.stderr.isatty():
