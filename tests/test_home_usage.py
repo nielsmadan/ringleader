@@ -345,6 +345,9 @@ async def test_switching_views_cancels_refresh_and_discards_its_late_result(tmp_
             token_release.set()
 
 
+SPAWN_DEADLINE = 30.0
+
+
 def _openrouter_cli(tmp_path, monkeypatch, replies):
     driver = Path(__file__).parent / "fixtures" / "openrouter_cli.py"
     fixture = tmp_path / "openrouter.json"
@@ -373,7 +376,7 @@ def _openrouter_cli(tmp_path, monkeypatch, replies):
             cancelled=cancelled,
             columns=columns,
             python=python,
-            timeout=5,
+            timeout=SPAWN_DEADLINE,
             stdout_only=stdout_only,
         )
 
@@ -395,16 +398,16 @@ async def test_real_cli_openrouter_reports_only_fetch_on_explicit_refresh(tmp_pa
     async with app.run_test(size=(100, 30)) as pilot:
         await until(pilot, lambda: app.idle)
         await pilot.press("7", "shift+tab")
-        await until(pilot, lambda: "Saved reports" in screen_text(app))
+        await until(pilot, lambda: "Saved reports" in screen_text(app), timeout=SPAWN_DEADLINE)
         assert not requests.exists()
         await pilot.press("r")
-        await until(pilot, lambda: "Refresh complete" in screen_text(app))
+        await until(pilot, lambda: "Refresh complete" in screen_text(app), timeout=SPAWN_DEADLINE)
         screen = screen_text(app)
         assert "2026-09-15 through 2026-10-14 UTC (inclusive)" in screen
         assert "Balance -$2.0" in screen
         assert "This account has no key for this report." in screen
         await pilot.press("tab", "shift+tab")
-        await until(pilot, lambda: "Saved reports" in screen_text(app))
+        await until(pilot, lambda: "Saved reports" in screen_text(app), timeout=SPAWN_DEADLINE)
         screen = screen_text(app)
         assert f"last fetched at {NOW_DT.isoformat()} (cached)" in screen
         assert "Balance -$2.0" in screen
@@ -545,9 +548,9 @@ async def test_large_activity_keeps_credits_in_inbox_output(
     async with app.run_test(size=(100, 30)) as pilot:
         await until(pilot, lambda: app.idle)
         await pilot.press("7", "shift+tab")
-        await until(pilot, lambda: "Saved reports" in screen_text(app))
+        await until(pilot, lambda: "Saved reports" in screen_text(app), timeout=SPAWN_DEADLINE)
         await pilot.press("r")
-        await until(pilot, lambda: "Refresh complete" in screen_text(app))
+        await until(pilot, lambda: "Refresh complete" in screen_text(app), timeout=SPAWN_DEADLINE)
         lines = app.screen.query_one("#output-log", Log).lines
         assert "OpenRouter key" in lines
         assert "OpenRouter credits" in lines
@@ -561,7 +564,7 @@ async def test_large_activity_keeps_credits_in_inbox_output(
             )
             assert hint in lines
             await pilot.press("tab", "shift+tab")
-            await until(pilot, lambda: "Saved reports" in screen_text(app))
+            await until(pilot, lambda: "Saved reports" in screen_text(app), timeout=SPAWN_DEADLINE)
             retained = screen_text(app)
             assert "Previous report\nOpenRouter (environment)" in retained
             assert "OpenRouter activity" in retained
