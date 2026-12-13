@@ -6,6 +6,22 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.7.0 - 2026-12-13
+
+### Features
+
+- Add launch profiles and accept current agents in conversion self-checks
+- Make hook setup respect hooklinesinker and loadout installs
+- Log every caught error when debug is on
+- Search session transcripts with slimetrail
+- Search transcripts from the resume picker
+
+### Fixes
+
+- Convert pi sessions with hidden context across compactions
+- Update slimetrail to 0.3.1
+- Update hooklinesinker to 1.6.0
+
 ## 0.6.0 - 2026-12-06
 
 ### Features
