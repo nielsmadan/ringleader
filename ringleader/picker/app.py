@@ -922,6 +922,8 @@ class PickerScreen(Screen[Choice | None]):
         self, app: App[Any], flight: _Flight, request: slimetrail.SearchRequest
     ) -> None:
         result = transcripts.run(self._transcript_search, request, flight.runner)
+        if flight.runner.killed:
+            return  # abandoned, and the app may be gone: call_from_thread would leak its coroutine
         try:
             app.call_from_thread(self._search_landed, flight, result)
         except (RuntimeError, CancelledError):
