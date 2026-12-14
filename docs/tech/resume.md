@@ -75,9 +75,9 @@ recovery silently falls through to the drifted directory.
 
 ### The picker (`picker/app.py`)
 
-The picker is a `PickerScreen`: `Header` / `Input#filter` / `Label#refresh-status` /
-`Label#columns` / `OptionList#rows` / `Label#empty` /
-`Footer`. `PickerApp` is a thin shell that pushes one on mount and exits with whatever it
+In name mode, `PickerScreen` shows `Header`, `Input#filter`, a refresh banner,
+`Label#columns`, `OptionList#rows` (or `Label#empty`), and `Footer`.
+`PickerApp` is a thin shell that pushes one on mount and exits with whatever it
 dismisses, so `rl resume` behaves as before; a host app can push the same screen, where `escape`
 dismisses `None` back to the screen below instead of quitting. The screen touches `self.app` only
 to notify, push modals and check that the app is running. Its row renderer is `_render_rows`, not
@@ -85,8 +85,9 @@ to notify, push modals and check that the app is running. Its row renderer is `_
 so tests reach the picker through the `PickerScreen` on `app.screen_stack`.
 The picker labels separate Last active (`mtime`, the source modification time) and Started
 (`startedAt`, the first recorded timestamp or source creation timestamp) columns. Unknown starts
-show `?`. A persistent refresh status distinguishes cached results, workspace results while the
-full scan runs, queued refreshes, completion, unavailable sources, and failure.
+show `?`. The non-focusable refresh banner shows an animated glyph while a scan is pending.
+The glyph changes even without color and stays still when Textual animations are disabled. The
+animation timer stops on success, partial results, or failure; the labeled outcome stays visible.
 Partial refreshes name the unavailable sources whose cached rows remain. Hosted pickers keep
 showing refresh progress until the inbox scan finishes.
 Source parser versions invalidate older caches once to populate start times.
@@ -98,9 +99,10 @@ failure; unavailable sources travel with the completed result.
 The result list holds Rich text options, avoiding a widget per match. It keeps every result,
 clips long rows with an ellipsis, and preserves the highlighted `(source, sessionId)` across
 filtering, scope changes and refreshes. Filtering is debounced: each input change restarts a
-`FILTER_DELAY` (120 ms) timer and only the last one renders, while `enter` and the scope keys
-apply the input's current text first, so a choice never lands on the previous query's rows. A
-render reuses three things: each thread's `Haystack` and each row's `Option` (its rendered text, per wall-clock minute) until a scan returns different threads (an identical rescan keeps them), held in one `_RowCache`, and one instance
+`FILTER_DELAY` (120 ms) timer and only the last one renders. Row navigation, scope changes,
+mode changes and `enter` run on the filter input's queue in keystroke order. On `enter` the
+picker applies the filter and captures the selected row, or in transcript mode decides whether
+to search, wait or resume. A render reuses three things: each thread's `Haystack` and each row's `Option` (its rendered text, per wall-clock minute) until a scan returns different threads (an identical rescan keeps them), held in one `_RowCache`, and one instance
 of each slug-keyed source from `resume.slug_sources()` for the whole drift check. When the ranked
 `(source, sessionId)` list, presence and the wall-clock minute are all unchanged, the option list is left
 alone. `scripts/benchmark_picker.py` measures result replacement on a fixed workload.
@@ -160,9 +162,9 @@ returns at once; `fork-here` confirms a running session and always asks a name (
 fork takes a title in every agent); `there`/`follow` go on to `_ask_agent` — a preset target skips
 the agent modal, a same-agent resume of a running session asks `ConfirmModal`, and a fork asks a
 name only where the agent `names_forks`. `resume.CONVERTING_AGENTS` copies
-`builtin_adapters().agents()` (a test pins the two) so the picker never imports the converter. `action_choose` is
-`@work(exclusive=True)`: with `--to` set no modal is pushed, so two fast `enter` presses would
-otherwise both dismiss the screen.
+`builtin_adapters().agents()` (a test pins the two) so the picker never imports the converter.
+The exclusive `_choose` worker takes the row captured at submission and handles dialogs and
+dismissal. The picker must still be the top screen before it can start or finalize a choice.
 
 `AgentChoice`, `agent_row_text`, `AgentModal` and `ConfirmModal` live in `tui/modals.py` (and are
 re-exported from `picker/app.py`) beside the other shared modals: `ChoiceModal[T]` (enter, digits
@@ -191,7 +193,8 @@ real time; `PickerApp`, `PickerScreen` and `InboxApp` all take it as `transcript
 
 One search runs at a time, as a `_Flight`: a `KillableRunner`, a ticker counting seconds in the
 status line, and a daemon thread running `transcripts.run`. Its answer reaches the screen through
-`call_from_thread`, and `_search_landed` drops it unless the flight is still `self._flight`.
+`call_from_thread`; `_search_landed` queues it behind submitted keys. `_complete_search` rechecks
+that the flight is still current, then publishes the result and its rows together.
 `_cancel_search` (a newer search, `ctrl+f`, leaving, unmount) kills the runner. When a search
 is abandoned rather than replaced and its flight began with no slimetrail index, it starts
 `slimetrail index` there and then (`settle=0`, on the UI thread), because a killed search never

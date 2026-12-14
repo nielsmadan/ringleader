@@ -234,8 +234,7 @@ class _HostedPicker(PickerScreen):
     def action_refresh(self) -> None:
         cast(InboxApp, self.app).rescan()
         if self._refreshing:
-            self._refresh_status = "Refreshing sessions… refresh queued"
-            self._show_refresh_status()
+            self._show_refresh_status("Refreshing sessions… refresh queued")
         else:
             self._start_refresh()
 
@@ -260,8 +259,7 @@ class _HostedPicker(PickerScreen):
             if isinstance(outcome, Done):
                 # presence is probed even when the scan fails, so it still counts
                 self._live_ids = outcome.value.live_ids
-            self._refresh_status = self._result_status(result)
-            self._show_refresh_status()
+            self._show_refresh_result(result)
             self._adopt(result.reg, None)
             return
 

@@ -32,11 +32,12 @@ from ringleader.sources.claude_code import ClaudeCodeSource
 from ringleader.sources.codex import CodexSource
 from ringleader.tui.modals import ChoiceModal, ForkNameModal
 from textual.app import App
+from textual.command import CommandPalette
 from textual.events import Key
 from textual.geometry import Region
 from textual.widgets import Input, Label, ListView, OptionList
 
-from tui_helpers import until
+from tui_helpers import send_key_burst, until
 
 CWD = "/work/repo"
 NOW = "2026-05-05T00:00:00+00:00"
@@ -317,6 +318,43 @@ async def test_enter_before_the_filter_settles_chooses_from_the_typed_query(tmp_
     assert app.return_value.thread["sessionId"] == "s1"
 
 
+@pytest.mark.parametrize(
+    ("keys", "selected"),
+    [
+        pytest.param((*"bravo", "enter"), "s1", id="filter-first"),
+        pytest.param((*"bravo", "enter", "x"), "s1", id="edit-after"),
+        pytest.param(("b", "ctrl+u", "enter"), "s0", id="clear-first"),
+        pytest.param(("down", "enter"), "s1", id="navigate-first"),
+        pytest.param(("enter", "down"), "s0", id="navigate-after"),
+    ],
+)
+async def test_enter_selects_in_key_order_during_a_refresh(tmp_path, keys, selected):
+    scan = threading.Event()
+    app = _app(tmp_path, target="codex", refresher=_gated_refresher(scan))
+    async with app.run_test() as pilot:
+        picker = _screen(app)
+        field = picker.query_one("#filter", Input)
+        try:
+            await until(pilot, lambda: picker.query_one("#refresh-spinner").is_on_screen)
+            await send_key_burst(app, field, *keys)
+            await until(pilot, lambda: app.return_value is not None, timeout=1.5)
+            assert app.return_value.thread["sessionId"] == selected
+        finally:
+            scan.set()
+
+
+async def test_queued_enter_does_not_open_a_resume_dialog_over_the_palette(tmp_path):
+    app = _app(tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(app, pilot)
+        picker = _screen(app)
+        await send_key_burst(app, picker.query_one("#filter", Input), "enter", "ctrl+p")
+        await pilot.pause()
+        assert isinstance(app.screen, CommandPalette)
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is picker, timeout=1.5)
+
+
 async def test_a_burst_of_keystrokes_filters_once_on_the_final_query(tmp_path, monkeypatch):
     queries = []
     rank = resume.rank
@@ -512,19 +550,38 @@ async def test_rows_are_ordered_most_recent_first_with_a_blank_query(tmp_path):
 # -- the instant open, and the scan that lands behind it ---------------------
 
 
-async def test_the_rows_render_from_disk_before_the_background_scan_lands(tmp_path):
+@pytest.mark.parametrize("size", [(80, 24), (36, 24)])
+async def test_refresh_banner_shows_progress_alongside_cached_rows_and_then_completion(
+    tmp_path, size
+):
     gate = threading.Event()
     app = _app(tmp_path, refresher=_gated_refresher(gate))
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        assert _ids(app) == ["s0", "s1"]
-        assert _screen(app).query_one("#rows", OptionList).option_count == 2
-        assert "showing cached results" in _rendered(
-            _screen(app).query_one("#refresh-status", Label)
-        )
-        gate.set()
+    async with app.run_test(size=size) as pilot:
+        picker = _screen(app)
+        banner = picker.query_one("#refresh-banner")
+        status = picker.query_one("#refresh-status", Label)
+        spinner = picker.query_one("#refresh-spinner")
+        rows = picker.query_one("#rows", OptionList)
+        try:
+            await until(pilot, lambda: spinner.is_on_screen)
+            assert banner.region.width == app.size.width
+            assert status.rich_style.bold
+            assert _rendered(status) == "Refreshing sessions… (cached)"
+            assert rows.option_count == 2
+            assert _ids(app) == ["s0", "s1"]
+            active_background = banner.styles.background
+            active_list = rows.region
+            first_frame = _rendered(spinner)
+            await until(pilot, lambda: _rendered(spinner) != first_frame)
+        finally:
+            gate.set()
         await _settle(app, pilot)
         assert _ids(app) == ["s0", "s1"]
+        assert _rendered(status) == "Sessions refreshed"
+        assert banner.styles.background != active_background
+        assert rows.region == active_list
+        assert not spinner.is_on_screen
+        assert spinner.auto_refresh is None
 
 
 async def test_the_scanned_registry_replaces_the_one_read_from_disk(tmp_path):
@@ -551,7 +608,8 @@ async def test_choosing_while_the_scan_is_still_running_exits_with_the_choice(tm
     gate = threading.Event()
     app = _app(tmp_path, refresher=_gated_refresher(gate))
     async with app.run_test() as pilot:
-        await pilot.pause()
+        spinner = _screen(app).query_one("#refresh-spinner")
+        await until(pilot, lambda: spinner.is_on_screen)
         await pilot.press("enter")
         await pilot.pause()
         await pilot.press("enter")
@@ -931,8 +989,8 @@ async def test_two_choices_dispatched_at_once_exit_the_app_once(tmp_path):
     )
     async with app.run_test() as pilot:
         await _settle(app, pilot)
-        _screen(app).action_choose()
-        _screen(app).action_choose()
+        _screen(app).action_submit()
+        _screen(app).action_submit()
         await pilot.pause()
         await app.workers.wait_for_complete()
     assert len(app.exits) == 1
@@ -1287,22 +1345,34 @@ def test_row_shows_unknown_start_for_old_registry():
     assert text[22:34].strip() == "?"
 
 
-async def test_default_refresh_reports_sources_that_still_use_cached_rows(tmp_path, monkeypatch):
-    path = _seed(tmp_path, _default_threads())
-    monkeypatch.setattr(
-        refresh,
-        "refresh_registry",
-        lambda path, now, **kwargs: refresh.Refreshed(
-            _scanned(path), None, frozenset({"opencode"})
-        ),
+async def test_partial_refresh_adopts_new_rows_alongside_cached_sources(tmp_path, monkeypatch):
+    cached = [*_default_threads(), _thread("cached", source="opencode")]
+    path = _seed(tmp_path, cached)
+    full = [*cached, _thread("newer", mtime="2026-04-04")]
+    gate = threading.Event()
+
+    def scan(path, now, **kwargs):
+        gate.wait(5)
+        return refresh.Refreshed(_scanned(path, full), None, frozenset({"opencode"}))
+
+    monkeypatch.setattr(refresh, "refresh_registry", scan)
+    app = PickerApp(
+        path,
+        CWD,
+        presence=frozenset,
+        workspace_refresher=lambda path, *_: refresh.Refreshed(_scanned(path), None),
     )
-    app = PickerApp(path, CWD, presence=frozenset)
     async with app.run_test() as pilot:
+        spinner = _screen(app).query_one("#refresh-spinner")
+        try:
+            await until(pilot, lambda: spinner.is_on_screen)
+            assert _ids(app) == ["s0", "s1", "cached"]
+        finally:
+            gate.set()
         await _settle(app, pilot)
-        assert _rendered(_screen(app).query_one("#refresh-status", Label)) == (
-            "Partially refreshed — cached sources: opencode"
-        )
-        assert _ids(app) == ["s0", "s1"]
+        assert _refresh_status(app) == "Partially refreshed — cached sources: opencode"
+        assert _ids(app) == ["newer", "s0", "s1", "cached"]
+        assert not spinner.is_on_screen
 
 
 @pytest.mark.parametrize("persist", [False, True])
@@ -1474,9 +1544,9 @@ async def test_workspace_results_arrive_before_the_full_scan(tmp_path, scope):
         try:
             await until(pilot, lambda: "fork" in _ids(app))
             await pilot.pause()
-            assert _refresh_status(app) == "Workspace results ready — refreshing all sessions…"
+            assert _refresh_status(app) == "Workspace ready — scanning all…"
             assert calls == [(CWD, scope is Scope.RECURSIVE)]
-            assert _screen(app)._refreshing
+            assert _screen(app).query_one("#refresh-spinner").is_on_screen
         finally:
             gate.set()
         await _settle(app, pilot)
@@ -1527,12 +1597,14 @@ async def test_refresh_requests_coalesce_without_overlapping_scans(tmp_path):
 
 async def test_full_refresh_failure_keeps_workspace_results_and_can_be_retried(tmp_path):
     calls = []
+    retry = threading.Event()
     local = [*_default_threads(), _thread("fork")]
 
     def full(path, now):
         calls.append(now)
         if len(calls) == 1:
             raise OSError("offline")
+        retry.wait(5)
         return _scanned(path, [*local, _thread("newer")]), None
 
     app = _app(
@@ -1544,14 +1616,21 @@ async def test_full_refresh_failure_keeps_workspace_results_and_can_be_retried(t
     )
     async with app.run_test() as pilot:
         await _settle(app, pilot)
+        spinner = _screen(app).query_one("#refresh-spinner")
         assert "fork" in _ids(app)
         assert _refresh_status(app) == (
             "Refresh failed — keeping displayed results; ctrl+r or F5 to retry"
         )
-        await pilot.press("ctrl+r")
+        assert not spinner.is_on_screen
+        try:
+            await pilot.press("ctrl+r")
+            await until(pilot, lambda: len(calls) == 2 and spinner.is_on_screen)
+        finally:
+            retry.set()
         await _settle(app, pilot)
         assert "newer" in _ids(app)
         assert _refresh_status(app) == "Sessions refreshed"
+        assert not spinner.is_on_screen
 
 
 async def test_workspace_failure_still_runs_the_full_refresh(tmp_path):

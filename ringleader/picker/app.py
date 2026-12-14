@@ -9,12 +9,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
+from time import monotonic
 from typing import Any, ClassVar, Literal, cast
 
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
+from textual.containers import Horizontal
+from textual.events import Key
 from textual.screen import Screen
 from textual.timer import Timer
 from textual.widgets import Footer, Header, Input, Label, OptionList, Static
@@ -69,7 +72,11 @@ __all__ = [
 ]
 
 FILTER_DELAY = 0.12
+_REFRESHING_CACHED = "Refreshing sessions… (cached)"
+_SPINNER_FRAMES = "|/-\\"
+_SPINNER_INTERVAL = 1 / 8
 
+type _RefreshPhase = Literal["refreshing", "complete", "partial", "failed"]
 type FullRefresher = Callable[[str, str], refresh.Refreshed]
 type WorkspaceRefresher = Callable[[str, str, str, bool], refresh.Refreshed]
 
@@ -396,6 +403,33 @@ async def ask_resume_choice(  # noqa: PLR0913 -- known is the picker's registry 
     )
 
 
+class _FilterInput(Input):
+    async def on_key(self, event: Key) -> None:
+        if event.is_printable:
+            return
+        # Run editing bindings before the input queue advances to the next key.
+        active = self.app.active_bindings.get(event.key)
+        if (
+            active
+            and active.node is self
+            and await self.app.run_action(active.binding.action, self)
+        ):
+            event.stop()
+            event.prevent_default()
+
+
+class _RefreshSpinner(Static):
+    def set_running(self, running: bool) -> None:
+        interval = _SPINNER_INTERVAL if running and self.app.animation_level != "none" else None
+        if self.auto_refresh != interval:
+            self.auto_refresh = interval
+
+    def render(self) -> str:
+        if self.app.animation_level == "none":
+            return "·"
+        return _SPINNER_FRAMES[int(monotonic() / _SPINNER_INTERVAL) % len(_SPINNER_FRAMES)]
+
+
 class PickerScreen(Screen[Choice | None]):
     """Pick a dormant session to resume, and the agent that resumes it. Dismisses with
     the choice; running it is the caller's job, once the terminal is back."""
@@ -403,6 +437,36 @@ class PickerScreen(Screen[Choice | None]):
     TITLE = "rl resume"
 
     DEFAULT_CSS = """
+    PickerScreen #refresh-banner {
+        height: auto;
+        padding: 0 1;
+        background: $primary-muted;
+    }
+    PickerScreen #refresh-banner.complete {
+        background: $success-muted;
+    }
+    PickerScreen #refresh-banner.partial {
+        background: $warning-muted;
+    }
+    PickerScreen #refresh-banner.failed {
+        background: $error-muted;
+    }
+    PickerScreen #refresh-status {
+        width: 1fr;
+        color: $text;
+        text-style: bold;
+    }
+    PickerScreen #refresh-spinner {
+        width: 1;
+        height: 1;
+        margin-right: 1;
+        color: $text;
+        text-style: bold;
+        display: none;
+    }
+    PickerScreen #refresh-banner.refreshing #refresh-spinner {
+        display: block;
+    }
     PickerScreen #rows {
         height: 1fr;
         text-wrap: nowrap;
@@ -433,10 +497,11 @@ class PickerScreen(Screen[Choice | None]):
         Binding("ctrl+a", "scope_all", "everywhere", priority=True),
         Binding("ctrl+t", "scope_recursive", "this tree", priority=True),
         Binding("ctrl+r,f5", "refresh", "refresh", priority=True),
-        Binding("ctrl+f", "transcripts_on", "transcripts", priority=True),
-        Binding("ctrl+f", "transcripts_off", "names", priority=True),
-        Binding("enter", "choose", "resume", priority=True),
-        Binding("enter", "search", "search", priority=True),
+        Binding("ctrl+f", "toggle_transcripts('on')", "transcripts", priority=True),
+        Binding("ctrl+f", "toggle_transcripts('off')", "names", priority=True),
+        Binding("enter", "submit('resume')", "resume", priority=True),
+        Binding("enter", "submit('search')", "search", priority=True),
+        Binding("enter", "submit", show=False, priority=True),
         Binding("escape", "leave", "quit"),
     ]
 
@@ -490,7 +555,7 @@ class PickerScreen(Screen[Choice | None]):
             self._workspace_refresher = workspace_refresher or self._workspace_refresh
         self._refreshing = False
         self._refresh_queued = False
-        self._refresh_status = "Refreshing sessions… showing cached results"
+        self._refresh_status = _REFRESHING_CACHED
         self._presence: Presence = presence or live_session_ids
         self._now: Clock = now or (lambda: datetime.now(UTC))
         self._reg: dict[str, Any] = registry.empty_registry()
@@ -500,8 +565,10 @@ class PickerScreen(Screen[Choice | None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Input(placeholder="filter…", id="filter")
-        yield Label("Refreshing sessions… showing cached results", id="refresh-status")
+        yield _FilterInput(placeholder="filter…", id="filter")
+        with Horizontal(id="refresh-banner", classes="refreshing"):
+            yield _RefreshSpinner(id="refresh-spinner")
+            yield Label(self._refresh_status, id="refresh-status", markup=False)
         yield Label("", id="search-status", markup=False)
         yield Label(f"{'Agent':<10}{'Last active':<12}{'Started':<12}Session", id="columns")
         yield OptionList(id="rows", compact=True)
@@ -565,16 +632,22 @@ class PickerScreen(Screen[Choice | None]):
         self._refreshing = True
         self._converge()
 
-    def _show_refresh_status(self) -> None:
+    def _show_refresh_status(
+        self, message: str | None = None, phase: _RefreshPhase = "refreshing"
+    ) -> None:
+        if message is not None:
+            self._refresh_status = message
         suffix = " · refresh queued" if self._refresh_queued else ""
+        phase = "refreshing" if self._refresh_queued else phase
+        self.query_one("#refresh-banner", Horizontal).set_classes(phase)
+        self.query_one(_RefreshSpinner).set_running(phase == "refreshing")
         self.query_one("#refresh-status", Label).update(self._refresh_status + suffix)
 
     @work
     async def _converge(self) -> None:
         try:
             while self._alive():
-                self._refresh_status = "Refreshing sessions… showing cached results"
-                self._show_refresh_status()
+                self._show_refresh_status(_REFRESHING_CACHED)
                 await self._receive_refresh()
                 if not self._refresh_queued:
                     return
@@ -604,8 +677,7 @@ class PickerScreen(Screen[Choice | None]):
                 if result.stage == "presence":
                     self._adopt_presence(result.running)
                     continue
-                self._refresh_status = self._result_status(result)
-                self._show_refresh_status()
+                self._show_refresh_result(result)
                 if result.error:
                     self.app.notify(
                         result.error, title="rl resume", severity="warning", markup=False
@@ -614,17 +686,20 @@ class PickerScreen(Screen[Choice | None]):
         finally:
             stopped.set()
 
-    def _result_status(self, result: RefreshResult) -> str:
+    def _show_refresh_result(self, result: RefreshResult) -> None:
+        self._show_refresh_status(*self._result_status(result))
+
+    @staticmethod
+    def _result_status(result: RefreshResult) -> tuple[str, _RefreshPhase]:
         if result.stage == "workspace":
-            status = "Workspace refresh failed" if result.error else "Workspace results ready"
-            return status + " — refreshing all sessions…"
-        if result.error:
-            return "Refresh failed — keeping displayed results; ctrl+r or F5 to retry"
+            status = "Workspace refresh failed" if result.error is not None else "Workspace ready"
+            return status + " — scanning all…", "refreshing"
+        if result.error is not None:
+            return "Refresh failed — keeping displayed results; ctrl+r or F5 to retry", "failed"
         if result.unavailable_sources:
-            return "Partially refreshed — cached sources: " + ", ".join(
-                sorted(result.unavailable_sources)
-            )
-        return "Sessions refreshed"
+            sources = ", ".join(sorted(result.unavailable_sources))
+            return f"Partially refreshed — cached sources: {sources}", "partial"
+        return "Sessions refreshed", "complete"
 
     def _refresh(
         self, results: SimpleQueue[RefreshResult], stopped: Event, recursive: bool
@@ -777,19 +852,20 @@ class PickerScreen(Screen[Choice | None]):
         filter_input = next(iter(self.query("#filter").results(Input)), None)
         return filter_input.value.strip() if filter_input is not None else ""
 
-    def _enter_action(self) -> transcripts.EnterAction:
-        return transcripts.enter_action(self._typed(), self._last, running=self._flight is not None)
+    def _enter_action(self, typed: str) -> transcripts.EnterAction:
+        if not self._content:
+            return "resume"
+        return transcripts.enter_action(typed, self._last, running=self._flight is not None)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "transcripts_on":
-            return not self._content
-        if action == "transcripts_off":
-            return self._content
-        if action in ("choose", "search"):
-            enter = self._enter_action() if self._content else "resume"
-            if action == "search":
-                return enter == "search"
-            return None if enter == "wait" else enter == "resume"
+        if action == "toggle_transcripts":
+            offered = "off" if self._content else "on"
+            return parameters == (offered,)
+        if action == "submit" and parameters:
+            enter = self._enter_action(self._typed())
+            if enter == "wait" and parameters == ("resume",):
+                return None
+            return parameters == (enter,)
         return True
 
     def _show_mode(self) -> None:
@@ -867,30 +943,22 @@ class PickerScreen(Screen[Choice | None]):
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         self._show_snippets()
 
-    async def action_transcripts_on(self) -> None:
-        await self._set_transcripts(True)
+    def action_toggle_transcripts(self, _footer_hint: str) -> None:
+        self.query_one(_FilterInput).call_later(self._toggle_transcripts)
 
-    async def action_transcripts_off(self) -> None:
-        await self._set_transcripts(False)
-
-    async def _set_transcripts(self, on: bool) -> None:
-        if on == self._content:
+    async def _toggle_transcripts(self) -> None:
+        if not self._accepts_input():
             return
-        self._content = on
+        self._content = not self._content
         self._cancel_search()
         self._last = None
         self._found = transcripts.Found()
         self._cache.shown = None
         self._show_mode()
         self._show_snippets()
-        if self._content and self._typed():
-            self._start_search(self._typed())
-        await self._apply_filter()
-
-    def action_search(self) -> None:
-        query = self._typed() or self._last_query
-        if self._content and query:
+        if self._content and (query := self._typed()):
             self._start_search(query)
+        await self._apply_filter()
 
     def _start_search(self, query: str) -> None:
         self._cancel_search(abandon=False)
@@ -928,11 +996,15 @@ class PickerScreen(Screen[Choice | None]):
             return  # the picker closed while slimetrail ran
 
     def _search_landed(self, flight: _Flight, result: slimetrail.SearchOutcome | str) -> None:
+        if flight is self._flight and self._alive():
+            self.query_one(_FilterInput).call_later(self._complete_search, flight, result)
+
+    def _complete_search(self, flight: _Flight, result: slimetrail.SearchOutcome | str) -> None:
         if flight is not self._flight or not self._alive():
             return
         self._stop_search()
         self._last = transcripts.Searched(flight.query, result)
-        self.call_next(self._render_rows)
+        self._render_transcript_rows()
         self.refresh_bindings()
 
     def _stop_search(self) -> None:
@@ -976,26 +1048,30 @@ class PickerScreen(Screen[Choice | None]):
     # -- cursor movement ---------------------------------------------------
 
     def action_cursor_down(self) -> None:
-        rows = self._list_view()
-        if rows.option_count:
-            rows.highlighted = 0 if rows.highlighted is None else rows.highlighted + 1
+        self.query_one(_FilterInput).call_later(self._move_cursor, 1)
 
     def action_cursor_up(self) -> None:
+        self.query_one(_FilterInput).call_later(self._move_cursor, -1)
+
+    def _move_cursor(self, offset: int) -> None:
+        if not self._accepts_input():
+            return
         rows = self._list_view()
         if rows.option_count:
-            rows.highlighted = (
-                rows.option_count - 1 if rows.highlighted is None else rows.highlighted - 1
-            )
+            edge = 0 if offset > 0 else rows.option_count - 1
+            rows.highlighted = edge if rows.highlighted is None else rows.highlighted + offset
 
     # -- scope -------------------------------------------------------------
 
-    async def action_scope_all(self) -> None:
-        await self._set_scope(Scope.ALL)
+    def action_scope_all(self) -> None:
+        self.query_one(_FilterInput).call_later(self._set_scope, Scope.ALL)
 
-    async def action_scope_recursive(self) -> None:
-        await self._set_scope(Scope.RECURSIVE)
+    def action_scope_recursive(self) -> None:
+        self.query_one(_FilterInput).call_later(self._set_scope, Scope.RECURSIVE)
 
     async def _set_scope(self, scope: Scope) -> None:
+        if not self._accepts_input():
+            return
         changed = scope is not self._scope
         self._scope = scope
         query = self._typed() or self._last_query
@@ -1011,15 +1087,28 @@ class PickerScreen(Screen[Choice | None]):
             return None
         return self._rows[index]
 
+    def _accepts_input(self) -> bool:
+        return self._alive() and self.app.screen is self
+
+    def action_submit(self, _footer_hint: str | None = None) -> None:
+        self.query_one(_FilterInput).call_later(self._submit)
+
+    async def _submit(self) -> None:
+        if not self._accepts_input():
+            return
+        typed = self._typed()
+        match self._enter_action(typed):
+            case "search":
+                self._start_search(typed or self._last_query)
+            case "resume":
+                if not self._content:
+                    await self._apply_filter()
+                if (thread := self._current()) is not None:
+                    self._choose(thread)
+
     @work(exclusive=True, group="choose")
-    async def action_choose(self) -> None:
-        if self._content:
-            if self._enter_action() != "resume":
-                return
-        else:
-            await self._apply_filter()
-        thread = self._current()
-        if thread is None:
+    async def _choose(self, thread: dict[str, Any]) -> None:
+        if not self._accepts_input():
             return
         threads = (
             tuple(cast(list[dict[str, Any]], self._reg.get("threads") or []))
@@ -1038,7 +1127,7 @@ class PickerScreen(Screen[Choice | None]):
             shell_wrapped=self._shell_wrapped,
             launchers=self._launchers,
         )
-        if choice is not None and self._alive():
+        if choice is not None and self._accepts_input():
             self._cancel_search()
             self.dismiss(choice)
 

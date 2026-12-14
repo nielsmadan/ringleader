@@ -27,9 +27,9 @@ from ringleader.slimetrail import SearchOutcome
 from ringleader.tui.modals import ConfirmModal, SnoozeModal
 from ringleader.tui.snapshot import screen_text
 from scripts.tui_shot import settle_inbox
-from textual.widgets import Label, OptionList, Static
+from textual.widgets import Input, Label, OptionList, Static
 
-from tui_helpers import drawn_text, until
+from tui_helpers import drawn_text, send_key_burst, until
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 NOW = NOW_DT.isoformat()
@@ -186,25 +186,33 @@ async def test_a_scan_older_than_the_adopted_snapshot_is_dropped_for_a_reload(tm
         assert app.state.snapshot.reg.get("marker") is None
 
 
-async def test_three_opens_the_hosted_picker_and_choosing_exits_with_a_resume_intent(tmp_path):
-    path = _write(tmp_path / "registry.json", _thread("a", days=2))
+async def test_three_opens_the_hosted_picker_and_enter_resumes_during_the_scan(tmp_path):
+    path = _write(
+        tmp_path / "registry.json",
+        _thread("a", days=2, title="alpha"),
+        _thread("b", days=3, title="bravo"),
+    )
     gate = Gate()
-    gate.release.set()
     app = _app(path, refresher=gate, cwd="/w/a")
     async with app.run_test(size=(100, 30)) as pilot:
-        await until(pilot, lambda: app.idle)
-        await pilot.press("3")
-        await until(pilot, lambda: isinstance(app.screen, PickerScreen))
-        await until(pilot, lambda: app.screen.query_one("#rows", OptionList).option_count == 1)
-        assert "esc back" in screen_text(app)
-        await pilot.press("enter")
-        await until(pilot, lambda: "resume with which agent?" in screen_text(app))
-        await pilot.press("enter")
-        await until(pilot, lambda: _exited(app))
+        try:
+            await pilot.press("3")
+            await until(pilot, lambda: isinstance(app.screen, PickerScreen))
+            picker = app.screen
+            await until(pilot, lambda: picker.query_one("#refresh-spinner").is_on_screen)
+            assert picker.query_one("#rows", OptionList).option_count == 2
+            assert "esc back" in screen_text(app)
+            await send_key_burst(app, picker.query_one("#filter", Input), *"bravo", "enter")
+            await until(pilot, lambda: "resume with which agent?" in screen_text(app))
+            await pilot.press("enter")
+            await until(pilot, lambda: _exited(app))
+            assert app.scans.running
+        finally:
+            gate.release.set()
     assert gate.calls == 1
     assert isinstance(app.return_value, ResumeIntent)
     assert (app.return_value.choice.thread["sessionId"], app.return_value.choice.target) == (
-        "a",
+        "b",
         "claude-code",
     )
 
@@ -718,17 +726,13 @@ async def test_hosted_picker_tracks_a_pending_scan_until_it_finishes(tmp_path):
         try:
             await pilot.press("3")
             await until(pilot, lambda: isinstance(app.screen, PickerScreen))
-            assert str(app.screen.query_one("#refresh-status", Label).render()) == (
-                "Refreshing sessions… showing cached results"
-            )
+            spinner = app.screen.query_one("#refresh-spinner")
+            await until(pilot, lambda: spinner.is_on_screen)
+            status = app.screen.query_one("#refresh-status", Label)
+            assert str(status.render()) == "Refreshing sessions… (cached)"
             gate.release.set()
-            await until(
-                pilot,
-                lambda: (
-                    str(app.screen.query_one("#refresh-status", Label).render())
-                    == "Sessions refreshed"
-                ),
-            )
+            await until(pilot, lambda: str(status.render()) == "Sessions refreshed")
+            await until(pilot, lambda: not spinner.is_on_screen)
         finally:
             gate.release.set()
 
@@ -844,25 +848,35 @@ async def test_hosted_picker_reports_a_failed_inbox_scan(tmp_path):
             ),
         )
         assert app.screen.query_one("#rows", OptionList).option_count == 1
+        await until(pilot, lambda: not app.screen.query_one("#refresh-spinner").is_on_screen)
 
 
-async def test_hosted_picker_reports_unavailable_sources(tmp_path):
-    path = _write(tmp_path / "registry.json", _thread("a"))
+async def test_hosted_picker_adopts_partial_results_after_opening_on_cached_rows(tmp_path):
+    cached = _thread("cached", source="opencode", days=3)
+    path = _write(tmp_path / "registry.json", cached)
+    gate = Gate(result={**registry.load_registry(path), "threads": [cached, _thread("new")]})
     app = _app(path)
-    app.scans._full_refresher = lambda path, now: refresh.Refreshed(
-        registry.load_registry(path), None, frozenset({"opencode"})
-    )
+
+    def scan(path, now):
+        reg, note = gate(path, now)
+        return refresh.Refreshed(reg, note, frozenset({"opencode"}))
+
+    app.scans._full_refresher = scan
     async with app.run_test(size=(100, 30)) as pilot:
-        await until(pilot, lambda: app.idle)
-        await pilot.press("3")
-        await until(pilot, lambda: isinstance(app.screen, PickerScreen))
-        await until(
-            pilot,
-            lambda: (
-                str(app.screen.query_one("#refresh-status", Label).render())
-                == "Partially refreshed — cached sources: opencode"
-            ),
+        try:
+            await pilot.press("3")
+            await until(pilot, lambda: isinstance(app.screen, PickerScreen))
+            picker = app.screen
+            spinner = picker.query_one("#refresh-spinner")
+            await until(pilot, lambda: spinner.is_on_screen)
+            assert [t["sessionId"] for t in picker._rows] == ["cached"]
+        finally:
+            gate.release.set()
+        await until(pilot, lambda: not spinner.is_on_screen)
+        assert str(picker.query_one("#refresh-status", Label).render()) == (
+            "Partially refreshed — cached sources: opencode"
         )
+        assert [t["sessionId"] for t in picker._rows] == ["new", "cached"]
 
 
 async def test_hosted_failed_presence_refresh_clears_previous_badges(tmp_path):
@@ -926,8 +940,9 @@ async def test_hosted_refresh_waits_for_a_new_scan(tmp_path, key, read_only):
             await pilot.press(key)
             await until(pilot, lambda: gate.calls == 2)
             assert [t["sessionId"] for t in picker._rows] == ["a"]
+            await until(pilot, lambda: picker.query_one("#refresh-spinner").is_on_screen)
             assert str(picker.query_one("#refresh-status", Label).render()) == (
-                "Refreshing sessions… showing cached results"
+                "Refreshing sessions… (cached)"
             )
         finally:
             gate.release.set()

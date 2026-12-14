@@ -134,9 +134,12 @@ would self-verify; the fork's argv does not exist until it is published.
 
 ## Refreshing the picker
 
-The picker shows cached sessions immediately, then refreshes this workspace before scanning
-all sources. Its status line shows when workspace results are ready and when the full scan
-finishes. Sources without scoped discovery join in the full scan.
+The picker shows cached sessions immediately, so you can filter and resume them while it
+refreshes. A banner above the list shows progress with a spinner, then stays visible with the
+result. A partial refresh names the sources whose cached sessions are still shown.
+
+The standalone picker refreshes this workspace before scanning all sources. The banner tells
+you when workspace results are ready. Sources without scoped discovery join in the full scan.
 
 Press `ctrl+r` or `F5` to discover new sessions without reopening the picker. Repeated presses
 during a refresh queue one more pass. The filter, scope and highlighted session are preserved.
@@ -152,10 +155,11 @@ that finds nothing, in the picker or on the command line, points at this search.
 In transcript mode `enter` searches when the text differs from the last search, or when the
 last one failed (with the input cleared, it retries the failed text); otherwise it resumes the
 highlighted row. Typing does not search, because one search reads the bundled slimetrail's
-index and takes seconds. While it runs the status line counts the seconds and `enter` waits. A
-newer search, `ctrl+f`, or leaving the picker stops it. The first search on a machine without
-slimetrail's index says it can take minutes; giving it up with `ctrl+f` or by leaving still
-starts the index building, and a search that runs out of time does the same.
+index and takes seconds. While it runs the status line counts the seconds; pressing `enter`
+again without changing the query waits for that search. A newer search, `ctrl+f`, or leaving
+the picker stops it. The first search on a machine without slimetrail's index says it can take
+minutes; giving it up with `ctrl+f` or by leaving still starts the index building, and a search
+that runs out of time does the same.
 
 Rows are the live sessions in scope that matched, newest first, each with its match count. The
 pane under the list shows the highlighted session's snippets with every occurrence of the

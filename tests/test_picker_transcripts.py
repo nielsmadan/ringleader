@@ -1,3 +1,4 @@
+import asyncio
 import dataclasses
 import json
 import threading
@@ -23,7 +24,7 @@ from textual.app import App
 from textual.geometry import Region
 from textual.widgets import Input, Label, OptionList, Static
 
-from tui_helpers import until
+from tui_helpers import send_key_burst, until
 
 CWD = "/work/repo"
 SCANNED = "2026-05-05T12:00:00+00:00"
@@ -302,10 +303,14 @@ async def test_transcript_mode_with_nothing_typed_says_how_to_search(tmp_path):
     assert search.requests == []
 
 
-async def test_enter_resumes_the_highlighted_hit_once_its_search_has_landed(tmp_path):
+@pytest.mark.parametrize("focus_rows", [False, True])
+async def test_enter_resumes_the_highlighted_hit_once_its_search_has_landed(tmp_path, focus_rows):
     app = _app(tmp_path, FakeSearch(TWO), query="flaky", content=True, target="codex")
     async with app.run_test() as pilot:
         await until(pilot, lambda: _ids(app) == ["s1", "s0"])
+        if focus_rows:
+            await pilot.press("tab")
+            assert isinstance(app.focused, OptionList)
         await pilot.press("down", "enter")
     assert app.return_value.thread["sessionId"] == "s0"
 
@@ -325,6 +330,92 @@ async def test_enter_after_editing_the_query_searches_again_instead_of_resuming(
         assert app.is_running
         assert [r.query for r in search.requests] == ["flaky", "flaky tests"]
         assert search.requests[1].within == slimetrail.Within(CWD, "subtree")
+
+
+@pytest.mark.parametrize("running", [False, True])
+async def test_enter_searches_for_the_query_submitted_in_a_key_burst(tmp_path, running):
+    search = FakeSearch({**TWO, "flaky tests": _outcome(_hit("s2"))})
+    gate = search.hold("flaky") if running else None
+    app = _app(tmp_path, search, query="flaky", content=True, scope=Scope.RECURSIVE)
+    async with app.run_test() as pilot:
+        try:
+            if running:
+                await until(pilot, lambda: _enter(app) == ("resume", False))
+            else:
+                await until(pilot, lambda: _ids(app) == ["s1", "s0"])
+            field = _screen(app).query_one("#filter", Input)
+            await send_key_burst(app, field, "space", *"tests", "enter", "x")
+            await until(pilot, lambda: _ids(app) == ["s2"], timeout=1.5)
+            assert [r.query for r in search.requests] == ["flaky", "flaky tests"]
+            assert field.value == "flaky testsx"
+        finally:
+            if gate is not None:
+                gate.set()
+
+
+async def test_enter_before_toggling_modes_submits_in_name_mode(tmp_path):
+    app = _app(tmp_path, FakeSearch(TWO), query="bravo", target="codex")
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: _ids(app) == ["s1"])
+        field = _screen(app).query_one("#filter", Input)
+        await send_key_burst(app, field, "enter", "ctrl+f")
+        await until(pilot, lambda: app.return_value is not None, timeout=1.5)
+    assert app.return_value.thread["sessionId"] == "s1"
+
+
+async def test_switching_to_transcripts_uses_text_already_typed(tmp_path):
+    search = FakeSearch(TWO)
+    app = _app(tmp_path, search)
+    async with app.run_test() as pilot:
+        field = _screen(app).query_one("#filter", Input)
+        await send_key_burst(app, field, *"flaky", "ctrl+f")
+        await until(pilot, lambda: _ids(app) == ["s1", "s0"], timeout=1.5)
+        assert [r.query for r in search.requests] == ["flaky"]
+
+
+async def test_enter_before_widening_scope_cannot_select_a_row_outside_it(tmp_path):
+    app = _app(tmp_path, FakeSearch(TWO), query="charlie", target="codex")
+    async with app.run_test() as pilot:
+        picker = _screen(app)
+        await until(pilot, lambda: picker.query_one("#empty", Label).display)
+        await send_key_burst(app, picker.query_one("#filter", Input), "enter", "ctrl+t")
+        await until(pilot, lambda: _ids(app) == ["s2"], timeout=1.5)
+        await pilot.pause()
+        assert app.screen is picker
+        await pilot.press("enter")
+    assert app.return_value.thread["sessionId"] == "s2"
+
+
+async def test_a_search_landing_behind_enter_does_not_resume_a_hit(tmp_path, monkeypatch):
+    search = FakeSearch(TWO)
+    gate = search.hold("flaky")
+    app = _app(tmp_path, search, query="flaky", content=True, target="codex")
+    async with app.run_test() as pilot:
+        picker = _screen(app)
+        delivered = asyncio.Event()
+        land = picker._search_landed
+
+        def record_landing(flight, result):
+            land(flight, result)
+            picker.call_later(delivered.set)
+
+        async def finish_search():
+            gate.set()
+            await asyncio.wait_for(delivered.wait(), timeout=2)
+
+        monkeypatch.setattr(picker, "_search_landed", record_landing)
+        try:
+            await until(pilot, lambda: _enter(app) == ("resume", False))
+            await send_key_burst(
+                app, picker.query_one("#filter", Input), "enter", before_release=finish_search
+            )
+            await until(pilot, lambda: _ids(app) == ["s1", "s0"], timeout=1.5)
+            await pilot.pause()
+            assert app.screen is picker
+            await pilot.press("down", "enter")
+        finally:
+            gate.set()
+    assert app.return_value.thread["sessionId"] == "s0"
 
 
 async def test_a_running_search_counts_the_seconds_and_enter_waits_for_it(tmp_path):
