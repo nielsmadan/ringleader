@@ -302,7 +302,7 @@ def test_the_picker_path_falls_back_to_the_registry_on_disk_for_its_thread_list(
 
 @pytest.mark.parametrize("target", sorted(HANDOFF_PREFIX))
 def test_a_handoff_launches_the_target_agent_with_a_prompt_naming_the_transcript(tmp_path, target):
-    reg = _registry(tmp_path, _session(tmp_path, "aaa111"))
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111", title=None))
     runner = Runner()
 
     assert _run(["aaa111", "--to", target, "--markdown", "--registry", reg], runner=runner) == 0
@@ -787,12 +787,33 @@ def test_a_handoff_prompt_names_the_agent_the_session_came_from(tmp_path):
 
 
 def test_a_handoff_to_claude_launches_claude_with_the_prompt_as_its_only_argument(tmp_path):
-    reg = _registry(tmp_path, _session(tmp_path, "aaa111", source="codex"))
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111", source="codex", title=None))
     runner = Runner()
 
     assert _run(["aaa111", "--to", "claude", "--markdown", "--registry", reg], runner=runner) == 0
     assert runner.argv[0] == "claude"
     assert len(runner.argv) == 2
+    assert str(_handoffs()[0]) in runner.argv[-1]
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "expected_prefix"),
+    [
+        ("codex", "claude", ("claude", "--name", "foo-bar-claude")),
+        ("claude-code", "pi", ("pi", "--name", "foo-bar-pi", "--")),
+        ("claude-code", "codex", ("codex",)),
+        ("claude-code", "opencode", ("opencode", "--prompt")),
+    ],
+)
+def test_a_handoff_of_a_named_session_appends_the_target_agent_name(
+    tmp_path, source, target, expected_prefix
+):
+    reg = _registry(tmp_path, _session(tmp_path, "aaa111", source=source, title="foo-bar"))
+    runner = Runner()
+
+    assert _run(["aaa111", "--to", target, "--markdown", "--registry", reg], runner=runner) == 0
+    assert runner.argv[: len(expected_prefix)] == expected_prefix
+    assert len(runner.argv) == len(expected_prefix) + 1
     assert str(_handoffs()[0]) in runner.argv[-1]
 
 
@@ -802,8 +823,13 @@ def test_a_handoff_prompt_carries_a_hostile_session_name_through_verbatim(tmp_pa
     runner = Runner()
 
     assert _run(["aaa111", "--to", "pi", "--markdown", "--registry", reg], runner=runner) == 0
-    assert runner.argv[:2] == ("pi", "--")
-    assert len(runner.argv) == 3
+    assert runner.argv[:4] == (
+        "pi",
+        "--name",
+        'we"re; rm -rf $HOME `id` second line-pi',
+        "--",
+    )
+    assert len(runner.argv) == 5
     assert 'we"re; rm -rf $HOME `id`' in runner.argv[-1]
     assert "second line" in runner.argv[-1]
 
@@ -2334,6 +2360,29 @@ def test_to_picks_the_agent_that_starts_from_the_digest(tmp_path):
     assert f"Read {digest}" in runner.argv[-1]
 
 
+def test_a_named_digest_resumed_in_another_agent_appends_the_target_agent_name(tmp_path):
+    record, digest = _compacted(tmp_path)
+    record["thread"]["title"] = "foo-bar"
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--to", "pi", "--registry", reg], runner=runner) == 0
+    assert runner.argv[:4] == ("pi", "--name", "foo-bar-pi", "--")
+    assert f"Read {digest}" in runner.argv[-1]
+
+
+def test_a_named_digest_resumed_in_its_own_agent_omits_the_agent_suffix(tmp_path):
+    record, digest = _compacted(tmp_path)
+    record["thread"]["title"] = "foo-bar"
+    reg = _registry(tmp_path, archived=[record])
+    runner = Runner()
+
+    assert _run(["zzz999", "--registry", reg], runner=runner) == 0
+    assert runner.argv[0] == "claude"
+    assert len(runner.argv) == 2
+    assert f"Read {digest}" in runner.argv[-1]
+
+
 def test_a_compacted_session_without_a_thread_starts_in_the_current_directory(
     tmp_path, monkeypatch, capsys
 ):
@@ -2497,7 +2546,7 @@ def test_a_markdown_handoff_to_a_launcher_keeps_the_prompt_last(tmp_path, pix):
     runner = Runner()
 
     assert _run(["aaa111", "--to", "pix", "--markdown", "--registry", reg], runner=runner) == 0
-    assert runner.argv[:6] == ("pi", *PIX_ARGS, "--")
+    assert runner.argv[:8] == ("pi", *PIX_ARGS, "--name", "session aaa111-pi", "--")
     assert str(_handoffs()[0]) in runner.argv[-1]
 
 
@@ -2587,5 +2636,5 @@ def test_a_markdown_handoff_to_a_claude_launcher_keeps_the_prompt_last(tmp_path)
     runner = Runner()
 
     assert _run(["aaa111", "--to", "cl-opus", "--markdown", "--registry", reg], runner=runner) == 0
-    assert runner.argv[:3] == ("claude", "--model", "opus")
-    assert str(_handoffs()[0]) in runner.argv[3]
+    assert runner.argv[:5] == ("claude", "--model", "opus", "--name", "session aaa111-claude")
+    assert str(_handoffs()[0]) in runner.argv[5]

@@ -19,6 +19,7 @@ from .. import (
     export,
     gitinfo,
     launchers,
+    naming,
     paths,
     refresh,
     registry,
@@ -34,7 +35,7 @@ from ..compaction import apply as compaction
 from ..launch import Runner, exec_agent
 from ..presence import PresenceClient
 from ..resume import Placement, Scope, SessionAction
-from ..sources.base import NormalizedSession, SessionLaunchingSource
+from ..sources.base import LaunchNamingSource, NormalizedSession, SessionLaunchingSource
 from ..stateio import atomic_write_text
 from . import default_registry
 
@@ -547,6 +548,23 @@ def _digest_prompt(thread: dict[str, Any], path: Path) -> str:
     )
 
 
+def _handoff_argv(
+    src: SessionLaunchingSource,
+    thread: dict[str, Any],
+    prompt: str,
+) -> tuple[str, ...]:
+    name = naming.cross_agent_name(
+        naming.session_name(thread), source=source_of(thread), target=src.name
+    )
+    if (
+        name
+        and isinstance(src, LaunchNamingSource)
+        and scanner.supports(src, "names_launches", LaunchNamingSource)
+    ):
+        return src.named_launch_argv(name, prompt=prompt)
+    return src.launch_argv(prompt)
+
+
 def _digest_plan(pick: _Pick, digest: Path, target_source: str, here: str) -> _Plan:
     thread = pick.thread
     src = _launchable(target_source)
@@ -563,7 +581,7 @@ def _digest_plan(pick: _Pick, digest: Path, target_source: str, here: str) -> _P
             f" — starting in {here}",
             file=sys.stderr,
         )
-    argv = tuple(src.launch_argv(_digest_prompt(thread, digest)))
+    argv = _handoff_argv(src, thread, _digest_prompt(thread, digest))
     return _Plan(thread, argv, cwd=cwd, transcript=None, confirmed=True, target=target_source)
 
 
@@ -638,7 +656,7 @@ def _plan(pick: _Pick, target_source: str, here: str) -> _Plan:
     if pick.action != "resume":
         raise _Abort("native fork requires the session's original agent")
     path = _handoff_path(session_id)
-    argv = tuple(src.launch_argv(_prompt(thread, path)))
+    argv = _handoff_argv(src, thread, _prompt(thread, path))
     return _Plan(
         thread,
         argv,

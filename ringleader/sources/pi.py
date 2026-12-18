@@ -207,6 +207,7 @@ class PiSource:
                 "launches_sessions",
                 "forks_sessions",
                 "names_forks",
+                "names_launches",
                 "relocates_workspace",
             }
         )
@@ -233,6 +234,11 @@ class PiSource:
             return ("pi",)
         # without the terminator pi reads a leading `-` as a flag
         return ("pi", "--", prompt)
+
+    def named_launch_argv(self, name: str, *, prompt: str | None = None) -> tuple[str, ...]:
+        if prompt is None:
+            return ("pi", "--name", name)
+        return ("pi", "--name", name, "--", prompt)
 
     def storage_for(self, cwd: str) -> Path:
         return self.sessions_dir / pi_slug(_physical(cwd))

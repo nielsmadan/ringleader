@@ -41,7 +41,7 @@ from .operations import (
     encode,
     fsync_directory,
 )
-from .snapshot import TransformOptions
+from .snapshot import SourceSnapshot, TransformOptions
 
 
 @dataclass(frozen=True)
@@ -198,9 +198,12 @@ class ConversionService:
         prepared = self.prepare(request)
         return self.preview(prepared) if dry_run else self.publish(prepared)
 
-    def prepare(self, request: ConversionRequest) -> PreparedConversion:
+    def prepare(
+        self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
+    ) -> PreparedConversion:
         source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
-        snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
+        if snapshot is None:
+            snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
         if snapshot.conversation.source != source.identity:
             raise PreservationError("Source snapshot identity disagrees with selection")
         options = TransformOptions(
@@ -350,9 +353,14 @@ class ConversionService:
             return "pending"
         return self._result(operation, artifacts, reused=True).lifecycle
 
-    def reusable(self, request: ConversionRequest) -> ConversionResult | None:
+    def reusable(
+        self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
+    ) -> ConversionResult | None:
         source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
-        snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
+        if snapshot is None:
+            snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
+        if snapshot.conversation.source != source.identity:
+            raise PreservationError("Source snapshot identity disagrees with selection")
         options = TransformOptions(
             compact=request.compact, portable_version=PORTABLE_TRANSFORM_VERSION
         )

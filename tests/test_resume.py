@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from ringleader import resume
+from ringleader import naming, resume
 from ringleader.portability.adapters import builtin_adapters
 from ringleader.resume import Scope
 
@@ -622,6 +622,60 @@ def test_fork_name_counts_up_from_the_name_it_forks(name, taken, expected):
 )
 def test_a_launch_directory_is_elsewhere_only_when_it_names_another_place(launch, cwd, elsewhere):
     assert resume.launched_elsewhere(launch, cwd) is elsewhere
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "target", "expected"),
+    [
+        ("foo-bar", "pi", "claude-code", "foo-bar-claude"),
+        ("foo-bar", "pi", "claude", "foo-bar-claude"),
+        ("foo-bar", "claude-code", "codex", "foo-bar-codex"),
+        ("foo-bar", "claude-code", "pi", "foo-bar-pi"),
+        ("  foo-bar  ", "pi", "claude-code", "foo-bar-claude"),
+        ("foo-bar", "claude-code", "claude", None),
+        ("foo-bar", "pi", "pi", None),
+        (None, "pi", "claude-code", None),
+        ("", "pi", "claude-code", None),
+        ("   ", "pi", "claude-code", None),
+    ],
+)
+def test_cross_agent_name_appends_the_target_agent_when_named(name, source, target, expected):
+    assert naming.cross_agent_name(name, source=source, target=target) == expected
+
+
+def test_session_name_returns_none_for_unnamed_threads():
+    assert naming.session_name(_thread("s1", title=None, suggestedName=None, aiTitle=None)) is None
+    assert naming.session_name(_thread("s1", title="foo-bar")) == "foo-bar"
+    assert naming.session_name(_thread("s1", title=None, suggestedName="foo-bar")) == "foo-bar"
+    assert naming.session_name(_thread("s1", title=None, aiTitle="foo-bar")) == "foo-bar"
+
+
+@pytest.mark.parametrize(
+    ("fields", "transcript_title", "expected"),
+    [
+        ({"title": "foo-bar"}, "foo-bar", "foo-bar-claude"),
+        ({"title": "stale-name"}, "fresh-name", "fresh-name-claude"),
+        ({"title": "foo-bar", "aiTitle": "auto title"}, "auto title", "foo-bar-claude"),
+        (
+            {"title": None, "suggestedName": "foo-bar", "aiTitle": "auto title"},
+            "auto title",
+            "foo-bar-claude",
+        ),
+        ({"title": "stale-name", "aiTitle": "auto title"}, "fresh-name", "fresh-name-claude"),
+        ({"title": None, "suggestedName": "foo-bar"}, None, "foo-bar-claude"),
+        ({"title": None, "suggestedName": None, "aiTitle": None}, None, None),
+    ],
+)
+def test_resumed_session_name_resolves_transcript_and_registry_precedence(
+    fields, transcript_title, expected
+):
+    thread = _thread("s1", **fields)
+    assert (
+        naming.resumed_session_name(
+            thread, source="pi", target="claude-code", transcript_title=transcript_title
+        )
+        == expected
+    )
 
 
 def test_the_converting_agents_are_the_ones_with_a_portability_adapter():

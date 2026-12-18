@@ -39,6 +39,8 @@ The core. See `docs/tech/sources.md` for the protocol and every capability.
   - `names_forks`: the fork command accepts a session name (`ForkNamingSource.named_fork_argv`).
     Without it, forks launch unnamed and the picker skips the naming step (Codex, Droid,
     OpenCode).
+  - `names_launches`: a fresh launch accepts a session name (`LaunchNamingSource.named_launch_argv`).
+    Used by cross-agent Markdown and digest handoffs for named sessions (Claude Code, Pi).
   - `filesystem_lifecycle`: sessions are movable files, so archive, delete and prune apply.
     Leave it off for a database the agent owns (OpenCode).
   - `companion_files`: sidecars that must travel with the transcript. `companion_destination`

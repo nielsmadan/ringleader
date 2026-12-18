@@ -86,6 +86,7 @@ Each is `@runtime_checkable`. Protocols with a named capability require both the
 | `SessionLaunchingSource` | `launches_sessions` | `resume_argv()`, `fork_argv()`, `launch_argv()` |
 | `SessionLaunchingSource` | `forks_sessions` | the same protocol; the string alone says `fork_argv()` works |
 | `ForkNamingSource` | `names_forks` | `named_fork_argv()` — a fork the agent names as it creates it; only with `forks_sessions` |
+| `LaunchNamingSource` | `names_launches` | `named_launch_argv()` — a fresh launch the agent names as it starts (`--name`) |
 | — | `compresses_in_place` | the agent renames its own transcripts between `x.jsonl` and `x.jsonl.zst`; lifecycle verbs resolve the recorded path to whichever form exists |
 
 `filesystem_lifecycle` is a capability-only opt-in for sources whose sessions are movable files.
@@ -154,7 +155,10 @@ their CLIs being launched. `forks_sessions` is separate because Cursor and Devin
 offers no fork or worktree row for them, and `rl resume` refuses one.
 `names_forks` marks an agent whose fork command takes a name (Claude Code and Pi pass
 `--name`); the picker's naming step and `rl resume --fork`'s numbered name check it through
-`resume.names_forks()` and build argv with `named_fork_argv()`, never by agent name. `worktrees.py` composes worktree flags and preparation around these argv builders;
+`resume.names_forks()` and build argv with `named_fork_argv()`, never by agent name.
+`names_launches` (`LaunchNamingSource`) marks an agent whose fresh launch accepts `--name`
+(Claude Code and Pi); cross-agent Markdown and digest handoffs check it on the target source
+and build argv with `named_launch_argv(name, prompt=...)`. `worktrees.py` composes worktree flags and preparation around these argv builders;
 [resume and fresh starts](resume.md) describes the shared launch boundary.
 
 All three index writers (`hide_from_picker`, `show_in_picker`, `rebind_workspace`) return an

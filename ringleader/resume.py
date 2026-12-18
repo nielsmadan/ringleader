@@ -9,7 +9,7 @@ from itertools import count, pairwise
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from . import launchers, namefilter, overview, scanner, search
+from . import launchers, naming, overview, scanner, search
 from .agents import canonical_agent, display_agent, source_of
 from .config import load_config
 from .paths import config_path
@@ -152,10 +152,6 @@ def _lowered(value: str | None) -> str:
     return (search.clean(value) or "").lower()
 
 
-def _name(thread: dict[str, Any]) -> str | None:
-    return search.clean(namefilter.display_name(thread)) or search.clean(thread.get("aiTitle"))
-
-
 def _project_label(thread: dict[str, Any]) -> str:
     label_ = thread.get("gitProjectLabel")
     if label_:
@@ -167,7 +163,7 @@ def _project_label(thread: dict[str, Any]) -> str:
 def haystack_of(thread: dict[str, Any]) -> Haystack:
     blurbs = ((field, _lowered(thread.get(field))) for field in BLURB_FIELDS)
     return Haystack.of(
-        name=_name(thread) or "",
+        name=naming.session_name(thread) or "",
         sid=_lowered(thread.get("sessionId")),
         project=_project_label(thread),
         blurbs=((field, text) for field, text in blurbs if text),
@@ -246,7 +242,9 @@ def rank(
 
 
 def label(thread: dict[str, Any]) -> str:
-    return _name(thread) or (search.clean(thread.get("sessionId")) or "")[:8] or _UNKNOWN
+    return (
+        naming.session_name(thread) or (search.clean(thread.get("sessionId")) or "")[:8] or _UNKNOWN
+    )
 
 
 def _status(thread: dict[str, Any], now_iso: str) -> str | None:

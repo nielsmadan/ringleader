@@ -54,6 +54,7 @@ def test_source_satisfies_protocol(tmp_path):
             "launches_sessions",
             "forks_sessions",
             "names_forks",
+            "names_launches",
             "relocates_workspace",
         }
     )

@@ -298,6 +298,14 @@ native conversion now comes first.
 
 The source session is never modified, archived, or marked, either way.
 
+**Naming across agents.** When a previously named session is resumed in a different agent, the
+new session keeps the existing name and appends `-<agent>` (for example, `foo-bar` resumed in
+Claude becomes `foo-bar-claude`). Native conversion writes that title into the target agent's
+store and the registry, while still reopening an existing active conversion made before this
+rule or by `rl session convert`. Markdown and digest handoffs pass `--name <name>-<agent>` when
+the target agent supports naming a fresh launch (Claude Code and Pi). Unnamed sessions stay
+unnamed.
+
 ## Launchers
 
 A launcher is an agent plus fixed arguments under a name of its own — a model, a provider, a

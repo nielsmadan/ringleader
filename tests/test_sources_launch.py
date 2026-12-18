@@ -1,6 +1,6 @@
 import pytest
 from ringleader import resume, scanner
-from ringleader.sources.base import ForkNamingSource, SessionLaunchingSource
+from ringleader.sources.base import ForkNamingSource, LaunchNamingSource, SessionLaunchingSource
 
 RESUME = {
     "claude-code": ("claude", "--resume", "SID"),
@@ -120,6 +120,28 @@ def test_named_fork_argv_passes_the_name_to_the_agent(name):
 @pytest.mark.parametrize("name", sorted(RESUME))
 def test_the_fork_naming_capability_matches_the_named_fork_table(name):
     assert resume.names_forks(name) == (name in NAMED_FORK)
+
+
+NAMED_LAUNCH = {
+    "claude-code": ("claude", "--name", "foo-claude", "read the file"),
+    "pi": ("pi", "--name", "foo-pi", "--", "read the file"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(NAMED_LAUNCH))
+def test_named_launch_argv_passes_the_name_to_the_agent(name):
+    source = _sources()[name]
+    assert isinstance(source, LaunchNamingSource)
+    expected = NAMED_LAUNCH[name]
+    assert source.named_launch_argv(expected[2], prompt="read the file") == expected
+    assert source.named_launch_argv(expected[2]) == expected[:3]
+
+
+@pytest.mark.parametrize("name", sorted(RESUME))
+def test_the_launch_naming_capability_matches_the_named_launch_table(name):
+    assert scanner.supports(_sources()[name], "names_launches", LaunchNamingSource) == (
+        name in NAMED_LAUNCH
+    )
 
 
 @pytest.mark.parametrize("name", ["cursor", "devin"])

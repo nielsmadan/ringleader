@@ -60,6 +60,7 @@ class ClaudeCodeSource:
                 "launches_sessions",
                 "forks_sessions",
                 "names_forks",
+                "names_launches",
             }
         )
     )
@@ -84,6 +85,11 @@ class ClaudeCodeSource:
         if prompt is None:
             return ("claude",)
         return ("claude", prompt)
+
+    def named_launch_argv(self, name: str, *, prompt: str | None = None) -> tuple[str, ...]:
+        if prompt is None:
+            return ("claude", "--name", name)
+        return ("claude", "--name", name, prompt)
 
     def storage_for(self, cwd: str) -> Path:
         return self.projects_dir / slugify(normalize(cwd))

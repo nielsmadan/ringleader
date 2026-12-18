@@ -276,10 +276,26 @@ def test_a_conversion_bound_to_another_registry_is_never_reopened(offline):
 def test_an_adapter_bug_is_a_conversion_failure_not_a_refusal(offline, monkeypatch):
     base, path, thread = offline
 
-    def broken(self, request):
+    def broken(self, request, *, snapshot=None):
         raise TypeError("'NoneType' object is not subscriptable")
 
     monkeypatch.setattr(ConversionService, "prepare", broken)
+    with pytest.raises(ConversionFailure) as caught:
+        _resume(base, path, thread)
+    assert str(caught.value) == (
+        "native conversion to claude failed: TypeError: 'NoneType' object is not "
+        "subscriptable; nothing was published"
+    )
+
+
+def test_a_source_reader_bug_is_a_conversion_failure_not_a_refusal(offline, monkeypatch):
+    base, path, thread = offline
+    from ringleader.portability.pi import PiAdapter
+
+    def broken(self, request):
+        raise TypeError("'NoneType' object is not subscriptable")
+
+    monkeypatch.setattr(PiAdapter, "snapshot", broken)
     with pytest.raises(ConversionFailure) as caught:
         _resume(base, path, thread)
     assert str(caught.value) == (
@@ -822,3 +838,170 @@ def test_a_fork_into_a_missing_directory_is_refused_before_anything_is_published
     assert (result.outcome, result.launch) == ("refused", None)
     assert "workspace is missing" in (result.reason or "")
     assert Path(path).read_bytes() == registry_before
+
+
+def _set_pi_title(thread, title: str | None) -> None:
+    path = Path(thread["file"])
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    rows = [row for row in rows if row.get("type") != "session_info"]
+    if title is not None:
+        rows.append(
+            {
+                "type": "session_info",
+                "id": "title123",
+                "parentId": rows[-1]["id"],
+                "timestamp": "2026-10-09T00:00:00Z",
+                "name": title,
+            }
+        )
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+
+
+def test_resuming_a_named_session_in_another_agent_appends_the_target_agent_name(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, "foo-bar")
+    reg = registry.load_registry(path)
+    reg["threads"][0]["title"] = "foo-bar"
+    path.write_text(json.dumps(reg))
+
+    result = _resume(base, path, thread, target="claude")
+
+    assert result.outcome == "converted"
+    assert result.target is not None
+    created = registry.find_session(registry.load_registry(path), result.target.native_id)
+    assert created["title"] == "foo-bar-claude"
+    rows = [
+        json.loads(line) for line in Path(created["file"]).read_text().splitlines() if line.strip()
+    ]
+    titles = [row["customTitle"] for row in rows if row.get("type") == "custom-title"]
+    assert titles[-1] == "foo-bar-claude"
+
+    reused = _resume(base, path, thread, target="claude")
+    assert (reused.outcome, reused.target) == ("reused", result.target)
+
+
+def test_resuming_an_unnamed_session_in_another_agent_does_not_append_the_agent_name(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, None)
+
+    result = _resume(base, path, thread, target="claude")
+
+    assert result.outcome == "converted"
+    assert result.target is not None
+    created = registry.find_session(registry.load_registry(path), result.target.native_id)
+    assert created["title"] == "Imported session"
+
+
+def test_resuming_a_session_named_only_in_the_registry_appends_the_target_agent_name(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, None)
+    reg = registry.load_registry(path)
+    reg["threads"][0]["suggestedName"] = "foo-bar"
+    path.write_text(json.dumps(reg))
+
+    result = _resume(base, path, thread, target="claude")
+
+    assert result.outcome == "converted"
+    assert result.target is not None
+    created = registry.find_session(registry.load_registry(path), result.target.native_id)
+    assert created["title"] == "foo-bar-claude"
+
+
+def test_resuming_uses_a_fresh_transcript_rename_over_a_stale_registry_title(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, "fresh-name")
+    reg = registry.load_registry(path)
+    reg["threads"][0]["title"] = "stale-name"
+    path.write_text(json.dumps(reg))
+
+    result = _resume(base, path, thread, target="claude")
+
+    assert result.outcome == "converted"
+    assert result.target is not None
+    created = registry.find_session(registry.load_registry(path), result.target.native_id)
+    assert created["title"] == "fresh-name-claude"
+
+
+def test_resuming_prefers_explicit_registry_title_over_matching_ai_title(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, "auto title")
+    reg = registry.load_registry(path)
+    reg["threads"][0]["title"] = "foo-bar"
+    reg["threads"][0]["aiTitle"] = "auto title"
+    path.write_text(json.dumps(reg))
+
+    result = _resume(base, path, thread, target="claude")
+
+    assert result.outcome == "converted"
+    assert result.target is not None
+    created = registry.find_session(registry.load_registry(path), result.target.native_id)
+    assert created["title"] == "foo-bar-claude"
+
+
+def test_resuming_prefers_suggested_name_over_matching_ai_title(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, "auto title")
+    reg = registry.load_registry(path)
+    reg["threads"][0]["suggestedName"] = "foo-bar"
+    reg["threads"][0]["aiTitle"] = "auto title"
+    path.write_text(json.dumps(reg))
+
+    result = _resume(base, path, thread, target="claude")
+
+    assert result.outcome == "converted"
+    assert result.target is not None
+    created = registry.find_session(registry.load_registry(path), result.target.native_id)
+    assert created["title"] == "foo-bar-claude"
+
+
+def test_resuming_reopens_an_existing_unsuffixed_conversion_instead_of_duplicating(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, "foo-bar")
+    worker = ConversionService(
+        module.builtin_adapters(load_verified(base / "verified.json")),
+        OfflineRunner(),
+        registry_path=path,
+        operations_path=base / "operations",
+    )
+    selected = _selected(path, thread)
+    prior = worker.convert(module._request(worker, selected, "claude-code", strict=False))
+
+    reopened = _resume(base, path, thread, target="claude")
+
+    assert (reopened.outcome, reopened.target) == ("reused", prior.target)
+
+
+def test_resuming_in_the_same_agent_does_not_append_the_agent_name(offline):
+    base, path, thread = offline
+    _set_pi_title(thread, "foo-bar")
+
+    result = _resume(base, path, thread, target="pi")
+
+    assert result.outcome == "converted"
+    assert result.target is not None
+    created = registry.find_session(registry.load_registry(path), result.target.native_id)
+    assert created["title"] == "foo-bar"
+
+
+def test_native_resume_snapshots_the_source_once(offline, monkeypatch):
+    base, path, thread = offline
+    from ringleader.portability.pi import PiAdapter
+
+    calls = 0
+    original = PiAdapter.snapshot
+
+    def counting(self, request):
+        nonlocal calls
+        calls += 1
+        return original(self, request)
+
+    monkeypatch.setattr(PiAdapter, "snapshot", counting)
+
+    first = _resume(base, path, thread, target="claude")
+    assert first.outcome == "converted"
+    assert calls == 1
+
+    calls = 0
+    second = _resume(base, path, thread, target="claude")
+    assert second.outcome == "reused"
+    assert calls == 1

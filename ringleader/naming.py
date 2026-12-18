@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import overview
+from . import namefilter, overview, search
+from .agents import canonical_agent, display_agent
 
 ACTIVE_WINDOW_MINUTES = 10
 
@@ -13,6 +14,37 @@ def title_line(session_id: str, name: str) -> str:
         {"type": "custom-title", "customTitle": name, "sessionId": session_id},
         ensure_ascii=False,
     )
+
+
+def session_name(thread: dict[str, Any]) -> str | None:
+    return search.clean(namefilter.display_name(thread)) or search.clean(thread.get("aiTitle"))
+
+
+def cross_agent_name(name: str | None, *, source: str, target: str) -> str | None:
+    if canonical_agent(source) == canonical_agent(target):
+        return None
+    cleaned = search.clean(name)
+    if not cleaned:
+        return None
+    return f"{cleaned}-{display_agent(target)}"
+
+
+def resumed_session_name(
+    thread: dict[str, Any],
+    *,
+    source: str,
+    target: str,
+    transcript_title: str | None = None,
+) -> str | None:
+    snapshot_title = search.clean(transcript_title)
+    registry_name = search.clean(namefilter.display_name(thread))
+    ai_title = search.clean(thread.get("aiTitle"))
+    existing = (
+        registry_name
+        if snapshot_title and registry_name and snapshot_title == ai_title
+        else snapshot_title or session_name(thread)
+    )
+    return cross_agent_name(existing, source=source, target=target)
 
 
 def _short_suffix(session_id: str) -> str:

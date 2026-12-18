@@ -4,19 +4,20 @@ import re
 import shlex
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from .. import registry
+from .. import naming, registry
 from ..agents import display_agent
 from . import native
 from .adapters import builtin_adapters
 from .capabilities import NeedsVerification, RunRequest
 from .launch import ExecLauncher, ProbeRunner
 from .model import Identity, PreservationError
+from .operations import StoredRoots
 from .selection import SelectedSession, native_roots, resolve, sessions, source_request
 from .service import (
     RETIRED,
@@ -25,6 +26,7 @@ from .service import (
     ConversionService,
     PreparedConversion,
 )
+from .snapshot import SourceSnapshot
 from .verification import (
     HARNESS_VERSION,
     USER_OVERRIDE,
@@ -174,21 +176,49 @@ def _request(  # noqa: PLR0913 -- one keyword per request field
 type _RequestFor = Callable[[ConversionService], ConversionRequest]
 
 
-def _prepare(worker: ConversionService, request: ConversionRequest) -> PreparedConversion:
+def _prepare(
+    worker: ConversionService,
+    request: ConversionRequest,
+    *,
+    snapshot: SourceSnapshot | None = None,
+) -> PreparedConversion:
     target = request.target_agent
     try:
-        return worker.prepare(request)
+        return (
+            worker.prepare(request, snapshot=snapshot)
+            if snapshot is not None
+            else worker.prepare(request)
+        )
     except subprocess.TimeoutExpired as exc:
         raise ConversionFailure(
             f"native conversion to {display_agent(target)} failed: {exc}; nothing was published"
         ) from exc
 
 
-def _resumable(
+def _snapshot(
     worker: ConversionService, source: SelectedSession, target: str, *, strict: bool
+) -> SourceSnapshot | NativeResume:
+    def read() -> SourceSnapshot:
+        request = source_request(worker.adapters, source, strict=strict)
+        captured = replace(request, roots=StoredRoots.capture(request.roots).native())
+        return worker.adapters.reader(captured.identity.agent).snapshot(captured)
+
+    return _attempt(target, read)
+
+
+def _resumable(
+    worker: ConversionService,
+    source: SelectedSession,
+    target: str,
+    *,
+    strict: bool,
+    title: str | None = None,
+    snapshot: SourceSnapshot | None = None,
 ) -> ConversionResult | None:
     try:
-        existing = worker.reusable(_request(worker, source, target, strict=strict))
+        existing = worker.reusable(
+            _request(worker, source, target, strict=strict, title=title), snapshot=snapshot
+        )
     except _REFUSALS:
         return None
     except _ERRORS as exc:
@@ -314,13 +344,15 @@ def _override_record(agent: str, version: str, now: datetime) -> VerificationRec
     )
 
 
-def _without_verification(
+def _without_verification(  # noqa: PLR0913
     worker: ConversionService,
     request_for: _RequestFor,
     target: str,
     paths: _Paths,
     refusal: NativeResume,
     confirm: ConfirmUnverified | None,
+    *,
+    snapshot: SourceSnapshot | None = None,
 ) -> _Ready | NativeResume:
     # Codex and OpenCode register into the agent's own database, so they never skip verification
     if confirm is None or worker.adapters.get(target).registration is not None:
@@ -331,7 +363,9 @@ def _without_verification(
 
     def prepared() -> _Ready:
         fresh = _service(paths, (_override_record(target, version, datetime.now(UTC)),))
-        return _Ready(fresh, _prepare(fresh, request_for(fresh)), overridden=True)
+        return _Ready(
+            fresh, _prepare(fresh, request_for(fresh), snapshot=snapshot), overridden=True
+        )
 
     return _attempt(target, prepared)
 
@@ -346,9 +380,10 @@ def _prepare_or_verify(  # noqa: PLR0913
     allow_verify: bool,
     report: Report,
     confirm_unverified: ConfirmUnverified | None,
+    snapshot: SourceSnapshot | None = None,
 ) -> _Ready | NativeResume:
     try:
-        return _Ready(worker, _prepare(worker, request_for(worker)))
+        return _Ready(worker, _prepare(worker, request_for(worker), snapshot=snapshot))
     except NeedsVerification as exc:
         if dry_run:
             return _attempt(target, lambda: _would_verify(worker, target))
@@ -365,7 +400,13 @@ def _prepare_or_verify(  # noqa: PLR0913
         verify_and_record(worker.adapters, target, paths.verified, report)
     except HarnessFailed as exc:
         return _without_verification(
-            worker, request_for, target, paths, _refused(str(exc)), confirm_unverified
+            worker,
+            request_for,
+            target,
+            paths,
+            _refused(str(exc)),
+            confirm_unverified,
+            snapshot=snapshot,
         )
     except (PreservationError, OSError) as exc:
         return _refused(str(exc))
@@ -374,7 +415,7 @@ def _prepare_or_verify(  # noqa: PLR0913
 
     def verified() -> _Ready:
         fresh = _service(paths)
-        return _Ready(fresh, _prepare(fresh, request_for(fresh)))
+        return _Ready(fresh, _prepare(fresh, request_for(fresh), snapshot=snapshot))
 
     return _attempt(target, verified)
 
@@ -404,6 +445,7 @@ def _publish_new(  # noqa: PLR0913
     allow_verify: bool,
     report: Report,
     confirm_unverified: ConfirmUnverified | None,
+    snapshot: SourceSnapshot | None = None,
 ) -> _Published | NativeResume:
     ready = _prepare_or_verify(
         worker,
@@ -414,6 +456,7 @@ def _publish_new(  # noqa: PLR0913
         allow_verify=allow_verify,
         report=report,
         confirm_unverified=confirm_unverified,
+        snapshot=snapshot,
     )
     if isinstance(ready, NativeResume):
         return ready
@@ -444,13 +487,24 @@ def native_resume(  # noqa: PLR0913
     if isinstance(started, NativeResume):
         return started
     worker, target = started
-    existing = _resumable(worker, source, target, strict=strict)
+    snapshot = _snapshot(worker, source, target, strict=strict)
+    if isinstance(snapshot, NativeResume):
+        return snapshot
+    title = naming.resumed_session_name(
+        source.thread,
+        source=source.identity.agent,
+        target=target,
+        transcript_title=snapshot.conversation.title,
+    )
+    existing = _resumable(worker, source, target, strict=strict, title=title, snapshot=snapshot)
+    if existing is None and title is not None:
+        existing = _resumable(worker, source, target, strict=strict, title=None, snapshot=snapshot)
     if existing is not None:
         return _resume_existing(worker, paths, source, existing, dry_run=dry_run)
     published = _publish_new(
         worker,
         source,
-        lambda w: _request(w, source, target, strict=strict),
+        lambda w: _request(w, source, target, strict=strict, title=title),
         paths,
         target=target,
         cwd=source.cwd,
@@ -458,6 +512,7 @@ def native_resume(  # noqa: PLR0913
         allow_verify=allow_verify,
         report=report,
         confirm_unverified=confirm_unverified,
+        snapshot=snapshot,
     )
     if isinstance(published, NativeResume):
         return published

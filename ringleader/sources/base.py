@@ -315,6 +315,13 @@ class ForkNamingSource(SessionLaunchingSource, Protocol):
 
 
 @runtime_checkable
+class LaunchNamingSource(SessionLaunchingSource, Protocol):
+    """A source whose agent names a fresh session on launch."""
+
+    def named_launch_argv(self, name: str, *, prompt: str | None = None) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
 class PickerShowingSource(Source, Protocol):
     """The inverse of `PickerHidingSource`: restore an entry the tool previously
     hid, so a session put back on disk becomes resumable again. `file_path` is the
