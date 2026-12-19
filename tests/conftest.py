@@ -1,5 +1,6 @@
 import difflib
 import os
+import shutil
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn
@@ -92,12 +93,9 @@ def skill_dirs():
     return sorted(p for p in SKILLS_ROOT.glob("ringleader-*") if (p / "SKILL.md").is_file())
 
 
-@pytest.fixture(scope="session")
-def path_without_hooklinesinker(tmp_path_factory):
-    """PATH with each folder holding a hooklinesinker replaced by a mirror of its other
-    entries, so the real agent CLIs stay reachable."""
+def _strip_hooklinesinker(raw_path: str, tmp_path_factory: pytest.TempPathFactory) -> str:
     folders = []
-    for index, folder in enumerate(os.environ.get("PATH", "").split(os.pathsep)):
+    for index, folder in enumerate(raw_path.split(os.pathsep)):
         if not folder or not (Path(folder) / "hooklinesinker").exists():
             folders.append(folder)
             continue
@@ -112,14 +110,25 @@ def path_without_hooklinesinker(tmp_path_factory):
     return os.pathsep.join(folders)
 
 
+@pytest.fixture(scope="session")
+def path_without_hooklinesinker(tmp_path_factory):
+    """PATH with each folder holding a hooklinesinker replaced by a mirror of its other
+    entries, so the real agent CLIs stay reachable."""
+    return [_strip_hooklinesinker(os.environ.get("PATH", ""), tmp_path_factory)]
+
+
 @pytest.fixture(autouse=True)
-def isolate_agent_environment(monkeypatch, tmp_path, path_without_hooklinesinker):
+def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_without_hooklinesinker):
     for name, value in agent_store_env(tmp_path).items():
         monkeypatch.setenv(name, value)
     # keeps `rl doctor` from finding — and running — the machine's real hooklinesinker
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "_data"))
     monkeypatch.delenv("RINGLEADER_HOOKLINESINKER", raising=False)
-    monkeypatch.setenv("PATH", path_without_hooklinesinker)
+    if shutil.which("hooklinesinker", path=path_without_hooklinesinker[0]) is not None:
+        path_without_hooklinesinker[0] = _strip_hooklinesinker(
+            path_without_hooklinesinker[0], tmp_path_factory
+        )
+    monkeypatch.setenv("PATH", path_without_hooklinesinker[0])
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "_state"))
     monkeypatch.setenv("HOME", str(tmp_path / "_home"))
     monkeypatch.setenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", str(tmp_path / "_claude-secure"))
