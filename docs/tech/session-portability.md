@@ -20,8 +20,9 @@ and schema check for OpenCode (tier `cli-acceptance`) — and run via
 `rl doctor --verify-conversion [AGENT]` or automatically, interactively only, from
 `native_resume.native_resume()` the first time `rl resume --to` needs an unverified
 target. A per-agent `HARNESS_VERSION` invalidates stored records when the harness logic
-itself changes, and each record carries a digest of every `portability/*.py` file, so a
-changed check or changed writer code always re-verifies rather than trusting a stale pass.
+itself changes, and each record carries a digest scoped to that agent — the shared
+`portability/*.py` files plus its own adapter, state and harness files — so editing one
+agent's reader re-verifies only that agent while a changed shared file re-verifies them all.
 
 The layering runs one way. `verification.py` is a leaf: the record type, the state file,
 `HARNESS_VERSION`/`TIERS` and the code digest, which the adapters import to gate versions.
@@ -88,9 +89,14 @@ discovery visits native file parts only; file-shaped tool arguments remain inert
 Claude's deep reader tolerates unknown standalone record types by default. An
 unknown type with any `uuid`, `parentUuid`, `logicalParentUuid`, or `message` field
 still refuses, as do malformed types and unsupported payloads inside known
-conversation records. `SourceRequest.strict` restores rejection of all unknown
-types; Claude stage read-back is always strict. Source snapshots carry aggregated
-warnings into result diagnostics and persisted artifacts, including reuse and
+conversation records. Lenient reading (`strict=False`, the default) also warns and
+skips rather than refusing: Claude skips unfamiliar `compactMetadata` keys, `system`
+subtypes and unrendered attachments, and carries unfamiliar attachments that include
+`rendered` text as hidden harness messages; Codex skips unfamiliar `response_item`
+metadata keys and `developer` content kinds; Droid skips unfamiliar message envelope
+keys. `SourceRequest.strict` restores rejection of all unknown types, and staged
+read-back (`read_stage()`) is always strict on every adapter. Source snapshots carry
+aggregated warnings into result diagnostics and persisted artifacts, including reuse and
 recovery. Older snapshots decode with empty warnings. Snapshot identity continues
 to include all original file bytes, including skipped records.
 

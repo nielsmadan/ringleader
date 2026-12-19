@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from .capabilities import NativeRoots, NativeStage
 from .model import PreservationError, unique_object
-from .snapshot import snapshot_files
+from .snapshot import MAX_DB_BYTES, snapshot_files
 
 SCHEMA_PREFIX = "opencode-structure-1:"
 SCHEMA_ID = SCHEMA_PREFIX + "252913917eb4927f5835d43964b7fef730c3c4ae6f5ff9b45a32a2a46ffd8047"
@@ -104,7 +104,7 @@ def database_copy(path: Path) -> Iterator[Path]:
     for _ in range(3):
         present = wal.exists()
         paths = (("state.db", path),) + ((("state.db-wal", wal),) if present else ())
-        files = snapshot_files(paths, max_bytes=128 * 1024 * 1024)
+        files = snapshot_files(paths, max_bytes=MAX_DB_BYTES)
         if present == wal.exists():
             break
     else:
@@ -113,6 +113,7 @@ def database_copy(path: Path) -> Iterator[Path]:
         directory = Path(temporary)
         for item in files:
             (directory / item.name).write_bytes(item.data)
+        del files, item
         yield directory / "state.db"
 
 

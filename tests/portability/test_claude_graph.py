@@ -2,6 +2,7 @@ from dataclasses import replace
 
 import pytest
 from ringleader.portability import claude_chain, native
+from ringleader.portability.capabilities import SourceRequest
 from ringleader.portability.claude import (
     INTERRUPTED_RESULT,
     PROFILE,
@@ -22,7 +23,7 @@ from ringleader.portability.model import (
     ToolResult,
 )
 from tests.portability.fixtures import SESSION_ID, TIMESTAMP
-from tests.portability.test_native_adapters import stage_for
+from tests.portability.test_native_adapters import roots, stage_for
 
 IDENTITY = Identity("claude-code", SESSION_ID)
 
@@ -424,6 +425,223 @@ def test_invalid_compact_segment_metadata_refuses():
         PreservationError, match="Unsupported Claude retained-segment compaction metadata"
     ):
         read(rows)
+
+
+def test_unfamiliar_compact_metadata_fields_warn_and_are_tolerated(tmp_path):
+    rows = compacted()
+    boundary = next(item for item in rows if item["type"] == "system")
+    boundary["compactMetadata"]["futureCompactField"] = {"nested": True}
+    boundary["compactMetadata"]["anotherFuture"] = 1
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(native.jsonl(rows))
+    snapshot = ClaudeAdapter().snapshot(SourceRequest(IDENTITY, roots(tmp_path), str(path)))
+    assert snapshot.warnings == (
+        (
+            "Skipped unfamiliar Claude compaction metadata fields: anotherFuture (1), "
+            "futureCompactField (1); their semantics were not converted. Use --strict to refuse "
+            "these fields."
+        ),
+    )
+    assert snapshot.conversation.branch_id == "a2"
+
+
+def test_unfamiliar_compact_metadata_fields_refuse_under_strict():
+    rows = compacted()
+    boundary = next(item for item in rows if item["type"] == "system")
+    boundary["compactMetadata"]["futureCompactField"] = {"nested": True}
+    with pytest.raises(
+        PreservationError, match="Unsupported Claude retained-segment compaction metadata"
+    ):
+        read_claude(native.jsonl(rows), IDENTITY, strict=True)
+
+
+@pytest.mark.parametrize(
+    "key", ["preCompactOrganizationsCoverStart", "precomputed", "preCompactArtifactReadVersions"]
+)
+def test_classified_compact_metadata_fields_are_tolerated(tmp_path, key):
+    rows = compacted()
+    boundary = next(item for item in rows if item["type"] == "system")
+    boundary["compactMetadata"][key] = {}
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(native.jsonl(rows))
+    snapshot = ClaudeAdapter().snapshot(
+        SourceRequest(IDENTITY, roots(tmp_path), str(path), strict=True)
+    )
+    assert snapshot.conversation.branch_id == "a2"
+    assert snapshot.warnings == ()
+
+
+def test_off_branch_unfamiliar_compact_metadata_does_not_warn_or_refuse(tmp_path):
+    rows = [
+        user("u0", None, "question"),
+        assistant("a1", "u0", "msg_1", text("answer")),
+        boundary_row("side-b", "a1"),
+        compact_summary("side-s", "side-b", "side summary"),
+        user("u2", "a1", "clean follow-up"),
+        assistant("a2", "u2", "msg_2", text("clean answer")),
+    ]
+    rows[2]["compactMetadata"]["offBranchFuture"] = True
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(native.jsonl(rows))
+    snapshot = ClaudeAdapter().snapshot(
+        SourceRequest(IDENTITY, roots(tmp_path), str(path), branch_id="a2", strict=True)
+    )
+    assert snapshot.warnings == ()
+    assert snapshot.conversation.branch_id == "a2"
+
+
+def boundary_row(key, parent, **extra):
+    return row(
+        "system",
+        key,
+        None,
+        subtype="compact_boundary",
+        content="Conversation compacted",
+        logicalParentUuid=parent,
+        compactMetadata={"trigger": "manual", "preTokens": 4},
+        **extra,
+    )
+
+
+def compact_summary(key, parent, value):
+    return user(key, parent, value, isCompactSummary=True, isVisibleInTranscriptOnly=True)
+
+
+def test_boundary_after_a_tool_turn_flushes_results_before_the_boundary(tmp_path):
+    rows = [
+        user("u0", None, "question"),
+        assistant("a1", "u0", "msg_work", call("t1")),
+        result("r1", "a1", "t1", sourceToolAssistantUUID="a1"),
+        boundary_row("boundary", "r1"),
+        compact_summary("summary", "boundary", "the summary"),
+        user("u1", "summary", "next question"),
+        assistant("a2", "u1", "msg_new", text("next answer")),
+    ]
+    conversation = read(rows)
+    assert summary(conversation.history) == [
+        [("Text", "question")],
+        [("ToolCall", "t1")],
+        [("ToolResult", "t1")],
+        [("Text", "next question")],
+        [("Text", "next answer")],
+    ]
+    (checkpoint,) = conversation.checkpoints
+    assert [
+        getattr(item, "text", None) for message in checkpoint.summary for item in message.content
+    ] == ["the summary"]
+    assert checkpoint.after_message_id == "r1"
+    roundtrip(conversation, tmp_path)
+
+
+def test_leading_boundary_reads_as_the_start_of_the_transcript():
+    rows = [
+        boundary_row("b1", None),
+        compact_summary("s1", "b1", "earlier summary"),
+        user("u1", "s1", "question"),
+        assistant("a1", "u1", "msg_a", text("answer")),
+    ]
+    conversation = read(rows)
+    assert conversation.checkpoints == ()
+    assert summary(conversation.history) == [
+        [("Text", "earlier summary")],
+        [("Text", "question")],
+        [("Text", "answer")],
+    ]
+    assert summary(conversation.context) == summary(conversation.history)
+
+
+def test_leading_boundary_followed_by_a_real_compaction_reads_cleanly():
+    rows = [
+        boundary_row("b1", None),
+        compact_summary("s1", "b1", "earlier summary"),
+        user("u1", "s1", "question"),
+        assistant("a1", "u1", "msg_a", text("answer")),
+        boundary_row("b2", "a1"),
+        compact_summary("s2", "b2", "second summary"),
+        user("u2", "s2", "later"),
+        assistant("a2", "u2", "msg_b", text("final")),
+    ]
+    conversation = read(rows)
+    assert len(conversation.checkpoints) == 1
+    checkpoint = conversation.checkpoints[0]
+    assert checkpoint.id == "b2"
+    assert checkpoint.after_message_id == "a1"
+    assert summary(conversation.history) == [
+        [("Text", "earlier summary")],
+        [("Text", "question")],
+        [("Text", "answer")],
+        [("Text", "later")],
+        [("Text", "final")],
+    ]
+
+
+def test_leading_boundary_immediately_followed_by_a_second_compaction(tmp_path):
+    rows = [
+        boundary_row("b1", None),
+        compact_summary("s1", "b1", "earlier summary"),
+        boundary_row("b2", "s1"),
+        compact_summary("s2", "b2", "second summary"),
+        user("u2", "s2", "later"),
+        assistant("a2", "u2", "msg_b", text("final")),
+    ]
+    conversation = read(rows)
+    assert len(conversation.checkpoints) == 1
+    checkpoint = conversation.checkpoints[0]
+    assert checkpoint.id == "b2"
+    assert checkpoint.after_message_id == "s1"
+    assert [item.text for message in checkpoint.summary for item in message.content] == [
+        "second summary"
+    ]
+    assert summary(conversation.history) == [
+        [("Text", "earlier summary")],
+        [("Text", "later")],
+        [("Text", "final")],
+    ]
+    roundtrip(conversation, tmp_path)
+
+
+def test_leading_boundary_without_a_summary_still_refuses():
+    rows = [
+        boundary_row("b1", None),
+        user("u1", "b1", "question"),
+        assistant("a1", "u1", "msg_a", text("answer")),
+    ]
+    with pytest.raises(PreservationError, match="missing its summary"):
+        read(rows)
+
+
+def test_leading_boundary_followed_only_by_hidden_context_refuses():
+    rows = [
+        boundary_row("b1", None),
+        user("u1", "b1", "hidden context", isMeta=True),
+    ]
+    with pytest.raises(PreservationError, match="missing its summary"):
+        read(rows)
+
+
+def test_consecutive_leading_boundaries_without_summary_refuse():
+    rows = [
+        boundary_row("b1", None),
+        boundary_row("b2", "b1"),
+        compact_summary("s1", "b2", "earlier summary"),
+        assistant("a1", "s1", "msg_a", text("answer")),
+    ]
+    with pytest.raises(PreservationError, match="missing its summary"):
+        read(rows)
+
+
+def test_leading_boundary_drops_pre_summary_hidden_context():
+    rows = [
+        boundary_row("b1", None),
+        user("h1", "b1", "hidden before summary", isMeta=True),
+        compact_summary("s1", "h1", "earlier summary"),
+        assistant("a1", "s1", "msg_a", text("answer")),
+    ]
+    conversation = read(rows)
+    assert summary(conversation.context) == [
+        [("Text", "earlier summary")],
+        [("Text", "answer")],
+    ]
 
 
 def test_cyclic_parent_chain_refuses():

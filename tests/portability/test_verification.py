@@ -60,7 +60,7 @@ def record(agent, version, *, harness=None, schema=None, inputs=None):
         "cli-acceptance" if agent == "opencode" else "model-request-capture",
         "2026-10-08T00:00:00+00:00",
         schema,
-        harness_inputs() if inputs is None else inputs,
+        harness_inputs(agent) if inputs is None else inputs,
     )
 
 
@@ -316,7 +316,7 @@ def test_self_verify_builds_a_record_and_wraps_harness_crashes(tmp_path):
         "1.0.1",
         HARNESS_VERSION["pi"],
         "model-request-capture",
-        harness_inputs(),
+        harness_inputs("pi"),
     )
 
     def crash(executable, workdir):
@@ -324,6 +324,70 @@ def test_self_verify_builds_a_record_and_wraps_harness_crashes(tmp_path):
 
     with pytest.raises(PreservationError, match="self-verification failed: KeyError: 'turns'"):
         self_verify("pi", crash, "pi", workdir=tmp_path)
+
+
+def test_harness_inputs_are_scoped_per_agent(tmp_path):
+    import ast
+    from pathlib import Path
+
+    from ringleader.portability import verification
+
+    assert harness_inputs("codex") != harness_inputs("droid")
+    assert harness_inputs("claude-code") != harness_inputs("codex")
+    assert len({harness_inputs(agent) for agent in HARNESS_VERSION}) == len(HARNESS_VERSION)
+    assert harness_inputs() not in {harness_inputs(agent) for agent in HARNESS_VERSION}
+    assert harness_inputs("unknown-agent") == harness_inputs()
+
+    root = Path(verification.__file__).parent
+    all_files = {path.relative_to(root).as_posix() for path in root.rglob("*.py")}
+    for agent, entry in {
+        "claude-code": "verify/claude.py",
+        "codex": "verify/codex.py",
+        "pi": "verify/pi.py",
+        "droid": "verify/droid.py",
+        "opencode": "verify/opencode.py",
+    }.items():
+        seen: set[str] = set()
+        queue = [entry]
+        while queue:
+            current = queue.pop()
+            if current in seen or current not in all_files:
+                continue
+            seen.add(current)
+            tree = ast.parse((root / current).read_text())
+            pkg = Path(current).parent
+            for node in tree.body:
+                if not isinstance(node, ast.ImportFrom) or node.level == 0:
+                    continue
+                depth = len(pkg.parts) if pkg != Path(".") else 0
+                if node.level > depth + 1:
+                    continue
+                base = pkg
+                for _ in range(node.level - 1):
+                    base = base.parent
+                target = base / Path(*node.module.split(".")) if node.module else base
+                if node.module:
+                    rel = target.with_suffix(".py").as_posix()
+                    if rel in all_files:
+                        queue.append(rel)
+                for alias in node.names:
+                    rel = (target / alias.name).with_suffix(".py").as_posix()
+                    if rel in all_files:
+                        queue.append(rel)
+        scoped = set(verification._input_names(all_files, agent))
+        assert seen <= scoped, f"{agent} harness imports missing from _AGENT_FILES: {seen - scoped}"
+
+    for agent in ("claude-code", "pi", "droid"):
+        assert "pi.py" in verification._input_names(all_files, agent)
+    assert "codex.py" not in verification._input_names(all_files, "claude-code")
+    assert "claude.py" not in verification._input_names(all_files, "pi")
+    assert "claude.py" not in verification._input_names(all_files, "droid")
+
+    state = tmp_path / "verified.json"
+    record_verified(state, replace(record("pi", "1.0.0"), inputs=harness_inputs()))
+    assert load_verified(state) == ()
+    record_verified(state, replace(record("pi", "1.0.0"), inputs=harness_inputs("codex")))
+    assert load_verified(state) == ()
 
 
 def test_doctor_verify_conversion_records_passes_and_reports_failures(

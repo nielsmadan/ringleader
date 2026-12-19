@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from .capabilities import NativeRoots, NativeStage
 from .model import PreservationError
-from .snapshot import snapshot_files
+from .snapshot import MAX_DB_BYTES, snapshot_files
 
 SCHEMA_ID = "codex-state-5:8d92c37c04831d6053b51b591acf93fe65934081f226ff56c179222dcd3a8feb"
 SCHEMAS = {
@@ -89,7 +89,7 @@ def inspect_database(roots: NativeRoots, accepted: frozenset[str] | None = ACCEP
     for _ in range(3):
         has_wal = wal.exists()
         paths = (("state.sqlite", path),) + ((("state.sqlite-wal", wal),) if has_wal else ())
-        files = snapshot_files(paths, max_bytes=128 * 1024 * 1024)
+        files = snapshot_files(paths, max_bytes=MAX_DB_BYTES)
         if wal.exists() == has_wal:
             break
     else:

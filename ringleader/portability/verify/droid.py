@@ -33,7 +33,6 @@ from ..model import (
     ToolResult,
 )
 from ..versions import parse_version
-from .claude import IMAGE, checkpointed, source_conversation
 from .common import (
     HarnessResult,
     VerificationFailed,
@@ -45,6 +44,7 @@ from .common import (
     require_one_of,
     require_outside_checkout,
 )
+from .fixtures import IMAGE, checkpointed, source_conversation
 
 MODEL = "mock-model"
 PROBE = "OFFLINE_CAPTURE_ONLY"

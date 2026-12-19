@@ -156,6 +156,113 @@ def test_codex_request_without_base_instructions_fails_verification():
         with_base_instructions({"input": [{"type": "message", "role": "user", "content": []}]})
 
 
+def _harness_messages(tool):
+    from ringleader.portability.verify.claude import IMAGE
+
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Keep original history"},
+                {"type": "text", "text": "Historical user instruction"},
+                IMAGE,
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "working"},
+                {
+                    "type": "tool_use",
+                    "id": "call",
+                    "name": "read",
+                    "input": {"path": "example.txt"},
+                },
+            ],
+        },
+        {"role": "user", "content": [tool]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Final answer"}]},
+        {"role": "user", "content": [{"type": "text", "text": "tail"}]},
+    ]
+
+
+def _tool_result(is_error, content):
+    return {"type": "tool_result", "tool_use_id": "call", "is_error": is_error, "content": content}
+
+
+def test_failed_image_negative_accepts_legacy_and_rewritten_forms():
+    from ringleader.portability.verify.claude import IMAGE, assert_request
+
+    rewritten = _tool_result(
+        False,
+        [
+            {"type": "text", "text": "This tool call failed.\n"},
+            {"type": "text", "text": "read failed"},
+            IMAGE,
+        ],
+    )
+    for tool in (
+        _tool_result(True, [{"type": "text", "text": "read failed"}]),
+        _tool_result(True, "read failed"),
+        rewritten,
+    ):
+        assert_request(_harness_messages(tool), False, "failed-image-negative")
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        _tool_result(
+            True,
+            [
+                {"type": "text", "text": "read failed"},
+                {"type": "image", "source": {}},
+            ],
+        ),
+        _tool_result(False, [{"type": "text", "text": "read failed"}]),
+        _tool_result(True, [{"type": "text", "text": "different"}]),
+    ],
+)
+def test_failed_image_negative_rejects_verbatim_and_unexpected_payloads(tool):
+    from ringleader.portability.verify.claude import assert_request
+
+    with pytest.raises(VerificationFailed, match="mutates error/image semantics"):
+        assert_request(_harness_messages(tool), False, "failed-image-negative")
+
+
+def test_claude_assert_request_success_image_and_textual_failure():
+    from ringleader.portability.verify.claude import IMAGE, assert_request
+
+    assert_request(
+        _harness_messages(_tool_result(False, [{"type": "text", "text": "read failed"}, IMAGE])),
+        False,
+        "success-image",
+    )
+    with pytest.raises(VerificationFailed, match="tool error flag"):
+        assert_request(
+            _harness_messages(_tool_result(True, [{"type": "text", "text": "read failed"}, IMAGE])),
+            False,
+            "success-image",
+        )
+    assert_request(_harness_messages(_tool_result(True, "read failed")), False, "textual-failure")
+    rewritten = _tool_result(
+        False,
+        [
+            {"type": "text", "text": "This tool call failed.\n"},
+            {"type": "text", "text": "read failed"},
+            IMAGE,
+        ],
+    )
+    with pytest.raises(VerificationFailed, match="tool error flag"):
+        assert_request(_harness_messages(rewritten), False, "textual-failure")
+    with pytest.raises(VerificationFailed, match="drops its image"):
+        assert_request(
+            _harness_messages(_tool_result(True, [{"type": "text", "text": "read failed"}, IMAGE])),
+            False,
+            "textual-failure",
+        )
+
+
 def test_opencode_runs_a_private_server_when_the_cli_offers_one():
     from ringleader.portability.verify.opencode import standalone_flags
 

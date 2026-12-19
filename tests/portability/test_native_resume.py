@@ -357,7 +357,7 @@ def test_a_passing_self_verification_is_recorded_and_the_conversion_continues(of
             HARNESS_VERSION[agent],
             "model-request-capture",
             "2026-10-08T00:00:00",
-            inputs=harness_inputs(),
+            inputs=harness_inputs(agent),
         )
 
     monkeypatch.setattr(workflow, "self_verify", verify)

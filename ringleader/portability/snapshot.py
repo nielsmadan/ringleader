@@ -12,6 +12,8 @@ from pathlib import Path
 from .model import Conversation, PreservationError
 from .serialization import dumps
 
+MAX_DB_BYTES = 512 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class SnapshotFile:

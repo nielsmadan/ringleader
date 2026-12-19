@@ -66,7 +66,7 @@ def self_verify(
         TIERS[agent],
         datetime.now(UTC).isoformat(timespec="seconds"),
         result.schema_identity,
-        harness_inputs(),
+        harness_inputs(agent),
     )
 
 

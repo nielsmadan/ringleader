@@ -44,14 +44,16 @@ def environment(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "kind,subtype,diagnostic",
+    "kind,subtype,diagnostic,strict",
     [
-        ("system", "compact_boundary", "missing its summary"),
-        ("attachment", None, "Invalid Claude attachment record"),
-        ("system", "future_subtype", "Unsupported Claude system content"),
+        ("system", "compact_boundary", "missing its summary", False),
+        ("attachment", None, "Invalid Claude attachment record", False),
+        ("system", "future_subtype", "Unsupported Claude system content", True),
     ],
 )
-def test_claude_default_selection_validates_terminal_records(tmp_path, kind, subtype, diagnostic):
+def test_claude_default_selection_validates_terminal_records(
+    tmp_path, kind, subtype, diagnostic, strict
+):
     rows = claude_records(
         tmp_path,
         [{"role": "user", "content": "question"}, {"role": "assistant", "content": "answer"}],
@@ -71,11 +73,29 @@ def test_claude_default_selection_validates_terminal_records(tmp_path, kind, sub
         )
     rows.append(trailing)
     with pytest.raises(PreservationError, match=diagnostic):
-        read_claude(native.jsonl(rows), Identity("claude-code", SESSION_ID))
+        read_claude(native.jsonl(rows), Identity("claude-code", SESSION_ID), strict=strict)
     assert (
         len(read_claude(native.jsonl(rows), Identity("claude-code", SESSION_ID), "entry-1").history)
         == 2
     )
+
+
+def test_claude_terminal_unknown_subtype_is_skipped_when_lenient(tmp_path):
+    rows = claude_records(
+        tmp_path,
+        [{"role": "user", "content": "question"}, {"role": "assistant", "content": "answer"}],
+    )
+    rows.append(
+        {
+            "type": "system",
+            "uuid": "tail",
+            "parentUuid": "entry-1",
+            "sessionId": SESSION_ID,
+            "subtype": "future_subtype",
+        }
+    )
+    value = read_claude(native.jsonl(rows), Identity("claude-code", SESSION_ID))
+    assert value.branch_id == "tail" and len(value.history) == 2
 
 
 def test_claude_terminal_telemetry_stays_on_selected_branch(tmp_path):

@@ -4,6 +4,7 @@ import base64
 import json
 import re
 import tomllib
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
@@ -304,6 +305,9 @@ class _Reader:
     base: Message | None = None
     open_tools: set[str] = field(default_factory=set)
     output_ids: dict[str, str] = field(default_factory=dict)
+    strict: bool = False
+    skipped_metadata: Counter[str] | None = None
+    skipped_kinds: Counter[str] | None = None
 
     def rollback(self, payload: dict[str, Any]) -> None:
         count = payload.get("num_turns")
@@ -494,7 +498,13 @@ class _Reader:
         items = [_object(raw) for raw in _array(payload["replacement_history"])]
         sealed = any(item.get("type") == "compaction" for item in items)
         entries = (
-            compaction_entries(payload, items, COMPACTED_FIELDS | {"ringleader_checkpoint"})
+            compaction_entries(
+                payload,
+                items,
+                COMPACTED_FIELDS | {"ringleader_checkpoint"},
+                strict=self.strict,
+                skipped_metadata=self.skipped_metadata,
+            )
             if sealed
             else [None] * len(items)
         )
@@ -624,7 +634,16 @@ def _scan_tool_metadata(row: dict[str, Any], state: _Reader) -> None:
     state.errors[native.string(payload.get("call_id"), "native tool call ID")] = error
 
 
-def read_rollout(data: bytes, identity: Identity, branch_id: str | None = None) -> Conversation:
+def read_rollout(
+    data: bytes, identity: Identity, branch_id: str | None = None, *, strict: bool = False
+) -> Conversation:
+    conversation, _ = _read_rollout(data, identity, branch_id, strict=strict)
+    return conversation
+
+
+def _read_rollout(
+    data: bytes, identity: Identity, branch_id: str | None = None, *, strict: bool = False
+) -> tuple[Conversation, tuple[str, ...]]:
     rows = native.records(data)
     meta = _object(rows[0].get("payload"))
     if rows[0].get("type") != "session_meta" or meta.get("id") != identity.native_id:
@@ -640,22 +659,38 @@ def read_rollout(data: bytes, identity: Identity, branch_id: str | None = None) 
         )
     if branch_id not in (None, identity.native_id):
         raise PreservationError("Codex rollout has no selectable branch")
+    skipped_metadata: Counter[str] = Counter()
+    skipped_kinds: Counter[str] = Counter()
     if mode == "paginated":
-        paginated = read_paginated(rows, identity, meta)
-        return replace(paginated, title=meta.get("ringleader_title"))
-    state = _Reader(identity)
+        paginated = read_paginated(
+            rows,
+            identity,
+            meta,
+            strict=strict,
+            skipped_metadata=skipped_metadata,
+            skipped_kinds=skipped_kinds,
+        )
+        return replace(paginated, title=meta.get("ringleader_title")), _warnings(
+            skipped_metadata, skipped_kinds
+        )
+    state = _Reader(identity, strict=strict)
     state.base = base_message(meta, identity)
     if state.base is not None:
         state.context.append(state.base)
-    for row in rows[1:]:
+    tail = rows[1:]
+    for row in tail:
         _scan_tool_metadata(row, state)
-    for index, row in enumerate(rows[1:], 1):
+    for index, row in enumerate(tail, 1):
         if row.get("type") == "response_item":
-            for item in response(_object(row.get("payload")), row, f"model:{index}", state):
-                state.calls.update(
-                    (part.call_id, part) for part in item.content if isinstance(part, ToolCall)
-                )
-    for index, row in enumerate(rows[1:], 1):
+            payload = _object(row.get("payload"))
+            if payload.get("type") in ("function_call", "custom_tool_call"):
+                for item in response(payload, row, f"model:{index}", state):
+                    state.calls.update(
+                        (part.call_id, part) for part in item.content if isinstance(part, ToolCall)
+                    )
+    state.skipped_metadata = skipped_metadata
+    state.skipped_kinds = skipped_kinds
+    for index, row in enumerate(tail, 1):
         state.consume(row, index)
     if (
         state.turn is not None
@@ -685,7 +720,28 @@ def read_rollout(data: bytes, identity: Identity, branch_id: str | None = None) 
     )
     result = native.restore_session(result, meta.get("ringleader"))
     validate(result)
-    return result
+    return result, _warnings(skipped_metadata, skipped_kinds)
+
+
+def _warnings(skipped_metadata: Counter[str], skipped_kinds: Counter[str]) -> tuple[str, ...]:
+    warnings = []
+    if skipped_metadata:
+        warnings.append(
+            native.skip_warning(
+                "Skipped unfamiliar Codex response metadata fields",
+                skipped_metadata,
+                "fields",
+            )
+        )
+    if skipped_kinds:
+        warnings.append(
+            native.skip_warning(
+                "Skipped unfamiliar Codex developer content kinds",
+                skipped_kinds,
+                "kinds",
+            )
+        )
+    return tuple(warnings)
 
 
 def _encoded_blocks(
@@ -1117,10 +1173,10 @@ class CodexAdapter:
 
     def inspect_source(self, request: SourceRequest) -> Compatibility:
         try:
-            self.snapshot(request)
-            return Compatibility(True, PROFILE, ())
+            snapshot = self.snapshot(request)
         except (PreservationError, OSError) as exc:
             return Compatibility(False, None, (str(exc),))
+        return Compatibility(True, PROFILE, (), warnings=snapshot.warnings)
 
     def snapshot(self, request: SourceRequest) -> SourceSnapshot:
         if request.identity.agent != "codex":
@@ -1135,15 +1191,23 @@ class CodexAdapter:
                 break
         else:
             raise PreservationError("Codex name index changed during snapshot")
-        rollout = decompress(files[0].data) if is_zstd(path) else files[0].data
-        conversation = read_rollout(rollout, request.identity, request.branch_id)
+        if is_zstd(path):
+            try:
+                rollout = decompress(files[0].data, max_bytes=native.MAX_BYTES)
+            except ValueError as exc:
+                raise PreservationError("Source rollout exceeds maximum size") from exc
+        else:
+            rollout = files[0].data
+        conversation, warnings = _read_rollout(
+            rollout, request.identity, request.branch_id, strict=request.strict
+        )
         if present and files[1].data.strip():
             for row in native.records(files[1].data):
                 if row.get("id") == request.identity.native_id and isinstance(
                     row.get("thread_name"), str
                 ):
                     conversation = replace(conversation, title=row["thread_name"].strip() or None)
-        return SourceSnapshot(conversation, (files[0],), PROFILE.name)
+        return SourceSnapshot(conversation, (files[0],), PROFILE.name, warnings=warnings)
 
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         result = native.probe_version(self.executable, "codex", runner)
@@ -1323,7 +1387,7 @@ class CodexAdapter:
 
     def read_stage(self, stage: NativeStage) -> Conversation:
         item = next(item for item in stage.files if item.relative_path == stage.source_ref)
-        return read_rollout(item.data, stage.identity)
+        return read_rollout(item.data, stage.identity, strict=True)
 
     def normalizations(self, profile: FormatProfile) -> tuple[Normalization, ...]:
         if profile != PROFILE:

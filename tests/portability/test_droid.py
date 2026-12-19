@@ -11,7 +11,13 @@ from uuid import uuid4
 import pytest
 from ringleader.portability import diagnostics, launch, native, native_resume
 from ringleader.portability.adapters import builtin_adapters
-from ringleader.portability.capabilities import NativeRoots, RunRequest, RunResult, TargetRequest
+from ringleader.portability.capabilities import (
+    NativeRoots,
+    RunRequest,
+    RunResult,
+    SourceRequest,
+    TargetRequest,
+)
 from ringleader.portability.compare import compare
 from ringleader.portability.droid import (
     ANSWERED_LATER,
@@ -305,6 +311,82 @@ def test_hidden_messages_after_the_latest_compaction_are_following_context():
 def test_unrecognised_shapes_fail_closed(row, reason):
     with pytest.raises(PreservationError, match=reason):
         parse(message("u", "user", text("hi")), message("a", "assistant", text("ok")), row)
+
+
+def envelope(key, role, content, **extra):
+    row = message(key, role, content)
+    row.update(extra)
+    return row
+
+
+def _droid_request(tmp_path: Path, *rows: dict[str, Any], strict: bool = False) -> SourceRequest:
+    native_roots = roots(tmp_path)
+    slug = droid_slug(str(native_roots.cwd))
+    relative = f"sessions/{slug}/{IDENTITY.native_id}.jsonl"
+    path = native_roots.store / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("".join(json.dumps(row) + "\n" for row in (header(), *rows)).encode())
+    return SourceRequest(IDENTITY, native_roots, relative, strict=strict)
+
+
+def test_seq_envelope_key_is_tolerated(tmp_path):
+    request = _droid_request(
+        tmp_path,
+        envelope("u", "user", text("hi"), seq=1),
+        envelope("a", "assistant", text("ok"), seq=2),
+        strict=True,
+    )
+    snapshot = DroidAdapter().snapshot(request)
+    assert snapshot.warnings == ()
+    assert texts(snapshot.conversation.history) == [
+        ("user", ["hi"]),
+        ("assistant", ["ok"]),
+    ]
+
+
+def test_unfamiliar_envelope_fields_warn_when_lenient(tmp_path):
+    request = _droid_request(
+        tmp_path,
+        envelope("u", "user", text("hi"), futureField=1, anotherFuture=2),
+        envelope("a", "assistant", text("ok"), futureField=3),
+    )
+    adapter = DroidAdapter()
+    snapshot = adapter.snapshot(request)
+    assert len(snapshot.conversation.history) == 2
+    expected = (
+        (
+            "Skipped unfamiliar Droid message envelope fields: anotherFuture (1), futureField (2); "
+            "their semantics were not converted. Use --strict to refuse these fields."
+        ),
+    )
+    assert snapshot.warnings == expected
+    assert adapter.inspect_source(request).warnings == expected
+
+
+def test_unfamiliar_envelope_fields_refuse_when_strict(tmp_path):
+    request = _droid_request(
+        tmp_path,
+        envelope("u", "user", text("hi"), futureField=1),
+        strict=True,
+    )
+    with pytest.raises(
+        PreservationError, match="Unsupported Droid message envelope field: futureField"
+    ):
+        DroidAdapter().snapshot(request)
+
+
+def test_staged_readback_stays_strict_for_envelope_fields(tmp_path):
+    adapter = DroidAdapter()
+    original = hidden_conversation()
+    stage = adapter.stage(original, target(tmp_path, original))
+    rows = native.records(stage.files[0].data)
+    rows[1]["futureField"] = 1
+    data = native.jsonl(rows)
+    staged = replace(stage, files=(replace(stage.files[0], data=data), *stage.files[1:]))
+    with pytest.raises(
+        PreservationError, match="Unsupported Droid message envelope field: futureField"
+    ):
+        adapter.read_stage(staged)
 
 
 def test_droid_slug_matches_droids_own_encoder():

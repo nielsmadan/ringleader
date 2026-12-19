@@ -91,8 +91,21 @@ def open_text(path: str | Path, *, errors: Literal["strict", "replace"] = "stric
     return io.TextIOWrapper(io.BufferedReader(_Decoded(reader)), encoding="utf-8", errors=errors)
 
 
-def decompress(data: bytes) -> bytes:
+def decompress(data: bytes, *, max_bytes: int | None = None) -> bytes:
     with _Decoded(
         zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data), read_across_frames=True)
     ) as reader:
-        return reader.read() or b""
+        if max_bytes is None:
+            return reader.read() or b""
+        if max_bytes < 0:
+            raise ValueError("max_bytes must be non-negative")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = reader.read(min(65536, max_bytes - total + 1))
+            if not chunk:
+                return b"".join(chunks)
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"Compressed payload exceeds maximum size ({max_bytes} bytes)")
+            chunks.append(chunk)

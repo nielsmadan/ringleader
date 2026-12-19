@@ -340,7 +340,7 @@ def _override_record(agent: str, version: str, now: datetime) -> VerificationRec
         HARNESS_VERSION[agent],
         USER_OVERRIDE,
         now.isoformat(timespec="seconds"),
-        inputs=harness_inputs(),
+        inputs=harness_inputs(agent),
     )
 
 

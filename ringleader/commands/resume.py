@@ -254,7 +254,7 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--strict",
         action="store_true",
-        help="refuse unfamiliar standalone Claude records during native conversion",
+        help="refuse unfamiliar transcript records, attachments, and metadata during native conversion",
     )
     scope = ap.add_mutually_exclusive_group()
     scope.add_argument("--all", action="store_true", help="start the picker over every session")

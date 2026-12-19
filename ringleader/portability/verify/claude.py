@@ -11,12 +11,9 @@ from .. import native
 from ..capabilities import NativeRoots, NativeStage, TargetRequest
 from ..claude import PROFILE, ClaudeAdapter, cli_version, read
 from ..compare import compare
-from ..model import Checkpoint, Conversation, Identity, Message, PreservationError, Text
-from ..pi import PROFILE as PI_PROFILE
-from ..pi import PiAdapter
+from ..model import Conversation, Identity, PreservationError
 from ..versions import parse_version
 from .common import (
-    PNG,
     HarnessResult,
     VerificationFailed,
     environment,
@@ -27,41 +24,10 @@ from .common import (
     require_outside_checkout,
     run_native,
 )
-from .fixtures import native_conversation
+from .fixtures import IMAGE, checkpointed, source_conversation
 
 VARIANTS = ("success-image", "textual-failure", "failed-image-negative")
-IMAGE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}}
 EXPECTED_ROLES = ["user", "assistant", "user", "assistant", "user"]
-
-
-def source_conversation(base: Path) -> Conversation:
-    roots = isolated_roots(base)
-    stage = PiAdapter().stage(
-        native_conversation(),
-        TargetRequest(Identity("pi", str(uuid4())), roots, PI_PROFILE, "Native portability smoke"),
-    )
-    return PiAdapter().read_stage(stage)
-
-
-def checkpointed(original: Conversation, summary_text: str) -> Conversation:
-    summary = Message(
-        "summary",
-        "user",
-        (Text(summary_text),),
-        original.history[0].provenance,
-        timestamp=original.history[0].timestamp,
-    )
-    checkpoint = Checkpoint(
-        "checkpoint",
-        original.history[2].id,
-        (summary,),
-        tuple(item.id for item in original.history[1:3]),
-    )
-    return replace(
-        original,
-        checkpoints=(checkpoint,),
-        context=native.linked([summary, *original.history[1:]]),
-    )
 
 
 def _variant_rows(stage: NativeStage, variant: str) -> bytes:
@@ -129,15 +95,24 @@ def assert_request(messages: list[dict[str, Any]], compact: bool, variant: str) 
     )
     tool = messages[2]["content"][0]
     require_equal(tool["tool_use_id"], call["id"], "tool pairing")
-    require_equal(tool["is_error"], variant != "success-image", "tool error flag")
+    stripped = tool["content"] in ([{"type": "text", "text": "read failed"}], "read failed")
     if variant == "success-image":
+        require(tool["is_error"] is False, "tool error flag")
         require_equal(
             tool["content"], [{"type": "text", "text": "read failed"}, IMAGE], "tool image"
         )
+    elif variant == "textual-failure":
+        require(tool["is_error"] is True, "tool error flag")
+        require(stripped, "failed tool result drops its image")
     else:
+        rewritten = tool["is_error"] is False and tool["content"] == [
+            {"type": "text", "text": "This tool call failed.\n"},
+            {"type": "text", "text": "read failed"},
+            IMAGE,
+        ]
         require(
-            tool["content"] in ([{"type": "text", "text": "read failed"}], "read failed"),
-            "failed tool result drops its image",
+            (tool["is_error"] is True and stripped) or rewritten,
+            "failed tool result mutates error/image semantics",
         )
     require_equal(messages[3]["content"][0]["text"], "Final answer", "final answer order")
 

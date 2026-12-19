@@ -100,15 +100,20 @@ recreating another process's session. Unverified private remnants are named.
 
 ## Compatibility
 
-Claude conversion skips unfamiliar standalone record types, such as `tools-used`,
-with a warning listing each skipped type and its count. Their semantics are not
-converted; the original transcript remains intact. Messages, tool exchanges,
-compaction, and parent links still undergo validation. Unknown records carrying
-message or parent-chain fields still refuse conversion.
+By default, conversion uses lenient reading for unfamiliar non-conversational records
+and metadata, emitting warnings that list each skipped or carried kind and its count:
+Claude skips unfamiliar standalone record types (such as `tools-used`), `compactMetadata`
+keys, `system` subtypes, and unrendered attachments, and carries unfamiliar attachments
+that include `rendered` text as hidden harness messages; Codex skips unfamiliar
+`response_item` metadata keys and `developer` content kinds; Droid skips unfamiliar
+message envelope fields. Their semantics are not converted; the original transcript
+remains intact. Messages, tool exchanges, compaction, and parent links still undergo
+validation, and unknown Claude records carrying message or parent-chain fields still
+refuse conversion.
 
 Use `--strict` on `rl resume --to`, `rl session convert`, `rl session fork`, or
-`rl session handoff` to refuse unfamiliar standalone records too. For an audit
-without publishing a session:
+`rl session handoff` to refuse those unfamiliar records, attachments, and metadata too.
+For an audit without publishing a session:
 
 ```sh
 rl session convert <id> --to codex --strict --dry-run

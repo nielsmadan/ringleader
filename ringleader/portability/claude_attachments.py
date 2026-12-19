@@ -34,6 +34,7 @@ CARRY = frozenset(
         "relevant_memories",
         "agent_mention",
         "peer_mention",
+        "skill_mention",
         "hook_blocking_error",
         "hook_stopped_continuation",
         "async_hook_response",
@@ -57,6 +58,7 @@ DROP_REGENERATED = frozenset(
         "session_context",
         "auto_mode",
         "auto_mode_exit",
+        "auto_mode_rules",
         "silent_turn_reminder",
         "dynamic_skill",
         "remote_session_change",
@@ -138,7 +140,12 @@ DROP_TELEMETRY = frozenset(
 REGENERATED_PREFIXES = ("tool_hosts_", "ultra_effort_")
 TELEMETRY_SUFFIXES = ("_reminder_sent",)
 HOOK_KINDS = ("hook_success", "hook_additional_context")
-CARRIED_HOOK_EVENTS = ("UserPromptSubmit", "UserPromptExpansion", "PostToolUse")
+CARRIED_HOOK_EVENTS = (
+    "UserPromptSubmit",
+    "UserPromptExpansion",
+    "PostToolUse",
+    "PostToolUseFailure",
+)
 TELEMETRY_HOOK_EVENTS = ("Stop", "PreToolUse", "PostToolUseFailure")
 TEMPLATED_HOOK_SUCCESS_EVENTS = ("SessionStart", "UserPromptSubmit", "UserPromptExpansion")
 
@@ -215,15 +222,37 @@ def kind_of(row: dict[str, Any]) -> str:
     return kind
 
 
-def _hook_disposition(kind: str, attachment: dict[str, Any]) -> Disposition:
+def _classify_hook(
+    kind: str, attachment: dict[str, Any]
+) -> tuple[Disposition, None] | tuple[None, str]:
     event = attachment.get("hookEvent")
     if event == "SessionStart":
-        return "drop"
+        return "drop", None
     if kind == "hook_success" and event in TELEMETRY_HOOK_EVENTS:
-        return "drop"
+        return "drop", None
     if event in CARRIED_HOOK_EVENTS:
-        return "carry" if attachment.get("content") else "drop"
-    raise PreservationError(f"Unsupported Claude attachment kind: {kind} for {event}")
+        return ("carry" if attachment.get("content") else "drop"), None
+    return None, f"{kind} for {event}"
+
+
+def classify(row: dict[str, Any]) -> tuple[Disposition, None] | tuple[None, str]:
+    kind = kind_of(row)
+    attachment = row["attachment"]
+    if kind in HOOK_KINDS:
+        return _classify_hook(kind, attachment)
+    if kind in DROP_REGENERATED or kind.startswith(REGENERATED_PREFIXES):
+        return "drop", None
+    if kind in DROP_TELEMETRY or kind.endswith(TELEMETRY_SUFFIXES):
+        if row.get("rendered") not in (None, []):
+            raise PreservationError(f"Unsupported Claude attachment kind: {kind}")
+        return "drop", None
+    if kind == "poll_events" and attachment.get("deliveredVia") is not None:
+        return "drop", None
+    if kind == "queued_command" and human_prompt(attachment):
+        return "visible", None
+    if kind in CARRY:
+        return "carry", None
+    return None, kind
 
 
 def human_prompt(attachment: dict[str, Any]) -> bool:
@@ -233,26 +262,6 @@ def human_prompt(attachment: dict[str, Any]) -> bool:
         and attachment.get("isMeta") is not True
         and (origin is None or (isinstance(origin, dict) and origin.get("kind") == "human"))
     )
-
-
-def disposition(row: dict[str, Any]) -> Disposition:
-    kind = kind_of(row)
-    attachment = row["attachment"]
-    if kind in HOOK_KINDS:
-        return _hook_disposition(kind, attachment)
-    if kind in DROP_REGENERATED or kind.startswith(REGENERATED_PREFIXES):
-        return "drop"
-    if kind in DROP_TELEMETRY or kind.endswith(TELEMETRY_SUFFIXES):
-        if row.get("rendered") not in (None, []):
-            raise PreservationError(f"Unsupported Claude attachment kind: {kind}")
-        return "drop"
-    if kind == "poll_events" and attachment.get("deliveredVia") is not None:
-        return "drop"
-    if kind == "queued_command" and human_prompt(attachment):
-        return "visible"
-    if kind in CARRY:
-        return "carry"
-    raise PreservationError(f"Unsupported Claude attachment kind: {kind}")
 
 
 def task_notification(attachment: dict[str, Any]) -> bool:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -85,7 +86,7 @@ BOOTSTRAP_PREFIXES = ("context-", "__internal__system-reminder__", "todo-stale-"
 ANSWERED_LATER = "Droid tool call was answered after an intervening message; cannot import safely"
 SKIPPED_RECORDS = frozenset({"todo_state", "agent_turn_outcome"})
 ENVELOPE_KEYS = frozenset(
-    {"type", "id", "parentId", "timestamp", "message", "compactionSummaryId", "ringleader"}
+    {"type", "id", "parentId", "timestamp", "message", "compactionSummaryId", "ringleader", "seq"}
 )
 MESSAGE_KEYS = frozenset(
     {
@@ -250,6 +251,8 @@ class _Reader:
     closed: set[str] = field(default_factory=set)
     compactions: list[tuple[Message, int, int]] = field(default_factory=list)
     last: dict[str, Any] | None = None
+    strict: bool = False
+    skipped_envelope: Counter[str] = field(default_factory=Counter)
 
     def row(self, row: dict[str, Any]) -> None:
         kind = row.get("type")
@@ -264,7 +267,12 @@ class _Reader:
         self.last = row
 
     def message(self, row: dict[str, Any]) -> None:
-        _unknown(row, ENVELOPE_KEYS, "message envelope field")
+        if not row.keys() <= ENVELOPE_KEYS:
+            extra = row.keys() - ENVELOPE_KEYS
+            if self.strict:
+                raise PreservationError(f"Unsupported Droid message envelope field: {min(extra)}")
+            for key in extra:
+                self.skipped_envelope[key] += 1
         key = native.string(row.get("id"), "message ID")
         data = row.get("message")
         if not isinstance(data, dict):
@@ -410,12 +418,21 @@ class _Reader:
         )
 
 
-def read(data: bytes, identity: Identity, branch_id: str | None = None) -> Conversation:
+def read(
+    data: bytes, identity: Identity, branch_id: str | None = None, *, strict: bool = False
+) -> Conversation:
+    conversation, _ = _read(data, identity, branch_id, strict=strict)
+    return conversation
+
+
+def _read(
+    data: bytes, identity: Identity, branch_id: str | None = None, *, strict: bool = False
+) -> tuple[Conversation, tuple[str, ...]]:
     if identity.agent != "droid":
         raise PreservationError("Source identity does not belong to droid")
     rows = native.records(data)
     header = _header(rows[0], identity)
-    reader = _Reader(identity)
+    reader = _Reader(identity, strict=strict)
     for row in rows[1:]:
         reader.row(row)
     result = native.restore_session(
@@ -424,7 +441,18 @@ def read(data: bytes, identity: Identity, branch_id: str | None = None) -> Conve
     validate(result)
     _validate_replay(result.history)
     _validate_replay(result.context)
-    return result
+    warnings = (
+        (
+            native.skip_warning(
+                "Skipped unfamiliar Droid message envelope fields",
+                reader.skipped_envelope,
+                "fields",
+            ),
+        )
+        if reader.skipped_envelope
+        else ()
+    )
+    return result, warnings
 
 
 def _validate_replay(messages: tuple[Message, ...]) -> None:
@@ -534,19 +562,20 @@ class DroidAdapter:
 
     def inspect_source(self, request: SourceRequest) -> Compatibility:
         try:
-            self.snapshot(request)
+            snapshot = self.snapshot(request)
         except PreservationError as exc:
             return Compatibility(False, None, (str(exc),))
-        return Compatibility(True, PROFILE, ())
+        return Compatibility(True, PROFILE, (), warnings=snapshot.warnings)
 
     def snapshot(self, request: SourceRequest) -> SourceSnapshot:
         files = snapshot_files(
             (("session", native.source_path(request.source_ref, request.roots)),),
             max_bytes=native.MAX_BYTES,
         )
-        return SourceSnapshot(
-            read(files[0].data, request.identity, request.branch_id), files, PROFILE.name
+        conversation, warnings = _read(
+            files[0].data, request.identity, request.branch_id, strict=request.strict
         )
+        return SourceSnapshot(conversation, files, PROFILE.name, warnings=warnings)
 
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         try:
@@ -778,6 +807,7 @@ class DroidAdapter:
         return read(
             next(item.data for item in stage.files if item.relative_path == stage.source_ref),
             stage.identity,
+            strict=True,
         )
 
     def launch_request(self, identity: Identity, roots: NativeRoots) -> RunRequest:

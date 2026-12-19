@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from . import claude_attachments, claude_chain, native
@@ -109,6 +109,7 @@ SYSTEM_DROPPED = frozenset(
         "turn_duration",
         "stop_hook_summary",
         "model_refusal_fallback",
+        "scheduled_task_fire",
     }
 )
 RETRACTION_PREFIX = 24
@@ -122,6 +123,9 @@ COMPACT_METADATA = frozenset(
         "preCompactDiscoveredTools",
         "preservedSegment",
         "preservedMessages",
+        "preCompactOrganizationsCoverStart",
+        "precomputed",
+        "preCompactArtifactReadVersions",
     }
 )
 INTERRUPTIONS = (
@@ -194,10 +198,10 @@ def _attachment_annotations(
 
 
 def _content(row: dict[str, Any], message: dict[str, Any]) -> Any:
-    content = deepcopy(message.get("content"))
     annotations = row.get("ringleaderAttachments")
     if annotations is None:
-        return content
+        return message.get("content")
+    content = deepcopy(message.get("content"))
     images = _images(content)
     if not isinstance(annotations, list) or len(annotations) != len(images):
         raise PreservationError("Invalid Claude attachment annotations")
@@ -257,21 +261,98 @@ def _message(row: dict[str, Any], identity: Identity, assets: list[Attachment]) 
     return native.restore(result, row)
 
 
+@dataclass
+class _Skip:
+    standalone: Counter[str] = field(default_factory=Counter)
+    compact: Counter[str] = field(default_factory=Counter)
+    system: Counter[str] = field(default_factory=Counter)
+    carried: Counter[str] = field(default_factory=Counter)
+    dropped: Counter[str] = field(default_factory=Counter)
+    _seen: dict[str, set[str]] = field(default_factory=dict)
+
+    def record_once(
+        self, bucket: Literal["system", "carried", "dropped"], uuid: str, label: str
+    ) -> None:
+        seen = self._seen.setdefault(bucket, set())
+        if uuid not in seen:
+            seen.add(uuid)
+            counter = {"system": self.system, "carried": self.carried, "dropped": self.dropped}[
+                bucket
+            ]
+            counter[label] += 1
+
+    def warnings(self) -> tuple[str, ...]:
+        items: list[str] = []
+        if self.standalone:
+            items.append(
+                native.skip_warning(
+                    "Skipped unfamiliar standalone Claude transcript records",
+                    self.standalone,
+                    "records",
+                )
+            )
+        if self.compact:
+            items.append(
+                native.skip_warning(
+                    "Skipped unfamiliar Claude compaction metadata fields",
+                    self.compact,
+                    "fields",
+                )
+            )
+        if self.system:
+            items.append(
+                native.skip_warning(
+                    "Skipped unfamiliar Claude system records",
+                    self.system,
+                    "records",
+                )
+            )
+        if self.carried:
+            items.append(
+                native.skip_warning(
+                    "Carried unfamiliar Claude attachments via rendered text",
+                    self.carried,
+                    "attachments",
+                    unconverted=False,
+                )
+            )
+        if self.dropped:
+            items.append(
+                native.skip_warning(
+                    "Skipped unfamiliar unrendered Claude attachments",
+                    self.dropped,
+                    "attachments",
+                )
+            )
+        return tuple(items)
+
+
 def _boundary(row: dict[str, Any]) -> dict[str, Any]:
     if row.get("parentUuid") is not None:
         raise PreservationError("Unsupported Claude compact boundary parent graph")
     metadata = row.get("compactMetadata", {})
-    if not isinstance(metadata, dict) or set(metadata) - COMPACT_METADATA:
+    if not isinstance(metadata, dict):
         raise PreservationError("Unsupported Claude retained-segment compaction metadata")
     claude_chain.validate_metadata(metadata)
     return row
 
 
+def _check_boundary_metadata(
+    boundaries: list[dict[str, Any]], *, strict: bool, skip: _Skip
+) -> None:
+    for row in boundaries:
+        metadata = row.get("compactMetadata", {})
+        if not metadata.keys() <= COMPACT_METADATA:
+            if strict:
+                raise PreservationError("Unsupported Claude retained-segment compaction metadata")
+            for key in metadata.keys() - COMPACT_METADATA:
+                skip.compact[key] += 1
+
+
 def _graph(
-    rows: list[dict[str, Any]], identity: Identity, *, strict: bool
-) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    rows: list[dict[str, Any]], identity: Identity, *, strict: bool, skip: _Skip
+) -> list[dict[str, Any]]:
     graph = []
-    skipped: Counter[str] = Counter()
     for row in rows:
         kind = row.get("type")
         if not isinstance(kind, str) or not kind:
@@ -297,39 +378,41 @@ def _graph(
                 key in row for key in ("uuid", "parentUuid", "logicalParentUuid", "message")
             ):
                 raise PreservationError(f"Unsupported Claude transcript entry: {kind}")
-            skipped[kind] += 1
+            skip.standalone[kind] += 1
             continue
         graph.append(_boundary(row) if claude_chain.is_boundary(row) else row)
-    warnings = (
-        (
-            "Skipped unfamiliar standalone Claude transcript records: "
-            + ", ".join(f"{kind} ({count})" for kind, count in sorted(skipped.items()))
-            + "; their semantics were not converted. Use --strict to refuse these records.",
-        )
-        if skipped
-        else ()
-    )
-    return graph, warnings
+    return graph
 
 
-def _attachment(row: dict[str, Any], identity: Identity, human_turn: bool) -> Message | None:
-    disposition = claude_attachments.disposition(row)
-    if disposition == "drop":
+def _attachment(
+    row: dict[str, Any], identity: Identity, *, human_turn: bool, strict: bool, skip: _Skip
+) -> Message | None:
+    disposition, label = claude_attachments.classify(row)
+    if label is not None:
+        if strict:
+            raise PreservationError(f"Unsupported Claude attachment kind: {label}")
+        texts = claude_attachments.rendered(row, human_turn)
+        if not texts:
+            skip.record_once("dropped", row["uuid"], label)
+            return None
+        skip.record_once("carried", row["uuid"], label)
+        visible = False
+    elif disposition == "drop":
         return None
-    texts = claude_attachments.texts(row, human_turn)
-    if not texts:
-        return None
+    else:
+        texts = claude_attachments.texts(row, human_turn)
+        if not texts:
+            return None
+        visible = disposition == "visible"
     evidence = f"attachment:{claude_attachments.kind_of(row)}"
-    provenance = Provenance(
-        "authored" if disposition == "visible" else "harness", identity, row["uuid"], evidence
-    )
+    provenance = Provenance("authored" if visible else "harness", identity, row["uuid"], evidence)
     return Message(
         row["uuid"],
         "user",
         tuple(Text(text) for text in texts),
         provenance,
         timestamp=native.timestamp(row.get("timestamp"), provenance),
-        hidden=disposition != "visible",
+        hidden=not visible,
     )
 
 
@@ -348,7 +431,13 @@ def _local_command(row: dict[str, Any], identity: Identity) -> Message:
 
 
 def _row_message(
-    row: dict[str, Any], identity: Identity, assets: list[Attachment], human_turn: bool
+    row: dict[str, Any],
+    identity: Identity,
+    assets: list[Attachment],
+    *,
+    human_turn: bool,
+    strict: bool,
+    skip: _Skip,
 ) -> Message | None:
     if row["type"] == "progress":
         return None
@@ -358,9 +447,12 @@ def _row_message(
             return _local_command(row, identity)
         if subtype in SYSTEM_DROPPED:
             return None
-        raise PreservationError(f"Unsupported Claude system content: {subtype}")
+        if not isinstance(subtype, str) or not subtype or strict:
+            raise PreservationError(f"Unsupported Claude system content: {subtype}")
+        skip.record_once("system", row["uuid"], subtype)
+        return None
     if row["type"] == "attachment":
-        return _attachment(row, identity, human_turn)
+        return _attachment(row, identity, human_turn=human_turn, strict=strict, skip=skip)
     if row.get("isVirtual") or claude_chain.synthetic_error(row):
         return None
     message = _message(row, identity, assets)
@@ -428,7 +520,8 @@ def _image_placeholder(row: dict[str, Any]) -> bool:
 
 
 def _after_human_prompt(path: list[dict[str, Any]], index: int) -> bool:
-    for row in reversed(path[:index]):
+    for position in range(index - 1, -1, -1):
+        row = path[position]
         if row["type"] == "assistant":
             return False
         if row["type"] != "user":
@@ -505,7 +598,10 @@ def _converted(
     rows: list[dict[str, Any]],
     identity: Identity,
     assets: list[Attachment],
+    *,
     compaction_stops: bool,
+    strict: bool,
+    skip: _Skip,
 ) -> Converted:
     rows, interrupted = claude_chain.resolved(_retract(rows))
     human_turn = _human_turn(rows)
@@ -515,7 +611,14 @@ def _converted(
                 row,
                 None
                 if claude_chain.is_boundary(row)
-                else _row_message(row, identity, assets, row["uuid"] in human_turn),
+                else _row_message(
+                    row,
+                    identity,
+                    assets,
+                    human_turn=row["uuid"] in human_turn,
+                    strict=strict,
+                    skip=skip,
+                ),
             )
             for row in _hoist(rows, compaction_stops)
         ]
@@ -537,10 +640,8 @@ def _interrupted_result(row: dict[str, Any], call: str, identity: Identity) -> M
 
 
 def _delivery(row: dict[str, Any]) -> bool:
-    if row["type"] == "attachment":
+    if row["type"] in ("attachment", "system"):
         return True
-    if row["type"] == "system":
-        return not claude_chain.is_boundary(row)
     return row["type"] == "user" and (
         row.get("turnCompanion") is True or isinstance(row.get("sourceToolUseID"), str)
     )
@@ -551,9 +652,21 @@ def _responses(converted: Converted) -> Converted:
     head: tuple[int, str, Message] | None = None
     pending_results: Converted = []
     pending_delivery: Converted = []
+
+    def flush() -> None:
+        nonlocal pending_results, pending_delivery
+        result.extend(pending_results)
+        result.extend(pending_delivery)
+        pending_results = []
+        pending_delivery = []
+
     for row, message in converted:
         response = claude_chain.message_id(row) if "ringleader" not in row else None
-        if message is None:
+        if claude_chain.is_boundary(row):
+            flush()
+            head = None
+            result.append((row, None))
+        elif message is None:
             result.append((row, None))
         elif head is not None and message.role == "assistant" and response == head[1]:
             merged = replace(head[2], content=head[2].content + message.content)
@@ -569,18 +682,14 @@ def _responses(converted: Converted) -> Converted:
         elif head is not None and _delivery(row):
             pending_delivery.append((row, message))
         else:
-            result.extend(pending_results)
-            result.extend(pending_delivery)
-            pending_results = []
-            pending_delivery = []
+            flush()
             head = (
                 (len(result), response, message)
                 if response and message.role == "assistant"
                 else None
             )
             result.append((row, message))
-    result.extend(pending_results)
-    result.extend(pending_delivery)
+    flush()
     return result
 
 
@@ -627,6 +736,37 @@ class _Compaction:
         self.retained_context.append(message)
 
 
+@dataclass
+class _Leading:
+    _phase: Literal["idle", "awaiting_summary", "summarized"] = "idle"
+
+    @property
+    def active(self) -> bool:
+        return self._phase != "idle"
+
+    def boundary(self) -> None:
+        if self._phase == "awaiting_summary":
+            raise PreservationError("Claude compact boundary is missing its summary")
+        self._phase = "awaiting_summary"
+
+    def summary(self) -> None:
+        self._phase = "summarized"
+
+    def pre_summary(self, message: Message) -> bool:
+        if self._phase != "awaiting_summary":
+            return False
+        if not message.hidden:
+            raise PreservationError("Claude compact boundary is missing its summary")
+        return True
+
+    def close(self) -> None:
+        self._phase = "idle"
+
+    def finish(self) -> None:
+        if self._phase == "awaiting_summary":
+            raise PreservationError("Claude compact boundary is missing its summary")
+
+
 def _history(
     converted: Converted, preserved: dict[str, tuple[str, ...]]
 ) -> tuple[list[Message], list[Checkpoint], list[Message]]:
@@ -634,17 +774,32 @@ def _history(
     every: list[Message] = []
     checkpoints: list[Checkpoint] = []
     current: _Compaction | None = None
+    leading = _Leading()
+
+    def close() -> None:
+        nonlocal current
+        if current is not None:
+            checkpoints.append(current.checkpoint(preserved[current.boundary["uuid"]], history))
+            current = None
+
     for row, message in converted:
         if claude_chain.is_boundary(row):
-            if current is not None:
-                checkpoints.append(current.checkpoint(preserved[current.boundary["uuid"]], history))
             if not history:
-                raise PreservationError("Claude compaction has no historical boundary")
+                leading.boundary()
+                every.clear()
+                continue
+            leading.close()
+            close()
             current = _Compaction(row, history[-1].id)
             continue
         if message is None:
             continue
         if row.get("isCompactSummary"):
+            if leading.active:
+                every.append(message)
+                history.append(message)
+                leading.summary()
+                continue
             if current is None:
                 raise PreservationError("Claude summary lacks a compact boundary")
             current.summary.append(message)
@@ -657,14 +812,15 @@ def _history(
                 raise PreservationError("Invalid Claude retained-context annotation")
             current.owned(message)
         elif current is None or current.summary or not message.hidden:
-            if current is not None:
-                checkpoints.append(current.checkpoint(preserved[current.boundary["uuid"]], history))
-                current = None
+            if leading.pre_summary(message):
+                continue
+            leading.close()
+            close()
             every.append(message)
             if not message.hidden:
                 history.append(message)
-    if current is not None:
-        checkpoints.append(current.checkpoint(preserved[current.boundary["uuid"]], history))
+    leading.finish()
+    close()
     return history, checkpoints, every
 
 
@@ -749,22 +905,34 @@ def _read(
     if identity.agent != "claude-code":
         raise PreservationError("Source identity does not belong to claude-code")
     rows = native.records(data)
-    graph, warnings = _graph(rows, identity, strict=strict)
+    skip = _Skip()
+    graph = _graph(rows, identity, strict=strict, skip=skip)
     entries = claude_chain.index(graph)
     leaf = claude_chain.leaf(entries, branch_id)
     chain = claude_chain.recover(entries, claude_chain.walk(entries, leaf))
     boundaries = [row for row in chain if claude_chain.is_boundary(row)]
+    _check_boundary_metadata(boundaries, strict=strict, skip=skip)
     preserved = {
         row["uuid"]: (claude_chain.preserved(row, entries.rows) or ("", ()))[1]
         for row in boundaries
     }
     assets: list[Attachment] = []
-    history, checkpoints, every = _history(_converted(chain, identity, assets, True), preserved)
+    history, checkpoints, every = _history(
+        _converted(chain, identity, assets, compaction_stops=True, strict=strict, skip=skip),
+        preserved,
+    )
     context = native.linked(every)
-    if boundaries:
-        latest = boundaries[-1]
+    if checkpoints:
+        latest = next(row for row in reversed(boundaries) if row["uuid"] == checkpoints[-1].id)
         checkpoints[-1], context = _latest(
-            _converted(claude_chain.context(entries, leaf, latest, chain), identity, assets, False),
+            _converted(
+                claude_chain.context(entries, leaf, latest, chain),
+                identity,
+                assets,
+                compaction_stops=False,
+                strict=strict,
+                skip=skip,
+            ),
             history,
             checkpoints[-1],
             preserved[latest["uuid"]],
@@ -799,7 +967,7 @@ def _read(
         raise PreservationError("Duplicate Claude session annotations")
     result = native.restore_session(result, metadata[0] if metadata else None)
     validate(result)
-    return result, warnings
+    return result, skip.warnings()
 
 
 def _checkpoint_stream(conversation: Conversation) -> tuple[Message, ...]:

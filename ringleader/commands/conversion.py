@@ -159,7 +159,9 @@ def cmd_convert(argv: list[str]) -> int:
         "--compact", action="store_true", help="deterministic tool omission; no model call"
     )
     ap.add_argument(
-        "--strict", action="store_true", help="refuse unfamiliar standalone Claude records"
+        "--strict",
+        action="store_true",
+        help="refuse unfamiliar transcript records, attachments, and metadata",
     )
     ap.add_argument("--dry-run", action="store_true", help="validate without persistent writes")
     args = ap.parse_args(argv)
@@ -254,7 +256,9 @@ def _fork(argv: list[str], *, handoff: bool) -> int:
     ap.add_argument("--to", required=handoff, help="destination agent (fork defaults to source)")
     ap.add_argument("--compact", action="store_true")
     ap.add_argument(
-        "--strict", action="store_true", help="refuse unfamiliar standalone Claude records"
+        "--strict",
+        action="store_true",
+        help="refuse unfamiliar transcript records, attachments, and metadata",
     )
     if not handoff:
         ap.add_argument(

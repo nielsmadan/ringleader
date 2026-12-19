@@ -42,9 +42,21 @@ from .model import (
 from .serialization import decode_value, encode_value
 from .versions import VersionVerdict
 
-MAX_BYTES = 128 * 1024 * 1024
+MAX_BYTES = 512 * 1024 * 1024
 AUTH_MARKERS = ("authenticat", "device authorization", "browser opened", "device code")
 DROID_LOGIN = "droid --version started Factory's login flow; refusing droid as a target"
+
+
+def skip_warning(
+    prefix: str, counts: Mapping[str, int], noun: str, *, unconverted: bool = True
+) -> str:
+    items = ", ".join(f"{key} ({count})" for key, count in sorted(counts.items()))
+    suffix = (
+        f"; their semantics were not converted. Use --strict to refuse these {noun}."
+        if unconverted
+        else f". Use --strict to refuse these {noun}."
+    )
+    return f"{prefix}: {items}{suffix}"
 
 
 def records(data: bytes) -> list[dict[str, Any]]:

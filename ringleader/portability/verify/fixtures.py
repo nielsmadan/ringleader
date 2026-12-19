@@ -4,8 +4,10 @@ import base64
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 from .. import native
+from ..capabilities import TargetRequest
 from ..model import (
     Attachment,
     AttachmentRef,
@@ -21,11 +23,12 @@ from ..model import (
     ToolCall,
     ToolResult,
 )
-from .common import PNG
+from .common import PNG, isolated_roots
 
 SOURCE = Identity("pi", "source-session")
 TIMESTAMP = "2026-09-21T12:00:00.000Z"
 SESSION_ID = "019f9b5d-a83f-7f7f-aae9-b65fc6f1a65a"
+IMAGE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}}
 
 
 Role = Literal["user", "assistant", "system", "developer", "tool"]
@@ -570,3 +573,36 @@ def codex_compacted_records(cwd: Path) -> list[dict[str, Any]]:
         ),
         row("event_msg", {"type": "task_complete", "turn_id": second, "completed_at": 4}),
     ]
+
+
+def source_conversation(base: Path) -> Conversation:
+    from ..pi import PROFILE as PI_PROFILE  # noqa: PLC0415
+    from ..pi import PiAdapter  # noqa: PLC0415
+
+    roots = isolated_roots(base)
+    stage = PiAdapter().stage(
+        native_conversation(),
+        TargetRequest(Identity("pi", str(uuid4())), roots, PI_PROFILE, "Native portability smoke"),
+    )
+    return PiAdapter().read_stage(stage)
+
+
+def checkpointed(original: Conversation, summary_text: str) -> Conversation:
+    summary = Message(
+        "summary",
+        "user",
+        (Text(summary_text),),
+        original.history[0].provenance,
+        timestamp=original.history[0].timestamp,
+    )
+    checkpoint = Checkpoint(
+        "checkpoint",
+        original.history[2].id,
+        (summary,),
+        tuple(item.id for item in original.history[1:3]),
+    )
+    return replace(
+        original,
+        checkpoints=(checkpoint,),
+        context=native.linked([summary, *original.history[1:]]),
+    )

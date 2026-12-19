@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shlex
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -93,6 +94,14 @@ DESCRIPTORS: dict[str, Callable[[dict[str, Any]], str]] = {
     "WebSearch": lambda item: _line(native.string(item.get("query"), "web search query")),
     "ImageView": lambda item: _line(native.string(item.get("path"), "image path")),
     "Plan": lambda item: _line(native.string(item.get("text"), "plan")),
+    "DynamicToolCall": lambda item: (
+        (
+            f"{native.string(item['namespace'], 'dynamic tool namespace')}."
+            if item.get("namespace") is not None
+            else ""
+        )
+        + native.string(item.get("tool"), "dynamic tool")
+    ),
     "ContextCompaction": lambda item: "",
 }
 
@@ -101,13 +110,17 @@ ERROR_STATUSES: dict[str, frozenset[str]] = {
     "CommandExecution": frozenset({"failed", "declined"}),
     "FileChange": frozenset({"failed", "declined"}),
     "McpToolCall": frozenset({"failed"}),
+    "DynamicToolCall": frozenset({"failed"}),
 }
 
 
 def _item_error(item: dict[str, Any]) -> bool | None:
-    statuses = ERROR_STATUSES.get(native.string(item.get("type"), "turn item type"))
+    kind = native.string(item.get("type"), "turn item type")
+    statuses = ERROR_STATUSES.get(kind)
     if statuses is None:
         return None
+    if kind == "DynamicToolCall" and item.get("success") is False:
+        return True
     status = item.get("status")
     return isinstance(status, str) and status in statuses
 
@@ -227,7 +240,12 @@ def rollback_turns(
 
 
 def compaction_entries(
-    payload: dict[str, Any], items: list[dict[str, Any]], tolerated: frozenset[str]
+    payload: dict[str, Any],
+    items: list[dict[str, Any]],
+    tolerated: frozenset[str],
+    *,
+    strict: bool = False,
+    skipped_metadata: Counter[str] | None = None,
 ) -> list[Any]:
     unknown = sorted(set(payload) - tolerated)
     if unknown:
@@ -241,7 +259,7 @@ def compaction_entries(
     entries = as_array(metadata) if metadata is not None else [None] * len(items)
     if len(entries) != len(items):
         raise PreservationError("Codex replacement_history_metadata disagrees with history")
-    check_metadata(entries[-1])
+    check_metadata(entries[-1], strict=strict, skipped_metadata=skipped_metadata)
     return entries
 
 
@@ -275,6 +293,9 @@ class _Paginated:
     item_keys: dict[str, str] = field(default_factory=dict)
     turns: list[int] = field(default_factory=list)
     compaction: _Compaction | None = None
+    strict: bool = False
+    skipped_metadata: Counter[str] | None = None
+    skipped_kinds: Counter[str] | None = None
 
     def rollback(self, payload: dict[str, Any]) -> None:
         count = payload.get("num_turns")
@@ -288,18 +309,37 @@ class _Paginated:
         )
         self.full = rollback_turns([], self.full, [], count)[1]
 
+    def _probe_response(
+        self, raw: dict[str, Any], row: dict[str, Any], key: str
+    ) -> tuple[tuple[Message, ...], Counter[str] | None, Counter[str] | None]:
+        saved_meta, saved_kinds = self.skipped_metadata, self.skipped_kinds
+        probe_meta: Counter[str] | None = Counter() if saved_meta is not None else None
+        probe_kinds: Counter[str] | None = Counter() if saved_kinds is not None else None
+        self.skipped_metadata = probe_meta
+        self.skipped_kinds = probe_kinds
+        try:
+            return response(raw, row, key, self), probe_meta, probe_kinds
+        finally:
+            self.skipped_metadata = saved_meta
+            self.skipped_kinds = saved_kinds
+
     def retained(
         self,
         raw: dict[str, Any],
         row: dict[str, Any],
         key: str,
         earlier_by_id: dict[str, list[Message]],
+        retained_ids: set[str],
     ) -> list[Message]:
         original = self.item_keys.get(raw["id"]) if isinstance(raw.get("id"), str) else None
         if original is not None:
-            parsed = response(raw, row, original, self)
+            parsed, probe_meta, probe_kinds = self._probe_response(raw, row, original)
             earlier = earlier_by_id.get(original, [])
-            if _same(parsed, earlier):
+            if _same(parsed, earlier) and not any(item.id in retained_ids for item in earlier):
+                if self.skipped_metadata is not None and probe_meta:
+                    self.skipped_metadata.update(probe_meta)
+                if self.skipped_kinds is not None and probe_kinds:
+                    self.skipped_kinds.update(probe_kinds)
                 return earlier
         return list(response(raw, row, key, self))
 
@@ -310,19 +350,27 @@ class _Paginated:
         ]
         if not positions:
             raise PreservationError("Codex paginated compaction requires checkpoint support")
-        entries = compaction_entries(payload, items, COMPACTED_FIELDS)
+        entries = compaction_entries(
+            payload,
+            items,
+            COMPACTED_FIELDS,
+            strict=self.strict,
+            skipped_metadata=self.skipped_metadata,
+        )
         if not self.history:
             raise PreservationError("Codex compaction requires a historical boundary")
         earlier_by_id: dict[str, list[Message]] = {}
         for item in self.full:
             earlier_by_id.setdefault(item.id.split(":harness")[0], []).append(item)
         retained: list[Message] = []
+        retained_ids: set[str] = set()
         for offset, (raw, entry) in enumerate(zip(items[:-1], entries[:-1], strict=True)):
             item_row = {"timestamp": row.get("timestamp"), "metadata": entry}
-            parts = self.retained(raw, item_row, f"compact:{index}:{offset}", earlier_by_id)
-            if {item.id for item in parts} & {item.id for item in retained}:
-                parts = list(response(raw, item_row, f"compact:{index}:{offset}", self))
+            parts = self.retained(
+                raw, item_row, f"compact:{index}:{offset}", earlier_by_id, retained_ids
+            )
             retained.extend(parts)
+            retained_ids.update(item.id for item in parts)
         summary = compaction_message(items[-1], row, f"compact:{index}", self)
         prefix = [self.base] if self.base else []
         self.compaction = _Compaction(
@@ -439,10 +487,23 @@ def merge_calls(messages: list[Message]) -> list[Message]:
 
 
 def read_paginated(
-    rows: list[dict[str, Any]], identity: Identity, meta: dict[str, Any]
+    rows: list[dict[str, Any]],
+    identity: Identity,
+    meta: dict[str, Any],
+    *,
+    strict: bool = False,
+    skipped_metadata: Counter[str] | None = None,
+    skipped_kinds: Counter[str] | None = None,
 ) -> Conversation:
     base = base_message(meta, identity)
-    state = _Paginated(identity, base, errors=visible_errors(rows[1:]))
+    state = _Paginated(
+        identity,
+        base,
+        errors=visible_errors(rows[1:]),
+        strict=strict,
+        skipped_metadata=skipped_metadata,
+        skipped_kinds=skipped_kinds,
+    )
     for index, row in enumerate(rows[1:], 1):
         state.consume(row, index)
     if not state.history and not state.full:

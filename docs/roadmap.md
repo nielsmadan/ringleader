@@ -37,14 +37,15 @@ Known gaps left open when conversion was made to work on real sessions:
 - **Journal retention.** Conversion journals under `conversion/` are never pruned
   and hold copies of each source; failure evidence keeps the newest three runs per
   agent.
-- **Snapshot cap on shared databases.** The 128 MB snapshot limit also applies to the
-  whole OpenCode `opencode.db` and Codex `state_5.sqlite`; once either outgrows it,
-  every conversion from that agent refuses.
-- **Rare native shapes.** Codex `thread_rolled_back` post-cut reordering, Claude
-  attachment kinds seen only in the bundle (`skill_mention`, `inlined_image_paths`,
+- **Snapshot cap on shared databases.** The 512 MB shared-database snapshot limit
+  (`snapshot.MAX_DB_BYTES`) applies to the whole OpenCode `opencode.db` and Codex
+  `state_5.sqlite`; once either outgrows it, every conversion from that agent refuses.
+- **Rare native shapes.** Codex `thread_rolled_back` post-cut reordering, six Claude
+  attachment kinds seen only in the bundle (`inlined_image_paths`,
   `account_memory_recall`, `elapsed_time_reminder`, `proactivity`,
-  `teammate_mailbox`, `team_context`) and OpenCode sessions with two tool parts
-  sharing one call id all refuse until real samples exist.
+  `teammate_mailbox`, `team_context`, which warn-and-skip/carry when lenient and refuse
+  under `--strict`) and OpenCode sessions with two tool parts sharing one call id remain
+  unclassified until real samples exist.
 - **Droid resume.** A converted droid session is verified by `droid exec --fork`
   replay; a direct `droid resume` of one needs a logged-in Factory account and has not
   been exercised.

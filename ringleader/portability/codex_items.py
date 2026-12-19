@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections import Counter
 from typing import Any, Literal, Protocol, cast
 
 from . import native
@@ -39,6 +40,13 @@ TOLERATED_METADATA = frozenset(
         "retained_source",
         "mcp_attribution",
         "compaction_model_hash",
+        "history_sequence",
+        "sampled_through_sequence",
+        "model_search_state",
+        "harness_authored_configuration",
+        "retain_across_windows",
+        "sender_user_messages",
+        "delivered_assistant_message",
     }
 )
 AUTHORED_KINDS = {"user.text": "user", "user.image": "user"}
@@ -76,6 +84,11 @@ BOOTSTRAP_KINDS = frozenset(
         "token_budget.context_window_guidance",
         "token_budget.remaining_tokens",
         "tools.deferred_namespaces",
+        "exec.command_sessions",
+        "tools.incremental_update",
+        "tools.removed_definition",
+        "model.instructions",
+        "multi_agent.model_catalog_change",
     }
 )
 CARRIED_KINDS = frozenset(
@@ -113,6 +126,9 @@ class ItemState(Protocol):
     errors: dict[str, bool]
     calls: dict[str, ToolCall]
     turn: str | None
+    strict: bool
+    skipped_metadata: Counter[str] | None
+    skipped_kinds: Counter[str] | None
 
 
 def as_object(value: Any) -> dict[str, Any]:
@@ -254,15 +270,21 @@ def base_message(meta: dict[str, Any], identity: Identity) -> Message | None:
     return native.restore(result, {"ringleader": annotations}) if annotations else result
 
 
-def check_metadata(value: Any) -> None:
+def check_metadata(
+    value: Any, *, strict: bool = False, skipped_metadata: Counter[str] | None = None
+) -> None:
     if value is None:
         return
     metadata = as_object(value)
-    unknown = sorted(set(metadata) - TOLERATED_METADATA)
-    if unknown:
-        raise PreservationError(f"Unsupported Codex response metadata: {unknown[0]}")
     if metadata.get("client_authored") not in (None, False):
         raise PreservationError("Codex client-authored model messages are unsupported")
+    if not metadata.keys() <= TOLERATED_METADATA:
+        unknown = metadata.keys() - TOLERATED_METADATA
+        if strict:
+            raise PreservationError(f"Unsupported Codex response metadata: {min(unknown)}")
+        if skipped_metadata is not None:
+            for key in unknown:
+                skipped_metadata[key] += 1
 
 
 def _marked(text: str, markers: tuple[tuple[str, str], ...]) -> bool:
@@ -283,7 +305,14 @@ def _content_kinds(payload: dict[str, Any], count: int) -> list[str] | None:
     return [native.string(kind, "content kind") for kind in kinds]
 
 
-def _classify(role: str, kind: str | None, block: dict[str, Any]) -> BlockClass:
+def _classify(
+    role: str,
+    kind: str | None,
+    block: dict[str, Any],
+    *,
+    strict: bool = False,
+    skipped_kinds: Counter[str] | None = None,
+) -> BlockClass:
     if kind is not None and kind not in ("", "unknown"):
         if AUTHORED_KINDS.get(kind) == role:
             return "authored"
@@ -291,6 +320,10 @@ def _classify(role: str, kind: str | None, block: dict[str, Any]) -> BlockClass:
             return "drop"
         if kind in CARRIED_KINDS:
             return "carry"
+        if role == "developer" and not strict:
+            if skipped_kinds is not None:
+                skipped_kinds[kind] += 1
+            return "drop"
         raise PreservationError(f"Unsupported Codex content kind: {kind}")
     text = block.get("text") if block.get("type") == "input_text" else None
     if role not in ("user", "developer") or not isinstance(text, str):
@@ -329,7 +362,15 @@ def _model_message(
     )
     kinds = None if ours else _content_kinds(payload, len(raw_blocks))
     classes = [
-        "authored" if ours else _classify(role, kinds[index] if kinds else None, block)
+        "authored"
+        if ours
+        else _classify(
+            role,
+            kinds[index] if kinds else None,
+            block,
+            strict=state.strict,
+            skipped_kinds=state.skipped_kinds,
+        )
         for index, block in enumerate(raw_blocks)
     ]
     authored = (
@@ -432,9 +473,17 @@ def _tool_call(payload: dict[str, Any], kind: str) -> ToolCall:
 def response(
     payload: dict[str, Any], row: dict[str, Any], key: str, state: ItemState
 ) -> tuple[Message, ...]:
-    check_metadata(row.get("metadata"))
+    check_metadata(
+        row.get("metadata"), strict=state.strict, skipped_metadata=state.skipped_metadata
+    )
     kind = payload.get("type")
-    if kind in ("reasoning", "tool_search_call", "tool_search_output"):
+    if kind in (
+        "reasoning",
+        "tool_search_call",
+        "tool_search_output",
+        "additional_tools",
+        "configuration_update",
+    ):
         return ()
     if kind == "message":
         return _model_message(payload, row, key, state)

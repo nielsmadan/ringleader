@@ -376,6 +376,7 @@ def test_telemetry_attachment_with_stored_rendered_refuses(tmp_path, kind):
         ("hook_success", "UserPromptSubmit", "prompt hook", True),
         ("hook_success", "UserPromptExpansion", "expansion hook", True),
         ("hook_additional_context", "PostToolUse", ["post hook"], True),
+        ("hook_additional_context", "PostToolUseFailure", ["failed hook"], True),
     ],
 )
 def test_hook_attachments_follow_their_event(tmp_path, kind, event, content, carried):
@@ -386,7 +387,9 @@ def test_hook_attachments_follow_their_event(tmp_path, kind, event, content, car
         rendered=[{"content": "hook output"}],
     )
     expected = ["question", "answer", "hook output"] if carried else ["question", "answer"]
-    assert texts(read_with(tmp_path, hook).context) == expected
+    snapshot = snapshot_of(tmp_path, [*base(tmp_path), hook], strict=True)
+    assert texts(snapshot.conversation.context) == expected
+    assert snapshot.warnings == ()
 
 
 def test_hook_attachment_for_an_unclassified_event_refuses(tmp_path):
@@ -399,7 +402,7 @@ def test_hook_attachment_for_an_unclassified_event_refuses(tmp_path):
         PreservationError,
         match="Unsupported Claude attachment kind: hook_additional_context for PreToolUse",
     ):
-        read_with(tmp_path, hook)
+        read_claude(native.jsonl([*base(tmp_path), hook]), IDENTITY, strict=True)
 
 
 def test_delivered_poll_events_are_dropped(tmp_path):
@@ -411,8 +414,164 @@ def test_delivered_poll_events_are_dropped(tmp_path):
 
 
 def test_unknown_attachment_kind_refuses(tmp_path):
+    record = attachment("att", "entry-1", {"type": "future_kind"})
     with pytest.raises(PreservationError, match="Unsupported Claude attachment kind: future_kind"):
-        read_with(tmp_path, attachment("att", "entry-1", {"type": "future_kind"}))
+        read_claude(native.jsonl([*base(tmp_path), record]), IDENTITY, strict=True)
+
+
+def snapshot_of(tmp_path, records, *, strict: bool = False):
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(native.jsonl(records))
+    return ClaudeAdapter().snapshot(
+        SourceRequest(IDENTITY, roots(tmp_path), str(path), strict=strict)
+    )
+
+
+def test_unfamiliar_unrendered_attachment_is_dropped_with_a_warning(tmp_path):
+    records = [*base(tmp_path), attachment("att", "entry-1", {"type": "future_kind"})]
+    snapshot = snapshot_of(tmp_path, records)
+    assert texts(snapshot.conversation.context) == ["question", "answer"]
+    assert snapshot.warnings == (
+        (
+            "Skipped unfamiliar unrendered Claude attachments: future_kind (1); their semantics "
+            "were not converted. Use --strict to refuse these attachments."
+        ),
+    )
+
+
+def test_unfamiliar_rendered_attachment_is_carried_with_a_warning(tmp_path):
+    record = attachment(
+        "att", "entry-1", {"type": "future_kind"}, rendered=[{"content": "rendered future"}]
+    )
+    snapshot = snapshot_of(tmp_path, [*base(tmp_path), record])
+    messages = [message for message in snapshot.conversation.context if message.id == "att"]
+    assert len(messages) == 1
+    message = messages[0]
+    assert message.hidden and message.provenance.origin == "harness"
+    assert message.provenance.evidence == "attachment:future_kind"
+    assert message.content == (Text("rendered future"),)
+    assert snapshot.warnings == (
+        (
+            "Carried unfamiliar Claude attachments via rendered text: future_kind (1). "
+            "Use --strict to refuse these attachments."
+        ),
+    )
+
+
+def test_unfamiliar_hook_attachment_uses_its_event_in_the_warning(tmp_path):
+    record = attachment(
+        "hook",
+        "entry-1",
+        {"type": "hook_additional_context", "hookEvent": "FutureEvent", "content": ["x"]},
+        rendered=[{"content": "hook future"}],
+    )
+    snapshot = snapshot_of(tmp_path, [*base(tmp_path), record])
+    assert texts(snapshot.conversation.context) == ["question", "answer", "hook future"]
+    assert snapshot.warnings == (
+        (
+            "Carried unfamiliar Claude attachments via rendered text: hook_additional_context "
+            "for FutureEvent (1). Use --strict to refuse these attachments."
+        ),
+    )
+
+
+def test_unfamiliar_system_subtype_is_skipped_with_a_warning(tmp_path):
+    record = row("system", "sys", "entry-1", subtype="future_subtype")
+    snapshot = snapshot_of(tmp_path, [*base(tmp_path), record])
+    assert texts(snapshot.conversation.context) == ["question", "answer"]
+    assert snapshot.warnings == (
+        (
+            "Skipped unfamiliar Claude system records: future_subtype (1); their semantics were "
+            "not converted. Use --strict to refuse these records."
+        ),
+    )
+
+
+def test_malformed_system_subtype_refuses_even_when_lenient(tmp_path):
+    record = row("system", "sys", "entry-1", subtype="")
+    with pytest.raises(PreservationError, match="Unsupported Claude system content"):
+        snapshot_of(tmp_path, [*base(tmp_path), record])
+
+
+def test_compacted_two_pass_read_deduplicates_post_boundary_warnings(tmp_path):
+    rows = [
+        *base(tmp_path),
+        {
+            "type": "system",
+            "uuid": "boundary",
+            "parentUuid": None,
+            "logicalParentUuid": "entry-1",
+            "sessionId": SESSION_ID,
+            "cwd": str(tmp_path),
+            "subtype": "compact_boundary",
+            "content": "Conversation compacted",
+            "compactMetadata": {"trigger": "auto", "preTokens": 10},
+        },
+        {
+            "type": "user",
+            "uuid": "summary",
+            "parentUuid": "boundary",
+            "sessionId": SESSION_ID,
+            "cwd": str(tmp_path),
+            "isCompactSummary": True,
+            "isVisibleInTranscriptOnly": True,
+            "message": {"role": "user", "content": "the summary"},
+        },
+        row("system", "sys", "summary", subtype="future_subtype"),
+        attachment("att-r", "sys", {"type": "future_rendered"}, rendered=[{"content": "kept"}]),
+        attachment("att-u", "att-r", {"type": "future_unrendered"}),
+        {
+            "type": "user",
+            "uuid": "u2",
+            "parentUuid": "att-u",
+            "sessionId": SESSION_ID,
+            "cwd": str(tmp_path),
+            "message": {"role": "user", "content": "follow-up"},
+        },
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "sessionId": SESSION_ID,
+            "cwd": str(tmp_path),
+            "message": {
+                "id": "msg_2",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "done"}],
+            },
+        },
+    ]
+    snapshot = snapshot_of(tmp_path, rows)
+    assert snapshot.warnings == (
+        (
+            "Skipped unfamiliar Claude system records: future_subtype (1); their semantics were "
+            "not converted. Use --strict to refuse these records."
+        ),
+        (
+            "Carried unfamiliar Claude attachments via rendered text: future_rendered (1). "
+            "Use --strict to refuse these attachments."
+        ),
+        (
+            "Skipped unfamiliar unrendered Claude attachments: future_unrendered (1); their semantics "
+            "were not converted. Use --strict to refuse these attachments."
+        ),
+    )
+
+
+def test_scheduled_task_fire_is_dropped(tmp_path):
+    record = row("system", "sys", "entry-1", subtype="scheduled_task_fire", content="fired")
+    snapshot = snapshot_of(tmp_path, [*base(tmp_path), record], strict=True)
+    assert texts(snapshot.conversation.context) == ["question", "answer"]
+    assert snapshot.warnings == ()
+
+
+def test_skill_mention_is_carried(tmp_path):
+    record = attachment(
+        "att", "entry-1", {"type": "skill_mention"}, rendered=[{"content": "mention"}]
+    )
+    snapshot = snapshot_of(tmp_path, [*base(tmp_path), record], strict=True)
+    assert texts(snapshot.conversation.context) == ["question", "answer", "mention"]
+    assert snapshot.warnings == ()
 
 
 def test_carry_kind_without_rendered_or_template_refuses(tmp_path):

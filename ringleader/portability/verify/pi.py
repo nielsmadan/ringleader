@@ -10,7 +10,6 @@ from ..compare import compare
 from ..model import Conversation, Identity
 from ..pi import PROFILE, SUMMARY_PREFIX, SUMMARY_SUFFIX, PiAdapter
 from ..versions import parse_version
-from .claude import checkpointed, source_conversation
 from .common import (
     PNG,
     HarnessResult,
@@ -21,6 +20,7 @@ from .common import (
     require_outside_checkout,
     run_native,
 )
+from .fixtures import checkpointed, source_conversation
 
 CONTEXT_LENGTH = 4
 PI_PROBE = """

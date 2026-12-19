@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
 from functools import cache
 from pathlib import Path
@@ -13,7 +14,7 @@ from .model import PreservationError
 Tier = Literal["model-request-capture", "cli-acceptance", "user-override"]
 USER_OVERRIDE: Tier = "user-override"
 HARNESS_VERSION: dict[str, int] = {
-    "claude-code": 4,
+    "claude-code": 5,
     "codex": 5,
     "pi": 2,
     "opencode": 3,
@@ -40,14 +41,49 @@ class VerificationRecord:
     inputs: str | None = None
 
 
+_AGENT_FILES: dict[str, frozenset[str]] = {
+    "claude-code": frozenset(
+        {"claude.py", "claude_attachments.py", "claude_chain.py", "pi.py", "verify/claude.py"}
+    ),
+    "codex": frozenset(
+        {"codex.py", "codex_items.py", "codex_paginated.py", "codex_state.py", "verify/codex.py"}
+    ),
+    "pi": frozenset({"pi.py", "verify/pi.py"}),
+    "droid": frozenset({"droid.py", "pi.py", "verify/droid.py"}),
+    "opencode": frozenset({"opencode.py", "opencode_state.py", "verify/opencode.py"}),
+}
+_OWNED_FILES: frozenset[str] = frozenset().union(*_AGENT_FILES.values())
+
+
+def _input_names(all_names: Iterable[str], agent: str | None) -> tuple[str, ...]:
+    names = set(all_names)
+    if agent is not None and agent in _AGENT_FILES:
+        names = (names - _OWNED_FILES) | _AGENT_FILES[agent]
+    return tuple(sorted(names))
+
+
 @cache
-def harness_inputs() -> str:
+def _package_files() -> dict[str, bytes]:
     root = Path(__file__).parent
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*.py"))
+    }
+
+
+@cache
+def _inputs_digest(agent: str | None) -> str:
+    files = _package_files()
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*.py")):
-        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
-        digest.update(path.read_bytes() + b"\0")
+    for name in _input_names(files, agent):
+        digest.update(name.encode())
+        digest.update(b"\0")
+        digest.update(files[name])
+        digest.update(b"\0")
     return digest.hexdigest()
+
+
+def harness_inputs(agent: str | None = None) -> str:
+    return _inputs_digest(agent if agent in _AGENT_FILES else None)
 
 
 def _decode(item: Any) -> VerificationRecord:
@@ -90,7 +126,7 @@ def load_verified(path: Path) -> tuple[VerificationRecord, ...]:
         record
         for record in _stored(path)
         if HARNESS_VERSION.get(record.agent) == record.harness_version
-        and record.inputs == harness_inputs()
+        and record.inputs == harness_inputs(record.agent)
     )
 
 

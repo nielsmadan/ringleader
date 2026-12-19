@@ -220,6 +220,202 @@ def test_source_preserves_instruction_lookalike_and_fails_unknown(tmp_path):
         read_rollout(native.jsonl(rows), identity)
 
 
+def lenient_source_rows(tmp_path, *extra):
+    rows = codex_records(
+        tmp_path,
+        [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "question"}],
+            }
+        ],
+    )
+    rows.extend(extra)
+    rows.append(
+        {
+            "timestamp": rows[0]["timestamp"],
+            "type": "event_msg",
+            "payload": {"type": "user_message", "message": "question", "images": []},
+        }
+    )
+    return rows
+
+
+def response_row(payload, **extra):
+    return {"type": "response_item", "timestamp": TIMESTAMP, "payload": payload, **extra}
+
+
+def codex_snapshot(tmp_path, rows):
+    target = roots(tmp_path)
+    target.store.mkdir(parents=True, exist_ok=True)
+    file = target.store / "source.jsonl"
+    file.write_bytes(native.jsonl(rows))
+    return CodexAdapter().snapshot(SourceRequest(Identity("codex", SESSION_ID), target, str(file)))
+
+
+@pytest.mark.parametrize("kind", ["additional_tools", "configuration_update"])
+def test_nonconversational_response_items_are_ignored(tmp_path, kind):
+    rows = lenient_source_rows(tmp_path, response_row({"type": kind}))
+    identity = Identity("codex", SESSION_ID)
+    assert read_rollout(native.jsonl(rows), identity).history[0].content[0].text == "question"
+    assert read_rollout(native.jsonl(rows), identity, strict=True).branch_id == SESSION_ID
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "history_sequence",
+        "sampled_through_sequence",
+        "model_search_state",
+        "harness_authored_configuration",
+        "retain_across_windows",
+        "sender_user_messages",
+        "delivered_assistant_message",
+    ],
+)
+def test_tolerated_response_metadata_keys_convert_without_warnings(tmp_path, key):
+    payload = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "extra"}],
+    }
+    rows = lenient_source_rows(tmp_path, response_row(payload, metadata={key: 1}))
+    snapshot = codex_snapshot(tmp_path, rows)
+    assert snapshot.warnings == ()
+    assert (
+        read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=True).branch_id
+        == SESSION_ID
+    )
+
+
+def test_unfamiliar_response_metadata_warns_when_lenient(tmp_path):
+    payload = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "extra"}],
+    }
+    rows = lenient_source_rows(
+        tmp_path,
+        response_row(payload, metadata={"future_key": 1, "another_future": 2}),
+        response_row(payload, metadata={"future_key": 3}),
+    )
+    target = roots(tmp_path)
+    target.store.mkdir(parents=True, exist_ok=True)
+    file = target.store / "source.jsonl"
+    file.write_bytes(native.jsonl(rows))
+    request = SourceRequest(Identity("codex", SESSION_ID), target, str(file))
+    snapshot = CodexAdapter().snapshot(request)
+    assert snapshot.warnings == (
+        (
+            "Skipped unfamiliar Codex response metadata fields: another_future (1), "
+            "future_key (2); their semantics were not converted. Use --strict to refuse these fields."
+        ),
+    )
+    assert CodexAdapter().inspect_source(request).warnings == snapshot.warnings
+
+
+def test_unfamiliar_response_metadata_refuses_when_strict(tmp_path):
+    payload = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "extra"}],
+    }
+    rows = lenient_source_rows(tmp_path, response_row(payload, metadata={"future_key": 1}))
+    target = roots(tmp_path)
+    target.store.mkdir(parents=True, exist_ok=True)
+    file = target.store / "source.jsonl"
+    file.write_bytes(native.jsonl(rows))
+    request = SourceRequest(Identity("codex", SESSION_ID), target, str(file), strict=True)
+    with pytest.raises(PreservationError, match="Unsupported Codex response metadata: future_key"):
+        CodexAdapter().snapshot(request)
+
+
+def test_codex_staged_readback_stays_strict(tmp_path):
+    adapter = CodexAdapter()
+    staged = stage(tmp_path)
+    rows = native.records(staged.files[0].data)
+    first_item = next(row for row in rows if row.get("type") == "response_item")
+    first_item["metadata"] = {"future_key": 1}
+    mutated = replace(
+        staged, files=(replace(staged.files[0], data=native.jsonl(rows)), *staged.files[1:])
+    )
+    with pytest.raises(PreservationError, match="Unsupported Codex response metadata: future_key"):
+        adapter.read_stage(mutated)
+
+
+def test_codex_zstd_decompression_respects_max_bytes(tmp_path, monkeypatch):
+    import zstandard
+
+    rows = lenient_source_rows(tmp_path)
+    raw = native.jsonl(rows)
+    target = roots(tmp_path)
+    target.store.mkdir(parents=True, exist_ok=True)
+    file = target.store / "source.jsonl.zst"
+    file.write_bytes(zstandard.ZstdCompressor().compress(raw))
+    monkeypatch.setattr(native, "MAX_BYTES", len(raw) - 1)
+    request = SourceRequest(Identity("codex", SESSION_ID), target, str(file))
+    with pytest.raises(PreservationError, match="exceeds maximum size"):
+        CodexAdapter().snapshot(request)
+
+
+def test_client_authored_metadata_still_refuses_when_lenient(tmp_path):
+    payload = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "extra"}],
+    }
+    rows = lenient_source_rows(tmp_path, response_row(payload, metadata={"client_authored": True}))
+    with pytest.raises(PreservationError, match="client-authored model messages"):
+        read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID))
+
+
+def developer_row(*kinds):
+    return response_row(
+        {
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "noise"}],
+            "internal_chat_message_metadata_passthrough": {"content_item_kinds": list(kinds)},
+        }
+    )
+
+
+def test_legacy_unfamiliar_developer_kind_warns_once_when_lenient(tmp_path):
+    rows = lenient_source_rows(tmp_path, developer_row("future_dev_kind"))
+    snapshot = codex_snapshot(tmp_path, rows)
+    assert snapshot.warnings == (
+        (
+            "Skipped unfamiliar Codex developer content kinds: future_dev_kind (1); their "
+            "semantics were not converted. Use --strict to refuse these kinds."
+        ),
+    )
+
+
+def test_legacy_unfamiliar_developer_kind_refuses_when_strict(tmp_path):
+    rows = lenient_source_rows(tmp_path, developer_row("future_dev_kind"))
+    with pytest.raises(PreservationError, match="Unsupported Codex content kind: future_dev_kind"):
+        read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=True)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "exec.command_sessions",
+        "tools.incremental_update",
+        "tools.removed_definition",
+        "model.instructions",
+        "multi_agent.model_catalog_change",
+    ],
+)
+def test_legacy_developer_bootstrap_kinds_drop_cleanly(tmp_path, kind):
+    rows = lenient_source_rows(tmp_path, developer_row(kind))
+    snapshot = codex_snapshot(tmp_path, rows)
+    assert snapshot.warnings == ()
+    strict = read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=True)
+    assert strict.branch_id == SESSION_ID
+
+
 def test_version_probe_does_not_write_target(tmp_path):
     class Runner:
         def run(self, request):

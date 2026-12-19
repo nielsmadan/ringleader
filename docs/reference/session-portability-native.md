@@ -90,9 +90,12 @@ history, including inside a compaction's retained segment and after its boundary
 can select an earlier or alternate valid chain. Duplicate IDs, forward/missing
 parents, cycles, incomplete tools, and unknown conversational payloads fail.
 Unknown standalone record types (no `uuid`, `parentUuid`, `logicalParentUuid`, or
-`message` field) are skipped with a warning naming the types and counts. Their
-semantics are not verified or converted. `--strict` rejects them too; staged
-Claude output is always read back strictly.
+`message` field) are skipped with a warning naming the types and counts. Lenient
+reading (the default) also warns and skips unfamiliar `compactMetadata` keys on
+selected-branch boundaries, unfamiliar `system` subtypes, and unfamiliar unrendered
+attachments, and carries unfamiliar attachments that provide `rendered` text as
+hidden harness messages. Their semantics are not verified or converted. `--strict`
+rejects all of them; staged Claude output is always read back strictly.
 
 Every written assistant row carries the placeholder model `claude-sonnet-4-5`, and Claude
 2.1.301 resumes on the last assistant row's model over a configured default — measured
@@ -142,11 +145,13 @@ fixed catalog of kinds (`queued_command`, `poll_events`, `hook_success`/
 has a verified template that reconstructs the native text from the row's own
 fields, used only when the row carries no stored `rendered`/`renderedInHumanTurn`
 text; everything else requires that stored rendering and fails without it
-("Claude attachment without rendered text has no verified template"). Seven
-bundle-only, model-visible kinds (`skill_mention`, `inlined_image_paths`,
-`account_memory_recall`, `elapsed_time_reminder`, `proactivity`,
-`teammate_mailbox`, `team_context`) stay refused rather than guessed; 2.1.294
-renders a larger set of bundle-only kinds to nothing, so those are dropped.
+("Claude attachment without rendered text has no verified template"). `skill_mention`
+is carried via its stored rendering; six other bundle-only, model-visible kinds
+(`inlined_image_paths`, `account_memory_recall`, `elapsed_time_reminder`,
+`proactivity`, `teammate_mailbox`, `team_context`) remain unclassified (refused
+under `--strict`; carried via `rendered` text or dropped with a warning when
+lenient); 2.1.294 renders a larger set of bundle-only kinds to nothing, so those
+are dropped.
 
 The parent-chain walk prefers a boundary's `logicalParentUuid` when it points to
 an entry before the boundary; when it does not (missing, forward, or past the
@@ -908,14 +913,14 @@ older one, so the same harness passes on both sides of that change.
 
 ## Limits
 
-Every snapshot — a single transcript file, and for Codex and OpenCode the entire native state
-database — is bounded by the same `native.MAX_BYTES` cap, 128 MB. For a single transcript this
-is generous; for the two agents with a shared database it is not incidental. Codex's
-`state_5.sqlite` (45 MB measured here) and OpenCode's `opencode.db` (46 MB measured here) are
-each read in full as one snapshot, because both the name index and the session graph live in
-that one file alongside every other session. Once either database crosses 128 MB, every
-conversion *from* that agent refuses until it shrinks, independent of how small the individual
-session being converted is.
+Single-transcript snapshots (and compressed `.jsonl.zst` decompression) are bounded by
+`native.MAX_BYTES` (512 MB), and shared-database preflight snapshots for Codex
+(`state_5.sqlite`) and OpenCode (`opencode.db`) are bounded by `snapshot.MAX_DB_BYTES`
+(512 MB). For a single transcript this is generous; for the two agents with a shared
+database it is not incidental, because both the name index and the session graph live in
+that one file alongside every other session. Once either database crosses 512 MB, every
+conversion *from* that agent refuses until it shrinks, independent of how small the
+individual session being converted is.
 
 Conversion journals under `conversion/` are never pruned. Each operation keeps its own copy of
 the source snapshot, the staged target bytes, and the publication intents, so one converted

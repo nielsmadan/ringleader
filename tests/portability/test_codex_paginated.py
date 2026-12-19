@@ -17,7 +17,7 @@ from ringleader.portability.adapters import builtin_adapters
 from ringleader.portability.capabilities import SourceRequest, TargetRequest
 from ringleader.portability.claude import PROFILE as CLAUDE_PROFILE
 from ringleader.portability.claude import ClaudeAdapter
-from ringleader.portability.codex import PROFILE, CodexAdapter, read_rollout
+from ringleader.portability.codex import PROFILE, CodexAdapter, _read_rollout, read_rollout
 from ringleader.portability.compact import compact, portable
 from ringleader.portability.compare import compare
 from ringleader.portability.launch import ProbeRunner
@@ -306,40 +306,49 @@ def test_paginated_rollout_converts_natively_to_codex_and_portably_elsewhere(tmp
 
 
 @pytest.mark.parametrize(
-    ("mutate", "message"),
+    ("mutate", "message", "strict"),
     [
         (
-            lambda rows: rows[9].update(metadata={"delivered_assistant_message": "x"}),
-            "metadata: delivered",
+            lambda rows: rows[9].update(metadata={"future_unknown_metadata": "x"}),
+            "metadata: future_unknown_metadata",
+            True,
         ),
         (
             lambda rows: rows[9]["payload"]["internal_chat_message_metadata_passthrough"].update(
                 content_item_kinds=["guardian.policy"]
             ),
             "content kind: guardian.policy",
+            False,
         ),
         (
-            lambda rows: rows.append(visible({"type": "DynamicToolCall"})),
-            "turn item: DynamicToolCall",
+            lambda rows: rows.append(visible({"type": "FutureTurnItem"})),
+            "turn item: FutureTurnItem",
+            False,
         ),
         (
             lambda rows: rows.append(event("collab_waiting_end")),
             "paginated event: collab_waiting_end",
+            False,
         ),
         (
             lambda rows: rows.append(
                 row("compacted", {"message": "summary", "replacement_history": []})
             ),
             "^Codex paginated compaction requires checkpoint support$",
+            False,
         ),
-        (lambda rows: rows.append(row("retained_context", {})), "rollout record: retained_context"),
+        (
+            lambda rows: rows.append(row("retained_context", {})),
+            "rollout record: retained_context",
+            False,
+        ),
     ],
 )
-def test_unknown_or_unsupported_paginated_shapes_fail_closed(mutate, message):
+def test_unknown_or_unsupported_paginated_shapes_fail_closed(mutate, message, strict):
     rows = every_record()
     mutate(rows)
     with pytest.raises(PreservationError, match=message):
-        read(rows)
+        read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=strict)
 
 
 def command(item_id: str, status: str, exit_code: int) -> dict[str, Any]:
@@ -436,6 +445,183 @@ def test_direct_command_status_comes_from_the_item_sharing_its_call_id():
         event("task_complete"),
     ]
     assert outcomes(read(rows)) == {"call_direct": True}
+
+
+@pytest.mark.parametrize("kind", ["additional_tools", "configuration_update"])
+def test_paginated_nonconversational_response_items_are_ignored(kind):
+    rows = [
+        meta(),
+        event("task_started", started_at=1),
+        model("user", ["user.text"], "question"),
+        visible({"type": "UserMessage", "content": [{"type": "text", "text": "question"}]}),
+        item({"type": kind}),
+        event("task_complete", completed_at=2),
+    ]
+    result = read(rows)
+    assert [item.role for item in result.context if not item.hidden] == ["user"]
+    strict = read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=True)
+    assert strict.branch_id == SESSION_ID
+
+
+def test_paginated_unfamiliar_metadata_warns_when_lenient_and_refuses_when_strict():
+    rows = [
+        meta(),
+        event("task_started", started_at=1),
+        model("user", ["user.text"], "question"),
+        visible({"type": "UserMessage", "content": [{"type": "text", "text": "question"}]}),
+        event("task_complete", completed_at=2),
+    ]
+    rows[2]["metadata"] = {"future_key": 1}
+    conversation, warnings = _read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID))
+    assert conversation.history
+    assert warnings == (
+        (
+            "Skipped unfamiliar Codex response metadata fields: future_key (1); their semantics "
+            "were not converted. Use --strict to refuse these fields."
+        ),
+    )
+    with pytest.raises(PreservationError, match="Unsupported Codex response metadata: future_key"):
+        read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=True)
+
+
+def test_paginated_client_authored_metadata_still_refuses_when_lenient():
+    rows = [
+        meta(),
+        event("task_started", started_at=1),
+        model("user", ["user.text"], "question"),
+        visible({"type": "UserMessage", "content": [{"type": "text", "text": "question"}]}),
+        event("task_complete", completed_at=2),
+    ]
+    rows[2]["metadata"] = {"client_authored": True}
+    with pytest.raises(PreservationError, match="client-authored model messages"):
+        read(rows)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "exec.command_sessions",
+        "tools.incremental_update",
+        "tools.removed_definition",
+        "model.instructions",
+        "multi_agent.model_catalog_change",
+    ],
+)
+def test_paginated_developer_bootstrap_kinds_drop_cleanly(kind):
+    rows = [
+        meta(),
+        event("task_started", started_at=1),
+        model("developer", [kind], "bootstrap noise"),
+        model("user", ["user.text"], "question"),
+        visible({"type": "UserMessage", "content": [{"type": "text", "text": "question"}]}),
+        event("task_complete", completed_at=2),
+    ]
+    conversation, warnings = _read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID))
+    assert warnings == ()
+    assert texts(conversation.context) == [("user", "question")]
+    strict = read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=True)
+    assert texts(strict.context) == [("user", "question")]
+
+
+def test_paginated_unfamiliar_developer_kind_drops_leniently_and_refuses_when_strict():
+    rows = [
+        meta(),
+        event("task_started", started_at=1),
+        model("developer", ["future_dev_kind"], "noise"),
+        model("user", ["user.text"], "question"),
+        visible({"type": "UserMessage", "content": [{"type": "text", "text": "question"}]}),
+        event("task_complete", completed_at=2),
+    ]
+    conversation, warnings = _read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID))
+    assert texts(conversation.context) == [("user", "question")]
+    assert warnings == (
+        (
+            "Skipped unfamiliar Codex developer content kinds: future_dev_kind (1); their "
+            "semantics were not converted. Use --strict to refuse these kinds."
+        ),
+    )
+    with pytest.raises(PreservationError, match="Unsupported Codex content kind: future_dev_kind"):
+        read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID), strict=True)
+
+
+def test_paginated_unfamiliar_user_kind_refuses_even_when_lenient():
+    rows = [
+        meta(),
+        event("task_started", started_at=1),
+        model("user", ["future_user_kind"], "question"),
+        visible({"type": "UserMessage", "content": [{"type": "text", "text": "question"}]}),
+        event("task_complete", completed_at=2),
+    ]
+    with pytest.raises(PreservationError, match="Unsupported Codex content kind: future_user_kind"):
+        read(rows)
+
+
+def test_paginated_dynamic_tool_call_summarizes_and_marks_errors():
+    rows = [
+        meta(),
+        event("task_started", started_at=1),
+        model("user", ["user.text"], "question"),
+        visible({"type": "UserMessage", "content": [{"type": "text", "text": "question"}]}),
+        row(
+            "response_item",
+            {
+                "type": "function_call",
+                "name": "read_thread",
+                "arguments": "{}",
+                "call_id": "dyn-ok",
+            },
+        ),
+        row("response_item", {"type": "function_call_output", "call_id": "dyn-ok", "output": "ok"}),
+        visible(
+            {
+                "type": "DynamicToolCall",
+                "id": "dyn-ok",
+                "namespace": "codex_tui",
+                "tool": "read_thread",
+                "status": "completed",
+            },
+        ),
+        row(
+            "response_item",
+            {"type": "function_call", "name": "ping", "arguments": "{}", "call_id": "dyn-fail"},
+        ),
+        row(
+            "response_item",
+            {"type": "function_call_output", "call_id": "dyn-fail", "output": "boom"},
+        ),
+        visible({"type": "DynamicToolCall", "id": "dyn-fail", "tool": "ping", "status": "failed"}),
+        row(
+            "response_item",
+            {
+                "type": "function_call",
+                "name": "probe",
+                "arguments": "{}",
+                "call_id": "dyn-false",
+            },
+        ),
+        row(
+            "response_item",
+            {"type": "function_call_output", "call_id": "dyn-false", "output": "nope"},
+        ),
+        visible(
+            {
+                "type": "DynamicToolCall",
+                "id": "dyn-false",
+                "tool": "probe",
+                "status": "completed",
+                "success": False,
+            }
+        ),
+        event("task_complete", completed_at=2),
+    ]
+    result = read(rows)
+    assert texts(result.history) == [
+        ("user", "question"),
+        ("assistant", "[DynamicToolCall completed] codex_tui.read_thread"),
+        ("assistant", "[DynamicToolCall failed] ping"),
+        ("assistant", "[DynamicToolCall completed] probe"),
+    ]
+    assert outcomes(result) == {"dyn-ok": False, "dyn-fail": True, "dyn-false": True}
 
 
 def test_paginated_thread_goal_updated_is_tolerated():
@@ -1087,24 +1273,91 @@ def test_codex_native_compaction_of_a_converted_legacy_rollout_reads_like_pagina
 
 
 @pytest.mark.parametrize(
-    ("changes", "message"),
+    ("changes", "message", "strict"),
     [
-        ({"mcp_resource_origins": {}}, "Unsupported Codex compaction field: mcp_resource_origins"),
-        ({"message": "plaintext"}, "encrypted compaction with a plaintext summary"),
+        (
+            {"mcp_resource_origins": {}},
+            "Unsupported Codex compaction field: mcp_resource_origins",
+            False,
+        ),
+        ({"message": "plaintext"}, "encrypted compaction with a plaintext summary", False),
         (
             {"replacement_history_metadata": [{"novel": 1}, None]},
             "Unsupported Codex response metadata: novel",
+            True,
+        ),
+        (
+            {"replacement_history_metadata": [None, {"trailing_novel": 1}]},
+            "Unsupported Codex response metadata: trailing_novel",
+            True,
         ),
         (
             {"replacement_history": [{**SEALED}, model("user", None, "x")["payload"]]},
             "compaction item must close replacement_history",
+            False,
         ),
     ],
 )
-def test_legacy_native_compaction_fails_closed_like_paginated(tmp_path, changes, message):
+def test_legacy_native_compaction_fails_closed_like_paginated(tmp_path, changes, message, strict):
     rows, identity = natively_recompacted(tmp_path, **changes)
     with pytest.raises(PreservationError, match=message):
-        read_rollout(native.jsonl(rows), identity)
+        read_rollout(native.jsonl(rows), identity, strict=strict)
+
+
+def test_compaction_metadata_novel_keys_warn_when_lenient(tmp_path):
+    rows, identity = natively_recompacted(
+        tmp_path, replacement_history_metadata=[{"novel": 1}, {"trailing_novel": 2}]
+    )
+    conversation, warnings = _read_rollout(native.jsonl(rows), identity)
+    assert conversation.checkpoints
+    assert warnings == (
+        (
+            "Skipped unfamiliar Codex response metadata fields: novel (1), trailing_novel (1); "
+            "their semantics were not converted. Use --strict to refuse these fields."
+        ),
+    )
+
+
+def test_paginated_compaction_does_not_double_count_retained_item_warnings():
+    rows = compacted_rows()
+    compacted = _compacted(rows)
+    compacted["replacement_history"][1] = {
+        **compacted["replacement_history"][1],
+        "content": [{"type": "input_text", "text": "modified after earlier pass"}],
+    }
+    compacted["replacement_history_metadata"] = [
+        None,
+        {"novel_retained": 1},
+        *[None] * (len(compacted["replacement_history"]) - 3),
+        {"novel_trailing": 1},
+    ]
+    conversation, warnings = _read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID))
+    assert conversation.checkpoints
+    assert warnings == (
+        (
+            "Skipped unfamiliar Codex response metadata fields: novel_retained (1), "
+            "novel_trailing (1); their semantics were not converted. Use --strict to refuse these fields."
+        ),
+    )
+
+
+def test_paginated_compaction_warns_on_unchanged_retained_item_metadata():
+    rows = compacted_rows()
+    compacted = _compacted(rows)
+    compacted["replacement_history_metadata"] = [
+        None,
+        {"novel_unchanged": 1},
+        *[None] * (len(compacted["replacement_history"]) - 3),
+        None,
+    ]
+    conversation, warnings = _read_rollout(native.jsonl(rows), Identity("codex", SESSION_ID))
+    assert conversation.checkpoints
+    assert warnings == (
+        (
+            "Skipped unfamiliar Codex response metadata fields: novel_unchanged (1); "
+            "their semantics were not converted. Use --strict to refuse these fields."
+        ),
+    )
 
 
 def _compacted(rows: list[dict[str, Any]]) -> dict[str, Any]:

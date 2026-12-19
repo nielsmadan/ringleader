@@ -603,11 +603,14 @@ Conversion preserves the source and creates a destination session in its effecti
 recorded workspace. Repeating a conversion reuses the same result; an archived or
 deleted result is reported with its lifecycle and is not recreated. Fork always
 creates a fresh identity and defaults to the source agent. Handoff forks and then
-resumes. Claude sources skip unfamiliar standalone record types with a warning
-listing the skipped types and counts; records in the conversation graph and known
-conversation payloads still require validation. `--strict` on convert/fork/handoff
-or `rl resume --to` refuses unfamiliar standalone records as well. JSON results
-carry the warnings in `diagnostics`, including on preview and reuse.
+resumes. By default, lenient reading warns and skips unfamiliar non-conversational
+metadata and records (Claude standalone records, `compactMetadata` keys, `system`
+subtypes, and unrendered attachments — carrying unfamiliar rendered attachments as
+hidden harness messages; Codex `response_item` metadata keys and `developer` content
+kinds; Droid message envelope fields), while known conversation payloads still
+require validation. `--strict` on convert/fork/handoff or `rl resume --to` refuses
+those unfamiliar records, attachments, and metadata as well. JSON results carry the
+warnings in `diagnostics`, including on preview and reuse.
 
 `--compact` deterministically replaces complete tool exchanges with
 omission markers and reports approximate sizes/counts; it makes no model call.
