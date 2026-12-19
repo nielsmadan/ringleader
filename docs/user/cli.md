@@ -53,9 +53,9 @@ rl
 | `rl triage` | Sessions not yet reviewed/harvested/parked. | `-u/--unclassified`, `--project`, `--source`, `--recent`, `--no-scan`, `--json` |
 | `rl prune` | Delete tiny + stale sessions. **Previews unless `--delete`.** | `--delete`, `--older-than` (7), `--max-turns` (12), `--project` |
 | `rl retention` | Delete archived sessions past `archive.delete_after` and compact those past `archive.compact_after` into digests. **Previews unless `--apply`.** See [`rl retention`](#rl-retention). | `--apply`, `--yes`, `--project`, `--limit`, `--max-cost`, `--no-delete`, `--registry` |
-| `rl usage` | Token usage from local transcript files and agent databases. | `--by day\|model\|project\|repo\|session\|source`, `--breakdown`, `--source`, `--days`/`--since`/`--until` (`YYYY-MM-DD`), `--all`, `--archived` (compacted sessions are not counted), `--limit`, `--merge`, `--json` |
+| `rl usage` | Token usage from local transcript files and agent databases. | `--by day\|home\|model\|project\|repo\|session\|source`, `--breakdown`, `--source`, `--home <source[:label]=path\|label>`, `--days`/`--since`/`--until` (`YYYY-MM-DD`), `--all`, `--archived` (compacted sessions are not counted), `--limit`, `--merge`, `--json` |
 | `rl usage local` | Explicit local accounting; same output and flags as bare `rl usage`. Nested `local session`, `local windows` and `local export` accept their root aliases' arguments. | Same flags as `rl usage` |
-| `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--account ID` (one usage account), `--cached\|--refresh`, `--json` |
+| `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--home <source[:label]=path\|label>`, `--account ID` (one usage account), `--cached\|--refresh`, `--json` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--account ID` (one usage account), `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
 | `rl usage account list` | Usage accounts: added keys and Codex profiles, plus detected ones (the Claude Code capture, a signed-in default Codex home, provider keys in the environment). | `--all` (include hidden), `--json` |
 | `rl usage account add` | Add a Codex profile or a key account. Keys are read as one JSON object on stdin, or prompted for on a terminal, and kept in the Keychain. | `--provider codex\|droid\|opencode-go\|openrouter`, `--label`, `--json` |
@@ -528,6 +528,24 @@ Patterns are anchored to the whole name: `*` matches any run of characters, `?` 
 and every other character — brackets included — is literal, so the `[cadet-city]` prefix above
 means what it looks like rather than a character class. Quote the pattern so the shell leaves
 it alone.
+
+### `rl config usage-home`
+
+Register additional harness homes under a label so `rl usage local`, `rl usage subscription`,
+`rl usage windows`, `rl usage session` and `rl usage export` include them alongside the default
+home:
+
+```sh
+rl config usage-home add fleet claude ~/fleet/harness/claude
+rl config usage-home add fleet codex ~/fleet/harness/codex
+rl config usage-home add fleet pi ~/fleet/harness/pi/agent
+rl config usage-home list
+rl config usage-home remove fleet [source]
+```
+
+Labels are lowercase letters, digits, `-` or `_` (`default` is reserved). Pass `--home
+<source>:<label>=<path>` for an ad-hoc home or `--home <label>` to filter a report to one home;
+group across homes with `--by home`.
 
 ### `rl config launcher`
 

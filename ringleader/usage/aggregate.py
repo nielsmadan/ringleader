@@ -9,9 +9,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any, TextIO
 
+from . import homes
 from .base import UsageReader, UsageRecord, record_day
 from .claude import ClaudeUsageReader
-from .codex import CodexUsageReader
+from .codex import CodexUsageReader, StartCache
 from .devin import DevinUsageReader
 from .droid import DroidUsageReader
 from .opencode import OpenCodeUsageReader
@@ -55,6 +56,30 @@ def readers(
         if (cls := READERS.get(name)) is not None
     )
     return [reader for reader in built if reader.available()]
+
+
+def tagged_readers(
+    entries: Sequence[homes.HomeEntry], dirs: Mapping[str, Mapping[str, Any]] | None = None
+) -> list[tuple[str, UsageReader]]:
+    shared_starts: StartCache | None = None
+    out: list[tuple[str, UsageReader]] = []
+    for entry in entries:
+        cls = READERS.get(entry.source)
+        if cls is None:
+            continue
+        kwargs: dict[str, Any] = (
+            dict((dirs or {}).get(entry.source, {}))
+            if entry.path is None
+            else dict(homes.reader_kwargs(entry.source, entry.path))
+        )
+        if entry.source == "codex" and "starts" not in kwargs:
+            if shared_starts is None:
+                shared_starts = StartCache()
+            kwargs["starts"] = shared_starts
+        reader = cls(**kwargs)
+        if reader.available():
+            out.append((entry.label, reader))
+    return out
 
 
 def archive_readers(sources: Iterable[str], root: Path) -> list[UsageReader]:

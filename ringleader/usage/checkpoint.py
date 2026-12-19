@@ -19,7 +19,7 @@ from .base import UsageRecord
 
 _RECORD_TYPES = tuple(get_type_hints(UsageRecord).items())
 
-VERSION = 2
+VERSION = 3
 MAX_PAYLOAD_BYTES = 1024 * 1024
 MAX_PENDING_FILES = 64
 MAX_VARIANTS = 4

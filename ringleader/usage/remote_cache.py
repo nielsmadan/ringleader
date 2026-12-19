@@ -16,6 +16,7 @@ from typing import cast
 
 from ..paths import state_dir
 from ..stateio import atomic_write_bytes
+from . import homes
 from .remote_types import (
     ACCOUNT_ID,
     PROVIDERS,
@@ -380,26 +381,49 @@ class RemoteCache:
     ) -> tuple[ProviderResult | None, ...]:
         entries = object_dict(self._read()["entries"])
         return tuple(
+            self._latest(
+                entries, (*query, homes.DEFAULT_HOME), now=now, cache_seconds=cache_seconds
+            )
+            for query in queries
+        )
+
+    def latest_for_homes(
+        self,
+        queries: Sequence[tuple[Provider, Scope, int | None, str | None]],
+        *,
+        now: datetime,
+        cache_seconds: int,
+    ) -> tuple[ProviderResult | None, ...]:
+        entries = object_dict(self._read()["entries"])
+        return tuple(
             self._latest(entries, query, now=now, cache_seconds=cache_seconds) for query in queries
         )
 
     def _latest(
         self,
         entries: dict[str, object],
-        query: tuple[Provider, Scope, int | None],
+        query: tuple[Provider, Scope, int | None, str | None],
         *,
         now: datetime,
         cache_seconds: int,
     ) -> ProviderResult | None:
-        provider, scope, days = query
-        matches = [
-            object_dict(value)
-            for value in entries.values()
-            if object_dict(object_dict(value)["key"])["provider"] == provider
-            and object_dict(object_dict(value)["key"])["scope"] == scope
-            and object_dict(object_dict(value)["key"])["days"] == days
-            and object_dict(value)["success"] is not None
-        ]
+        provider, scope, days, home = query
+        matches = []
+        for value in entries.values():
+            entry = object_dict(value)
+            if entry["success"] is None:
+                continue
+            fields = object_dict(entry["key"])
+            if fields["provider"] != provider or fields["scope"] != scope or fields["days"] != days:
+                continue
+            entry_home = object_dict(entry["success"]).get("home")
+            if home is not None:
+                if home == homes.DEFAULT_HOME:
+                    if entry_home not in (None, homes.DEFAULT_HOME):
+                        continue
+                elif entry_home != home:
+                    continue
+            matches.append(entry)
         if not matches:
             return None
         newest = max(matches, key=lambda entry: str(object_dict(entry["success"])["fetched_at"]))

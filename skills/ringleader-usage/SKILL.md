@@ -10,7 +10,10 @@ file adds the flow. Read-only — this skill never deletes or edits sessions.
 
 `rl usage local` is the explicit offline entry point. `rl usage local session`,
 `rl usage local windows` and `rl usage local export` retain the same arguments and output
-as their root aliases; bare `rl usage` also remains local.
+as their root aliases; bare `rl usage` also remains local. Extra harness homes configured
+with `rl config usage-home add <label> <source> <path>` (or passed via `--home
+<source>:<label>=<path>`) are included alongside the default home in both `rl usage local`
+(group with `--by home` or filter with `--home <label>`) and `rl usage subscription`.
 
 ## Flow
 

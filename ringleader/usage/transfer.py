@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import UsageRecord
+from .homes import DEFAULT_HOME
 
 EXPORT_VERSION = 1
 
@@ -58,11 +59,12 @@ def dedupe(records: Iterable[UsageRecord]) -> list[UsageRecord]:
     seen: set[tuple[Any, ...]] = set()
     out: list[UsageRecord] = []
     for r in records:
+        home = r.home or DEFAULT_HOME
         # record_id is unique per read; the composite is the fallback for older exports
         key = (
-            (r.machine or me, r.source, r.record_id)
+            (r.machine or me, r.source, home, r.record_id)
             if r.record_id
-            else (r.machine or me, r.source, r.session_id, r.timestamp)
+            else (r.machine or me, r.source, home, r.session_id, r.timestamp)
         )
         if key in seen:
             continue

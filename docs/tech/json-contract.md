@@ -602,12 +602,14 @@ rl usage account unhide --json -- ID
 rl usage account sign-in -- ID                             terminal only; no document
 rl usage subscription --json --account=ID [--cached|--refresh]
 rl usage token        --json --account=ID [--report=all|key|activity|credits] [--days=1..30] [--cached|--refresh]
-rl usage local        --json [--since=YYYY-MM-DD|--all] [--until=YYYY-MM-DD] [--by=project|repo|model|day|session|source] [--breakdown]
+rl usage local        --json [--since=YYYY-MM-DD|--all] [--until=YYYY-MM-DD] [--by=project|repo|model|day|home|session|source] [--home=...] [--breakdown]
 ```
 
 Without `--account`, `rl usage subscription` and `rl usage token` keep their earlier documents
-(no `account` key) and their earlier exit codes. `--account` cannot be combined with `--source`
-(usage error).
+(no `account` key) and their earlier exit codes; when extra harness homes are configured via
+`rl config usage-home` or passed via `--home`, non-`--account` `rl usage subscription` emits one
+result per home with an optional `"home"` label on each result. `--account` cannot be combined
+with `--source` or `--home` (usage error).
 
 ### Accounts
 
@@ -808,11 +810,14 @@ wanting a period ending today passes today's UTC date, not its local one. `--all
 ```
 
 `cost` is present when some record in the row was priced; `cost_partial` when some was not; the
-five token fields only with `--breakdown`.
+five token fields only with `--breakdown`. When extra harness homes are configured via
+`rl config usage-home` or passed via `--home`, an optional top-level `"homes": ["default", ...]`
+array lists the active home labels (omitted when only the default home is read).
 
 A row's `key` follows `by`. For `project` it is the session's working directory. For `repo` it is
 the git remote of that directory's repository, normalized to `host/owner/name` (for example
-`github.com/nielsmadan/circus`); without a remote, the repository's root. A directory that is not
+`github.com/nielsmadan/circus`); without a remote, the repository's root. For `home` it is the
+harness home label (`default` or the configured/`--home` label). A directory that is not
 in a repository, no longer exists, or whose git lookup failed keeps the directory itself, and a
 record with no working directory is `(unknown)`, as under `project`.
 

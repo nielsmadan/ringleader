@@ -4,12 +4,14 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from .. import gitinfo
+from ..config import load_config
 from ..paths import archive_root
-from ..usage import aggregate
+from ..usage import aggregate, homes
 from ..usage.base import UsageReader, UsageRecord, WindowSnapshot, record_day, window_is_current
 from ..usage.codex import CodexUsageReader
 
@@ -18,6 +20,7 @@ if TYPE_CHECKING:
 
 _KEYS = {
     "day": record_day,
+    "home": lambda r: r.home or homes.DEFAULT_HOME,
     "project": lambda r: r.project or "(unknown)",
     "session": lambda r: f"{r.session_id[:8]}  {r.project or ''}".strip(),
     "model": lambda r: r.model or "(unknown)",
@@ -46,6 +49,23 @@ def _grouping(
     return _repo_keys(records, resolver) if by == "repo" else _KEYS[by]
 
 
+def _configured_homes() -> tuple[homes.UsageHome, ...]:
+    try:
+        cfg = load_config()
+    except (OSError, ValueError, TypeError, RecursionError):
+        return ()
+    configured, _problems = homes.parse_config_homes(cfg.usage_homes, aggregate.READERS)
+    return configured
+
+
+def _configured_entries(sources: Sequence[str]) -> tuple[homes.HomeEntry, ...] | None:
+    configured = _configured_homes()
+    if not configured:
+        return None
+    entries, _active = homes.resolve_homes(sources, configured, valid_sources=aggregate.READERS)
+    return entries if any(e.path is not None for e in entries) else None
+
+
 def _records_from(
     readers: Sequence[UsageReader], since: date | None = None, session_prefix: str | None = None
 ) -> list[UsageRecord]:
@@ -54,12 +74,31 @@ def _records_from(
     ]
 
 
+def _records_from_entries(
+    tagged: Sequence[tuple[str, UsageReader]],
+    since: date | None = None,
+    session_prefix: str | None = None,
+) -> list[UsageRecord]:
+    return [
+        replace(r, home=label)
+        for label, reader in tagged
+        for r in reader.records(since=since, session_prefix=session_prefix)
+    ]
+
+
 def collect(
     sources: Iterable[str],
     dirs: dict[str, dict[str, Any]] | None = None,
     since: date | None = None,
     session_prefix: str | None = None,
+    *,
+    home_entries: Sequence[homes.HomeEntry] | None = None,
 ) -> list[UsageRecord]:
+    if home_entries is not None:
+        tagged = aggregate.tagged_readers(home_entries, dirs)
+        records = _records_from_entries(tagged, since, session_prefix)
+        aggregate.flush_caches(reader for _label, reader in tagged)
+        return records
     readers = aggregate.readers(sources, dirs)
     records = _records_from(readers, since, session_prefix)
     aggregate.flush_caches(readers)
@@ -81,31 +120,63 @@ def _now() -> datetime:
 
 
 def _pooled(
-    args: argparse.Namespace, sources: list[str], records: list[UsageRecord]
+    args: argparse.Namespace,
+    sources: list[str],
+    records: list[UsageRecord],
+    *,
+    active_homes: Sequence[str] | None = None,
 ) -> list[UsageRecord]:
-    if args.archived:
+    allowed = set(active_homes) if active_homes is not None else None
+    if args.archived and (allowed is None or homes.DEFAULT_HOME in allowed):
         from ..usage import transfer  # noqa: PLC0415
 
         records = transfer.dedupe(records + collect_archived(sources))
     if args.merge:
         from ..usage import transfer  # noqa: PLC0415
 
-        records = transfer.dedupe(records + transfer.load_exports(args.merge))
+        loaded = transfer.load_exports(args.merge)
+        if allowed is not None:
+            loaded = [r for r in loaded if (r.home or homes.DEFAULT_HOME) in allowed]
+        records = transfer.dedupe(records + loaded)
     return records
 
 
 def _gather(
-    args: argparse.Namespace, sources: list[str]
+    args: argparse.Namespace,
+    sources: list[str],
+    home_entries: Sequence[homes.HomeEntry] | None = None,
+    *,
+    active_homes: Sequence[str] | None = None,
 ) -> tuple[list[UsageRecord], date | None, date | None]:
     pooled = bool(args.archived or args.merge)
     if args.all:
-        return _pooled(args, sources, collect(sources)), None, None
+        return (
+            _pooled(
+                args,
+                sources,
+                collect(sources, home_entries=home_entries),
+                active_homes=active_homes,
+            ),
+            None,
+            None,
+        )
     if args.since or args.until:
-        records = collect(sources, since=None if pooled else args.since)
-        return _pooled(args, sources, records), args.since, args.until
+        records = collect(sources, since=None if pooled else args.since, home_entries=home_entries)
+        return _pooled(args, sources, records, active_homes=active_homes), args.since, args.until
     if pooled:
-        records = _pooled(args, sources, collect(sources))
+        records = _pooled(
+            args,
+            sources,
+            collect(sources, home_entries=home_entries),
+            active_homes=active_homes,
+        )
         start = _window_start(max((record_day(r) for r in records), default=None), args.days)
+    elif home_entries is not None:
+        tagged = aggregate.tagged_readers(home_entries)
+        just_readers = [reader for _label, reader in tagged]
+        start = _window_start(aggregate.latest_day(just_readers), args.days)
+        records = _records_from_entries(tagged, since=start) if start else []
+        aggregate.flush_caches(just_readers)
     else:
         readers = aggregate.readers(sources)
         start = _window_start(aggregate.latest_day(readers), args.days)
@@ -143,18 +214,29 @@ def _cmd_session(argv: list[str], prog: str) -> int:
 
     from ..usage.session import analyze  # noqa: PLC0415 -- keeps the hot path light
 
+    sources = sorted(aggregate.READERS)
+    use_entries = _configured_entries(sources)
     records = [
         r
-        for r in collect(sorted(aggregate.READERS), session_prefix=args.id)
+        for r in collect(sources, session_prefix=args.id, home_entries=use_entries)
         if r.session_id.startswith(args.id)
     ]
     if not records:
         print(f"no usage data for session {args.id}")
         return 1
-    matches = sorted({(r.source, r.session_id) for r in records})
-    if len(matches) > 1:
-        aggregate.print_ambiguous(args.id, matches, 9)
-        return 1
+    if use_entries is not None:
+        raw_matches = sorted(
+            {(r.source, r.home or homes.DEFAULT_HOME, r.session_id) for r in records}
+        )
+        if len(raw_matches) > 1:
+            labeled = [(f"{src} ({home})", sid) for src, home, sid in raw_matches]
+            aggregate.print_ambiguous(args.id, labeled, max(len(lbl) for lbl, _ in labeled))
+            return 1
+    else:
+        matches = sorted({(r.source, r.session_id) for r in records})
+        if len(matches) > 1:
+            aggregate.print_ambiguous(args.id, matches, 9)
+            return 1
     rep = analyze(records)
 
     if args.json:
@@ -245,6 +327,34 @@ def _partition_windows(
     return latest, current, expired
 
 
+def _print_codex_windows(
+    latest: dict[str, WindowSnapshot],
+    current: dict[str, WindowSnapshot],
+    expired: dict[str, WindowSnapshot],
+    *,
+    label: str | None = None,
+) -> None:
+    if not latest:
+        print(
+            f"no codex window data on disk ({label})" if label else "no codex window data on disk"
+        )
+        return
+    plan = next(iter(latest.values())).plan_type or "?"
+    prefix = f"{label}, " if label else ""
+    print(f"codex subscription windows ({prefix}plan: {plan})")
+    for kind in ("5h", "weekly"):
+        snap = current.get(kind)
+        if snap is not None:
+            print(
+                f"  {kind:<7} {snap.used_percent:>5.1f}% used   resets {snap.resets_at[:16]}"
+                f"   (as of {snap.timestamp[:16]})"
+            )
+            continue
+        old = expired.get(kind)
+        if old is not None:
+            print(f"  {kind:<7} no current snapshot (last one expired {old.resets_at[:16]})")
+
+
 def _cmd_windows(argv: list[str], prog: str) -> int:
     ap = argparse.ArgumentParser(prog=f"{prog} windows")
     ap.add_argument("--json", action="store_true")
@@ -255,37 +365,42 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
     claude_latest, claude_current, claude_expired = _partition_windows(
         collect_claude_windows(), now
     )
+    extra_codex = [h for h in _configured_homes() if h.source == "codex"]
+    extra_windows = [
+        (
+            h.label,
+            _partition_windows(
+                CodexUsageReader(
+                    sessions_dir=homes.reader_kwargs("codex", h.path)["sessions_dir"]
+                ).latest_windows(),
+                now,
+            ),
+        )
+        for h in extra_codex
+    ]
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "codex": {k: _window_json(w) for k, w in current.items()},
-                    "codex_expired": {k: _window_json(w) for k, w in expired.items()},
-                    "claude": {k: _window_json(w) for k, w in claude_current.items()},
-                    "claude_expired": {k: _window_json(w) for k, w in claude_expired.items()},
-                },
-                indent=2,
-            )
-        )
+        payload: dict[str, Any] = {
+            "codex": {k: _window_json(w) for k, w in current.items()},
+            "codex_expired": {k: _window_json(w) for k, w in expired.items()},
+            "claude": {k: _window_json(w) for k, w in claude_current.items()},
+            "claude_expired": {k: _window_json(w) for k, w in claude_expired.items()},
+        }
+        if extra_windows:
+            payload["codex_homes"] = {
+                label: {
+                    "codex": {k: _window_json(w) for k, w in cur.items()},
+                    "codex_expired": {k: _window_json(w) for k, w in exp.items()},
+                }
+                for label, (_lat, cur, exp) in extra_windows
+            }
+        print(json.dumps(payload, indent=2))
         return 0
 
-    if not latest:
-        print("no codex window data on disk")
-    else:
-        plan = next(iter(latest.values())).plan_type or "?"
-        print(f"codex subscription windows (plan: {plan})")
-        for kind in ("5h", "weekly"):
-            snap = current.get(kind)
-            if snap is not None:
-                print(
-                    f"  {kind:<7} {snap.used_percent:>5.1f}% used   resets {snap.resets_at[:16]}"
-                    f"   (as of {snap.timestamp[:16]})"
-                )
-                continue
-            old = expired.get(kind)
-            if old is not None:
-                print(f"  {kind:<7} no current snapshot (last one expired {old.resets_at[:16]})")
+    _print_codex_windows(latest, current, expired, label="default" if extra_windows else None)
+    for label, (e_latest, e_current, e_expired) in extra_windows:
+        print()
+        _print_codex_windows(e_latest, e_current, e_expired, label=label)
     print()
     if not claude_latest:
         print("claude: no windows captured yet — run `rl install statusline` to start capturing")
@@ -312,7 +427,8 @@ def _cmd_export(argv: list[str], prog: str) -> int:
     ap.add_argument("--out", default=f"usage-{transfer.machine_id()}.json")
     args = ap.parse_args(argv)
 
-    records = collect(sorted(aggregate.READERS))
+    sources = sorted(aggregate.READERS)
+    records = collect(sources, home_entries=_configured_entries(sources))
     p = transfer.write_export(records, args.out)
     print(f"exported {len(records)} records -> {p}")
     return 0
@@ -399,18 +515,33 @@ def _cmd_subscription(argv: list[str], prog: str) -> int:
         description="Claude and Codex subscription quota windows.",
     )
     parser.add_argument("--source", action="append", choices=SOURCES)
+    parser.add_argument(
+        "--home",
+        action="append",
+        default=[],
+        help="extra home (source[:label]=path) or filter by home label",
+    )
     parser.add_argument("--account", metavar="ID", help="report one usage account")
     _remote_options(parser)
     args = parser.parse_args(argv)
     if args._accounts:
-        if not args._inbox or args.source or args.account:
+        if not args._inbox or args.source or args.account or args.home:
             parser.error("--_accounts needs --_inbox")
         return _inbox_accounts(args, "subscription")
     if args.account is not None:
-        if args.source or args._inbox:
-            parser.error("--account cannot be combined with --source or --_inbox")
+        if args.source or args._inbox or args.home:
+            parser.error("--account cannot be combined with --source, --home or --_inbox")
         return _account_report(args, "subscription")
-    results = subscription_results(args.source or (), mode=args.mode, now=utc_now(), clock=utc_now)
+    try:
+        results = subscription_results(
+            args.source or (),
+            mode=args.mode,
+            now=utc_now(),
+            clock=utc_now,
+            home_args=args.home,
+        )
+    except homes.HomeError as exc:
+        parser.error(str(exc))
     if args._inbox:
         print(inbox_reports_json(results))
     else:
@@ -511,13 +642,54 @@ SUBCOMMANDS = (
 )
 
 
-def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> int:
+@dataclass(frozen=True, slots=True)
+class _LocalTotals:
+    per_day: dict[str, int]
+    rows: list[dict[str, Any]]
+    total_tokens: int = 0
+    total_cost: float | None = None
+    cost_partial: bool = False
+
+
+def _local_json_doc(
+    by: str,
+    sources: list[str],
+    window: tuple[date | None, date | None],
+    homes_list: Sequence[str] | None,
+    totals: _LocalTotals,
+) -> dict[str, Any]:
+    since, until = window
+    doc: dict[str, Any] = {
+        "version": 1,
+        "kind": "usage_local",
+        "since": _iso(since),
+        "until": _iso(until),
+        "sources": sources,
+        "total_tokens": totals.total_tokens,
+        "total_cost": totals.total_cost,
+        "cost_partial": totals.cost_partial,
+        "by": by,
+        "per_day": totals.per_day,
+        "rows": totals.rows,
+    }
+    if homes_list is not None:
+        doc["homes"] = list(homes_list)
+    return doc
+
+
+def _local_parser(prog: str, epilog: str | None) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog=prog,
         description="Token usage across coding-agent harnesses, read from local agent state.",
         epilog=epilog,
     )
     ap.add_argument("--source", action="append", choices=sorted(aggregate.READERS))
+    ap.add_argument(
+        "--home",
+        action="append",
+        default=[],
+        help="extra home (source[:label]=path) or filter by home label",
+    )
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--since", type=aggregate.parse_day)
     ap.add_argument("--until", type=aggregate.parse_day)
@@ -528,34 +700,39 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
     ap.add_argument("--limit", type=int, default=15)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--merge")
+    return ap
+
+
+def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> int:
+    ap = _local_parser(prog, epilog)
     args = ap.parse_args(argv)
 
     sources = args.source or sorted(aggregate.READERS)
-    records, since, until = _gather(args, sources)
+    try:
+        home_entries, active_homes = homes.resolve_homes(
+            sources, _configured_homes(), args.home, valid_sources=aggregate.READERS
+        )
+    except homes.HomeError as exc:
+        ap.error(str(exc))
+    multi_home = bool(args.home) or any(e.path is not None for e in home_entries)
+    homes_opt = active_homes if multi_home else None
+    has_filter = any("=" not in raw for raw in args.home)
+    records, since, until = _gather(
+        args,
+        sources,
+        home_entries if multi_home else None,
+        active_homes=active_homes if has_filter else None,
+    )
     scoped = (
         [r for r in records if aggregate.in_window(r, since, until)] if since or until else records
     )
 
     if not scoped:
         if args.json:
-            print(
-                json.dumps(
-                    {
-                        "version": 1,
-                        "kind": "usage_local",
-                        "since": _iso(since),
-                        "until": _iso(until),
-                        "sources": sources,
-                        "total_tokens": 0,
-                        "total_cost": None,
-                        "cost_partial": False,
-                        "by": args.by,
-                        "per_day": {},
-                        "rows": [],
-                    },
-                    indent=2,
-                )
+            doc = _local_json_doc(
+                args.by, sources, (since, until), homes_opt, _LocalTotals(per_day={}, rows=[])
             )
+            print(json.dumps(doc, indent=2))
         else:
             print("no usage data")
         return 0
@@ -569,24 +746,15 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
     ranked = sorted(rows.items(), key=lambda kv: -kv[1].total)
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "version": 1,
-                    "kind": "usage_local",
-                    "since": _iso(since),
-                    "until": _iso(until),
-                    "sources": sources,
-                    "total_tokens": total_tokens,
-                    "total_cost": round(total_cost, 2) if priced else None,
-                    "cost_partial": bool(priced and unpriced),
-                    "by": args.by,
-                    "per_day": {d: b.total for d, b in sorted(per_day.items())},
-                    "rows": [_row(k, b, args.breakdown) for k, b in ranked],
-                },
-                indent=2,
-            )
+        totals = _LocalTotals(
+            per_day={d: b.total for d, b in sorted(per_day.items())},
+            rows=[_row(k, b, args.breakdown) for k, b in ranked],
+            total_tokens=total_tokens,
+            total_cost=round(total_cost, 2) if priced else None,
+            cost_partial=bool(priced and unpriced),
         )
+        doc = _local_json_doc(args.by, sources, (since, until), homes_opt, totals)
+        print(json.dumps(doc, indent=2))
         return 0
 
     label = "all time" if args.all else f"{since} .. {until or 'latest'}"
@@ -595,7 +763,8 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
         cost_note = f"   ~${total_cost:,.2f}"
         if unpriced:
             cost_note += f" (partial: {unpriced:,} of {priced + unpriced:,} records unpriced)"
-    print(f"usage — {', '.join(sources)} — {label}")
+    homes_note = f" — homes: {', '.join(active_homes)}" if multi_home else ""
+    print(f"usage — {', '.join(sources)}{homes_note} — {label}")
     print(f"  {total_tokens:,} tokens{cost_note}")
     print()
     print("  by day")

@@ -45,6 +45,7 @@ class Config:
     usage_claude_auth: str = "env"
     usage_codex_auth: str = "disabled"
     usage_cache_seconds: int = 60
+    usage_homes: object = field(default_factory=dict)
     debug: bool = False
 
 
@@ -168,6 +169,7 @@ def load_config(path: Path | None = None) -> Config:
         usage_claude_auth=data.get("usage_claude_auth", Config.usage_claude_auth),
         usage_codex_auth=data.get("usage_codex_auth", Config.usage_codex_auth),
         usage_cache_seconds=data.get("usage_cache_seconds", Config.usage_cache_seconds),
+        usage_homes=data.get("usage_homes", {}),
         debug=debug_flag(data),
     )
 

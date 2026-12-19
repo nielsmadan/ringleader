@@ -29,6 +29,7 @@ class UsageRecord:
     machine: str | None = None
     # stable per-reader identity; dedupe keys on it instead of the timestamp
     record_id: str | None = None
+    home: str | None = None
 
 
 @dataclass(frozen=True)

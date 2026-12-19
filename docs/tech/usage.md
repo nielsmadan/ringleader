@@ -40,7 +40,7 @@ its reader, and is the authority for `--source`'s valid values.
 ### Local checkpoints
 
 [`checkpoint.py`](../../ringleader/usage/checkpoint.py) keeps parsed usage in
-`usage/local-v2.sqlite` under the state directory. Each namespace includes the reader and both
+`usage/local-v3.sqlite` under the state directory. Each namespace includes the reader and both
 the absolute path and original spelling of the configured source root. This keeps live and
 archived sources independent and preserves path-based export identities for relative roots.
 Within a namespace, a checkpoint matches an absolute input path, a variant and the input
@@ -88,14 +88,14 @@ replace it.
 
 Bump `checkpoint.VERSION` when changing persisted shapes or extraction semantics. The
 [version pin](../../tests/test_usage_checkpoint.py) covers the schema, stored record fields and
-typed decoders. Each version uses its own file. Removing `usage/local-v2.sqlite` while usage
+typed decoders. Each version uses its own file. Removing `usage/local-v3.sqlite` while usage
 commands are idle forces a cold read. The cache stores derived data and leaves agent inputs
 intact. See the [repeatable checkpoint benchmark](../tests/local-usage-checkpoints/README.md).
 
 ### Aggregation
 
 `rollup(records, key)` buckets a record stream by any key function into `Bucket` totals;
-`base.record_day()` and the `_KEYS` map in `commands/usage.py` supply the `--by day|model|project|
+`base.record_day()` and the `_KEYS` map in `commands/usage.py` supply the `--by day|home|model|project|
 session|source` options; `--by repo` resolves each distinct working directory once through
 `gitinfo.resolve_many` and keeps the directory when the lookup fails. `in_window()` applies `--since` / `--until`, which argparse parses into
 `date`s at the CLI edge (anything but `YYYY-MM-DD` exits 2); readers' `records(since=...)` take
@@ -109,9 +109,12 @@ wrong number.
 
 `estimate()` prices `cache_write_1h` (a subset of `cache_write`, read from
 `usage.cache_creation.ephemeral_1h_input_tokens`) at 2x the input price and the remaining cache
-writes at the table's cache-write price (1.25x). `model_family()` also accepts the bare aliases
-`opus`, `sonnet`, `haiku`, `fable` and `mythos`. Exports written before `cache_write_1h` existed
-load with it at 0.
+writes at the table's cache-write price (1.25x). `model_family()` covers Claude (`opus`, `sonnet`,
+`haiku`, `fable` and `mythos`), OpenAI GPT-6 variants (`gpt-6-astra`, `gpt-6.2/6.3-astra`,
+`gpt-6/6.1/6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`), Google Gemini 4 (`gemini-4-argon`,
+`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`), and Meta Muse Wonder (`muse-wonder*`),
+stripping provider prefixes and `:thinking` suffixes. Exports written before `cache_write_1h`
+existed load with it at 0.
 
 `ROUTED_PROVIDERS` is the short-circuit before the table is consulted at all: a provider that
 routes requests and bills its own units cannot be priced from the model vendor's list price.

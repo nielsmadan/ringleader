@@ -17,9 +17,10 @@ rl usage session <id>             # where one session's tokens went
 rl usage windows                  # 5h / weekly subscription limits
 ```
 
-`--by` accepts `day`, `model`, `project`, `repo`, `session`, `source`. `project` is the session's
+`--by` accepts `day`, `home`, `model`, `project`, `repo`, `session`, `source`. `project` is the session's
 working directory; `repo` merges the directories of one git repository under its remote (or its
-root when it has none). Default window is **7 days** —
+root when it has none); `home` groups by harness home label (`default` plus any configured or
+`--home` extra homes). Default window is **7 days** —
 `--all`, `--days N`, or `--since`/`--until` widen it.
 
 ## Four token counts, not one

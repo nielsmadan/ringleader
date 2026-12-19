@@ -24,6 +24,7 @@ from ..config import (
 from ..durations import parse_duration
 from ..models import active_model, describe
 from ..paths import config_path
+from ..usage import homes as usage_homes
 from . import default_registry
 
 _VALID_ENGINES = ("claude", "codex", "llm", "camlock")
@@ -80,6 +81,12 @@ def _show() -> int:
         except ValueError:
             preference = "invalid — use rl config set"
         print(f"{key}: {preference}")
+    configured_homes, home_problems = usage_homes.parse_config_homes(
+        cfg.usage_homes, usage_homes.USAGE_SOURCES
+    )
+    home_summary = ", ".join(f"{h.label}:{h.source}={h.path}" for h in configured_homes) or "none"
+    home_invalid = f" (invalid: {'; '.join(home_problems)})" if home_problems else ""
+    print(f"usage.homes: {home_summary}{home_invalid}")
     for task in ("enrich", "harvest", "analyze"):
         model = active_model(cfg, task)
         print(
@@ -438,6 +445,107 @@ def _add_launcher(
     return 0
 
 
+_USAGE_HOME_USAGE = {
+    "add": "usage: rl config usage-home add <label> <source> <path>",
+    "remove": "usage: rl config usage-home remove <label> [<source>]",
+    "list": "usage: rl config usage-home list",
+}
+
+
+def _usage_home(args: list[str]) -> int:
+    if not args:
+        print(
+            f"usage: rl config usage-home <{'|'.join(_USAGE_HOME_USAGE)}> ...",
+            file=sys.stderr,
+        )
+        return 2
+    sub, rest = args[0], args[1:]
+    if sub not in _USAGE_HOME_USAGE:
+        print(f"rl config usage-home: unknown subcommand '{sub}'", file=sys.stderr)
+        return 2
+    cfg = load_config()
+    raw = cfg.usage_homes
+    if not isinstance(raw, dict):
+        print(
+            f'rl config usage-home: "usage_homes" in {config_path()} must be an object; '
+            "fix or delete that key",
+            file=sys.stderr,
+        )
+        return 2
+    if sub == "list" and not rest:
+        if not raw:
+            print("no usage homes")
+            return 0
+        configured, problems = usage_homes.parse_config_homes(raw, usage_homes.USAGE_SOURCES)
+        for item in configured:
+            print(f"{item.label}  {item.source:<8} {item.path}")
+        for problem in problems:
+            print(f"invalid: {problem}")
+        return 0
+    if sub == "add" and len(rest) == 3:  # noqa: PLR2004 -- label, source, path
+        return _add_usage_home(cfg, raw, rest[0], rest[1], rest[2])
+    if sub == "remove" and len(rest) in (1, 2):
+        return _remove_usage_home(cfg, raw, rest[0], rest[1] if len(rest) == 2 else None)  # noqa: PLR2004
+    print(_USAGE_HOME_USAGE[sub], file=sys.stderr)
+    return 2
+
+
+def _add_usage_home(
+    cfg: Config, raw: dict[str, object], label: str, source: str, path_str: str
+) -> int:
+    try:
+        usage_homes.validate_label(label)
+        usage_homes.validate_source(source, usage_homes.USAGE_SOURCES)
+        path = usage_homes.validate_path(path_str)
+    except usage_homes.HomeError as exc:
+        print(f"rl config usage-home add: {exc}", file=sys.stderr)
+        return 2
+    existing = raw.get(label)
+    if existing is not None and not isinstance(existing, dict):
+        print(
+            f'rl config usage-home add: "usage_homes.{label}" in {config_path()} must be an object',
+            file=sys.stderr,
+        )
+        return 2
+    group = dict(existing) if isinstance(existing, dict) else {}
+    if source in group:
+        print(
+            f"rl config usage-home add: '{label}' already has a '{source}' home",
+            file=sys.stderr,
+        )
+        return 2
+    group[source] = str(path)
+    cfg.usage_homes = {**raw, label: group}
+    save_config(cfg)
+    print(f"added usage home {label} ({source}): {path}")
+    return 0
+
+
+def _remove_usage_home(cfg: Config, raw: dict[str, object], label: str, source: str | None) -> int:
+    if label not in raw:
+        print(f"rl config usage-home remove: '{label}' is not a usage home", file=sys.stderr)
+        return 2
+    existing = raw[label]
+    if source is None:
+        cfg.usage_homes = {k: v for k, v in raw.items() if k != label}
+        save_config(cfg)
+        print(f"removed usage home '{label}'")
+        return 0
+    if not isinstance(existing, dict) or source not in existing:
+        print(
+            f"rl config usage-home remove: '{label}' has no '{source}' home",
+            file=sys.stderr,
+        )
+        return 2
+    remaining = {k: v for k, v in existing.items() if k != source}
+    cfg.usage_homes = (
+        {**raw, label: remaining} if remaining else {k: v for k, v in raw.items() if k != label}
+    )
+    save_config(cfg)
+    print(f"removed usage home '{label}' ({source})")
+    return 0
+
+
 # dispatched from, and enumerated by `commands.command_paths()`: one declaration, so a
 # subcommand cannot exist without the coverage gate seeing it
 _ACTIONS: dict[str, Callable[[list[str]], int]] = {
@@ -445,6 +553,7 @@ _ACTIONS: dict[str, Callable[[list[str]], int]] = {
     "set": _set,
     "filter": _filter,
     "launcher": _launcher,
+    "usage-home": _usage_home,
     "connect": lambda rest: _connect(),
 }
 SUBCOMMANDS: tuple[str, ...] = tuple(_ACTIONS)

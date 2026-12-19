@@ -157,7 +157,8 @@ def _activity_lines(data: ActivityData, note: str) -> Iterator[str]:
 def _result_lines(
     result: ProviderResult, now: datetime, *, activity_note: str = ""
 ) -> Iterator[str]:
-    yield f"{_PROVIDER_NAMES[result.provider]} {result.scope}"
+    home = f" ({result.home})" if result.home is not None else ""
+    yield f"{_PROVIDER_NAMES[result.provider]} {result.scope}{home}"
     if result.fetched_at is not None:
         identity = result.identity or ("" if result.account else "unknown identity")
         when = f"fetched {result.fetched_at}"

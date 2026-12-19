@@ -10,6 +10,8 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Literal, Protocol, cast
 
+from .homes import HOME_LABEL
+
 Provider = Literal["claude", "codex", "droid", "opencode-go", "openrouter"]
 PROVIDERS: tuple[Provider, ...] = ("claude", "codex", "droid", "opencode-go", "openrouter")
 ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -120,6 +122,7 @@ class ProviderResult:
     data: ReportData | None
     diagnostic: Diagnostic | None
     account: AccountRef | None = None
+    home: str | None = None
 
 
 @dataclass(frozen=True)
@@ -358,6 +361,12 @@ def result_from_dict(payload: object, *, secrets: Sequence[str] = ()) -> Provide
         fetched_at = optional_timestamp(raw["fetched_at"])
         if status == "ok" and (data is None or fetched_at is None):
             raise InvalidPayload
+        raw_home = raw.get("home")
+        home_label: str | None = None
+        if raw_home is not None:
+            home_label = safe_string(raw_home, secrets=secrets, limit=64)
+            if home_label != raw_home or HOME_LABEL.fullmatch(home_label) is None:
+                raise InvalidPayload
         return ProviderResult(
             provider,
             scope,
@@ -369,6 +378,7 @@ def result_from_dict(payload: object, *, secrets: Sequence[str] = ()) -> Provide
             data,
             diagnostic,
             None if raw.get("account") is None else _account(raw["account"], provider),
+            home_label,
         )
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise InvalidPayload from exc
@@ -451,6 +461,8 @@ def _result_dict(result: ProviderResult) -> dict[str, object]:
             }
         }
     )
+    if result.home is not None:
+        extra["home"] = result.home
     return {
         "provider": result.provider,
         "scope": result.scope,
