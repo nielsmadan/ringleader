@@ -140,3 +140,63 @@ def test_estimate_prices_a_one_hour_write_no_larger_than_the_whole_write():
     whole = _rec(inp=0, out=0, cr=0, cw=1_000_000)
     whole.cache_write_1h = 1_000_000
     assert estimate(over) == estimate(whole) == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gpt-6-astra", "gpt-6-astra"),
+        ("gpt-6.2-astra", "gpt-6.2-astra"),
+        ("gpt-6.3-astra", "gpt-6.2-astra"),
+        ("gpt-6-sol", "gpt-6-sol"),
+        ("gpt-6.1-sol", "gpt-6.1-sol"),
+        ("gpt-6.2-sol", "gpt-6.1-sol"),
+        ("openai/gpt-6.2-sol:max", "gpt-6.1-sol"),
+        ("gpt-6.1-terra", "gpt-6.1-terra"),
+        ("gpt-6-luna", "gpt-6-luna"),
+        ("gemini-4-neon", "gemini-4-neon"),
+        ("google/gemini-4-neon", "gemini-4-neon"),
+        ("gemini-4-argon", "gemini-4-argon"),
+        ("gemini-4-carbon", "gemini-4-argon"),
+        ("gemini-4-hydrogen", "gemini-4-hydrogen"),
+        ("muse-wonder-1-0-max", "muse-wonder"),
+        ("meta/muse-wonder", "muse-wonder"),
+        ("gpt-6", None),
+        ("gpt-5.6", None),
+    ],
+)
+def test_model_family_maps_openai_gemini_and_muse_models(model, expected):
+    assert model_family(model) == expected
+
+
+def test_estimate_prices_codex_and_pi_non_claude_models():
+    astra = _rec(
+        source="codex",
+        provider="openai",
+        model="gpt-6.2-astra",
+        inp=1_000_000,
+        out=1_000_000,
+        cr=10_000_000,
+        cw=0,
+    )
+    assert estimate(astra) == pytest.approx(8.0 + 40.0 + 4.0)
+    neon = _rec(
+        source="pi",
+        provider="google-ai-ultra",
+        model="gemini-4-neon",
+        inp=1_000_000,
+        out=1_000_000,
+        cr=0,
+        cw=0,
+    )
+    assert estimate(neon) == pytest.approx(3.0 + 15.0)
+    muse = _rec(
+        source="pi",
+        provider="meta",
+        model="muse-wonder-1-0-max",
+        inp=1_000_000,
+        out=1_000_000,
+        cr=0,
+        cw=0,
+    )
+    assert estimate(muse) == pytest.approx(4.0 + 20.0)
