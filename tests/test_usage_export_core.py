@@ -1,0 +1,125 @@
+from datetime import UTC, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from ringleader.usage.export_core import (
+    CounterSeries,
+    SourceCoverage,
+    UsageFact,
+    UsageRead,
+    retrieve_day,
+)
+
+
+def ms(value: str) -> int:
+    return int(datetime.fromisoformat(value).timestamp() * 1000)
+
+
+@pytest.mark.parametrize(
+    ("now", "start", "end", "hours"),
+    [
+        ("2026-03-08T12:00:00+00:00", "2026-03-08T05:00:00+00:00", "2026-03-09T04:00:00+00:00", 23),
+        ("2026-11-01T12:00:00+00:00", "2026-11-01T04:00:00+00:00", "2026-11-02T05:00:00+00:00", 25),
+        ("2026-01-02T02:00:00+00:00", "2026-01-01T05:00:00+00:00", "2026-01-02T05:00:00+00:00", 24),
+    ],
+)
+def test_local_day_bounds(now, start, end, hours):
+    result = retrieve_day(
+        UsageRead([], [], True), now=datetime.fromisoformat(now), zone=ZoneInfo("America/New_York")
+    )
+    assert (result.start_ms, result.end_ms) == (ms(start), ms(end))
+    assert result.end_ms - result.start_ms == hours * 3600 * 1000
+
+
+def test_facts_are_retrieved_without_summing_or_attribution():
+    zone = ZoneInfo("America/New_York")
+    source = Path("/synthetic/codex.jsonl")
+    series = CounterSeries("codex", "native/session:1", source, "reported_session_in_source")
+    before = UsageFact(
+        "codex", "native/session:1", "incremental", {"input": 7}, ms("2026-01-02T04:59:59+00:00")
+    )
+    first = UsageFact(
+        "codex",
+        "native/session:1",
+        "cumulative",
+        {"input": 120},
+        ms("2026-01-02T04:59:59+00:00"),
+        source=source,
+        record_line=3,
+        counter_series=series,
+        native_field="input",
+    )
+    snapshot = UsageFact(
+        "codex",
+        "native/session:1",
+        "cumulative",
+        {"input": 150},
+        ms("2026-01-02T05:00:00+00:00"),
+        source=source,
+        record_line=7,
+        counter_series=series,
+        native_field="input",
+    )
+    increment = UsageFact(
+        "codex",
+        "native/session:1",
+        "incremental",
+        {"input": 12, "output": 0, "cache": None},
+        ms("2026-01-02T05:00:00+00:00"),
+        source=source,
+        record_line=7,
+        native_event_id="event",
+        effort="high",
+        provider_effort="medium",
+    )
+    decreased = UsageFact(
+        "codex",
+        "native/session:1",
+        "cumulative",
+        {"input": 8},
+        ms("2026-01-02T06:00:00+00:00"),
+        source=source,
+        record_line=11,
+        counter_series=series,
+        native_field="input",
+    )
+    end = UsageFact("codex", "other", "incremental", {"input": 99}, ms("2026-01-03T05:00:00+00:00"))
+    untimed = UsageFact("pi", "exact-id", "incremental", {"input": None})
+    whole = UsageFact(
+        "pi", "exact-id", "whole_session", {"input": 55}, ms("2025-01-01T00:00:00+00:00")
+    )
+    coverage = SourceCoverage("pi", Path("/synthetic/skipped"), "skipped", ("not admitted",), False)
+    read = UsageRead(
+        [before, first, snapshot, increment, decreased, end, untimed, whole], [coverage], False
+    )
+
+    result = retrieve_day(read, now=datetime(2026, 1, 2, 12, tzinfo=UTC), zone=zone)
+    assert result.increments == (increment,)
+    assert result.observations == (snapshot, decreased)
+    assert result.unallocated == (untimed, whole)
+    assert result.coverage == (coverage,)
+    assert result.complete is False
+    assert result.increments[0].session_id == "native/session:1"
+    assert result.increments[0].tokens == {"input": 12, "output": 0, "cache": None}
+    assert (result.increments[0].effort, result.increments[0].provider_effort) == ("high", "medium")
+    assert result.observations[0].counter_series == series
+    previous = retrieve_day(read, now=datetime(2026, 1, 1, 12, tzinfo=UTC), zone=zone)
+    assert previous.increments == (before,)
+    assert previous.observations == (first,)
+    assert previous.unallocated == (untimed, whole)
+
+
+def test_skipped_coverage_does_not_disappear_when_no_facts_exist():
+    coverage = SourceCoverage("pi", Path("/synthetic/home"), "skipped", ("excluded",), False)
+    result = retrieve_day(
+        UsageRead([], [coverage], False), now=datetime(2026, 1, 1, tzinfo=UTC), zone=UTC
+    )
+    assert (result.increments, result.observations, result.unallocated) == ((), (), ())
+    assert result.coverage == (coverage,)
+    assert result.complete is False
+
+
+def test_naive_clock_is_rejected():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        retrieve_day(UsageRead([], [], True), now=datetime(2026, 1, 1), zone=UTC)
