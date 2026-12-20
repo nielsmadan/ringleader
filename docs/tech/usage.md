@@ -30,9 +30,10 @@ its reader, and is the authority for `--source`'s valid values.
 
 `export_core.py` is an isolated, retrieval-only projection awaiting a real reader adapter.
 The caller supplies an aware clock and a timezone (resolving its local default itself).
-The core returns half-open local calendar-day bounds, timed incremental facts, and raw
-cumulative observations in separate sections. It does not derive or deduplicate totals,
-calculate snapshot deltas, or read a baseline before the day. Untimed facts and whole-session
+The core selects facts by the exact local calendar date of each event and returns timed
+incremental facts and raw cumulative observations in separate sections. It exports no UTC
+bounds: historical clock changes can make a local date non-contiguous. It does not derive or
+deduplicate totals, calculate snapshot deltas, or read a baseline before the day. Untimed facts and whole-session
 totals remain unallocated even when a whole-session total has a timestamp; they can recur
 across day queries. Source coverage, diagnostics and the reader's completeness flag pass
 through even when no facts were retrieved. These are retrieval results, not complete daily

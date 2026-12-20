@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -25,11 +25,18 @@ def ms(value: str) -> int:
     ],
 )
 def test_local_day_bounds(now, start, end, hours):
+    start_ms, end_ms = ms(start), ms(end)
+    facts = [
+        UsageFact("pi", str(i), "incremental", {"input": i}, timestamp_ms=stamp)
+        for i, stamp in enumerate((start_ms - 1, start_ms, end_ms - 1, end_ms))
+    ]
     result = retrieve_day(
-        UsageRead([], [], True), now=datetime.fromisoformat(now), zone=ZoneInfo("America/New_York")
+        UsageRead(facts, [], True),
+        now=datetime.fromisoformat(now),
+        zone=ZoneInfo("America/New_York"),
     )
-    assert (result.start_ms, result.end_ms) == (ms(start), ms(end))
-    assert result.end_ms - result.start_ms == hours * 3600 * 1000
+    assert result.increments == (facts[1], facts[2])
+    assert end_ms - start_ms == hours * 3600 * 1000
 
 
 def test_facts_are_retrieved_without_summing_or_attribution():
@@ -108,6 +115,27 @@ def test_facts_are_retrieved_without_summing_or_attribution():
     assert previous.increments == (before,)
     assert previous.observations == (first,)
     assert previous.unallocated == (untimed, whole)
+
+
+def test_midnight_rollback_uses_local_date_not_nominal_midnight_bounds():
+    zone = ZoneInfo("America/St_Johns")
+    stamps = (
+        "2009-11-01T02:29:00+00:00",
+        "2009-11-01T02:30:00+00:00",
+        "2009-11-01T03:00:00+00:00",
+        "2009-11-01T03:30:00+00:00",
+    )
+    facts = [
+        UsageFact("pi", str(i), "incremental", {"input": i}, timestamp_ms=ms(stamp))
+        for i, stamp in enumerate(stamps)
+    ]
+    read = UsageRead(facts, [], True)
+    october = retrieve_day(read, now=datetime(2009, 10, 31, 12, tzinfo=UTC), zone=zone)
+    november = retrieve_day(read, now=datetime(2009, 11, 1, 12, tzinfo=UTC), zone=zone)
+    assert october.day == date(2009, 10, 31)
+    assert october.increments == (facts[0], facts[2])
+    assert november.day == date(2009, 11, 1)
+    assert november.increments == (facts[1], facts[3])
 
 
 def test_pi_request_start_is_the_only_day_assignment():
