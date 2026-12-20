@@ -26,6 +26,21 @@ the two together when constructing `UsageRecord.output`.
 `UsageReader` is the protocol each harness implements. `aggregate.READERS` maps a source name to
 its reader, and is the authority for `--source`'s valid values.
 
+### Daily retrieval core
+
+`export_core.py` is an isolated, retrieval-only projection awaiting a real reader adapter.
+The caller supplies an aware clock and a timezone (resolving its local default itself).
+The core selects facts by the exact local calendar date of each event and returns timed
+incremental facts and raw cumulative observations in separate sections. It exports no UTC
+bounds: historical clock changes can make a local date non-contiguous. It does not derive or
+deduplicate totals, calculate snapshot deltas, or read a baseline before the day. Untimed facts and whole-session
+totals remain unallocated even when a whole-session total has a timestamp; they can recur
+across day queries. Source coverage, diagnostics and the reader's completeness flag pass
+through even when no facts were retrieved. These are retrieval results, not complete daily
+spend totals. Day filtering uses the reader's `timestamp_ms` only; `record_timestamp_ms`
+remains separate and is not a fallback or another event. Native identities, fields and
+optional token values remain intact.
+
 ### Readers
 
 | Module | Reads |
