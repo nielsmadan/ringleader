@@ -56,6 +56,57 @@ Covers **Claude Code, Codex, Devin CLI, Droid, OpenCode and Pi**. Default window
 grouped by project; `--all`, `--days N` or `--since`/`--until` widen it. `--archived` also counts
 the transcripts `rl session archive` moved out of the agents' own stores.
 
+## Daily export
+
+Use `rl usage daily` to retrieve native usage observations as versioned JSON, without the
+aggregation and pricing in `rl usage local`. For example, with verified synthetic stores:
+
+```sh
+rl usage daily --zone Europe/Berlin --day 2026-07-02 \
+  --source claude exclusive /synthetic/claude/projects \
+  --source pi exclusive /synthetic/pi/sessions \
+  --repo /synthetic/work/checkout
+```
+
+With no `--day`, the target is yesterday in the caller's local time zone. `--zone` selects
+an IANA time zone for scheduled reports; historical offset rules apply even when querying
+a different season. With no override, the command uses the caller's `TZ` zone name when set,
+otherwise the system zoneinfo file. Supply `--zone` if local zone rules cannot be loaded.
+
+Each source must be named with an **absolute physical store root** and one whole-root
+declaration. There are no defaults from your home, registry, environment or transcripts.
+
+| Declaration | When to use it |
+| --- | --- |
+| `exclusive` | Trusted path provenance verifies that the entire root is free of excluded lineage, including forks, resumes, copies and any inherited content. |
+| `excluded` | The entire root is excluded. |
+| `mixed_or_unknown` | You cannot rule out excluded lineage using path provenance alone. Declare the entire home this way, including any related stores. |
+
+Use actual store roots, not arbitrary ancestors or symlink or volume aliases. The command
+cannot verify your attestation. Name every related root in the same invocation: if any is
+excluded or mixed, **none are read**. Do not retry with a subset or read transcripts or
+metadata to work around an uncertain declaration. The command accepts repeatable
+`--exclude-id HARNESS NATIVE_ID`; if any ID is supplied, even an all-exclusive batch is
+refused before the reader is called. The report echoes the requested IDs and records the
+refusal for every named source. This command does not verify lineage or admit partitions.
+
+The supported plain JSONL roots are Claude Code's `projects` directory, the Codex home
+(`sessions` and `archived_sessions`), and the Pi sessions directory. Cursor, Devin, Droid
+and OpenCode are reported as unsupported. Compressed or custom layouts are not covered.
+
+Optional filters use only the recorded working directory: `--folder PATH` matches exactly;
+`--tree PATH` includes the path and its descendants; `--repo ROOT` treats the supplied
+checkout root as a tree. Supply absolute POSIX paths. Filters do not look up Git identity,
+follow links, detect nested repositories, or scan fewer source files. A missing or unusable
+working directory cannot match; the export reports how many selected facts lacked usable
+folder metadata. Without a filter those facts are included.
+
+Exit `0` means the reader reports complete coverage for the requested supported scope; an
+empty match can still have exit `0`. Exit `1` returns JSON with incomplete coverage, even
+if it contains no facts. Always check `complete` and `coverage` before using the results.
+Exit `2` means invalid arguments, with no JSON. See the [schema and interpretation
+notes](../tech/usage.md#daily-export-json-v1) before using facts as input to another tool.
+
 ## One session
 
 ```sh

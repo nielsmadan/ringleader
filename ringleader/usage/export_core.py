@@ -53,6 +53,13 @@ class UsageRead:
 
 
 @dataclass(frozen=True)
+class DayFacts:
+    increments: tuple[UsageFact, ...]
+    observations: tuple[UsageFact, ...]
+    unallocated: tuple[UsageFact, ...]
+
+
+@dataclass(frozen=True)
 class DailyRetrieval:
     day: date
     increments: tuple[UsageFact, ...]
@@ -66,11 +73,23 @@ def retrieve_day(read: UsageRead, *, now: datetime, zone: tzinfo) -> DailyRetrie
     if now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     day = now.astimezone(zone).date()
+    selected = partition_day(read.facts, day=day, zone=zone)
+    return DailyRetrieval(
+        day=day,
+        increments=selected.increments,
+        observations=selected.observations,
+        unallocated=selected.unallocated,
+        coverage=tuple(read.coverage),
+        complete=read.complete,
+    )
+
+
+def partition_day(facts: Sequence[UsageFact], *, day: date, zone: tzinfo) -> DayFacts:
     epoch_day = (day - date(1970, 1, 1)).days
     increments: list[UsageFact] = []
     observations: list[UsageFact] = []
     unallocated: list[UsageFact] = []
-    for fact in read.facts:
+    for fact in facts:
         if fact.kind not in ("incremental", "cumulative", "whole_session"):
             raise ValueError(f"unknown usage kind: {fact.kind!r}")
         if fact.kind == "whole_session" or fact.timestamp_ms is None:
@@ -87,11 +106,4 @@ def retrieve_day(read: UsageRead, *, now: datetime, zone: tzinfo) -> DailyRetrie
                 increments.append(fact)
             elif fact.kind == "cumulative":
                 observations.append(fact)
-    return DailyRetrieval(
-        day=day,
-        increments=tuple(increments),
-        observations=tuple(observations),
-        unallocated=tuple(unallocated),
-        coverage=tuple(read.coverage),
-        complete=read.complete,
-    )
+    return DayFacts(tuple(increments), tuple(observations), tuple(unallocated))

@@ -28,18 +28,49 @@ its reader, and is the authority for `--source`'s valid values.
 
 ### Daily retrieval core
 
-`export_core.py` is an isolated, retrieval-only projection awaiting a real reader adapter.
-The caller supplies an aware clock and a timezone (resolving its local default itself).
-The core selects facts by the exact local calendar date of each event and returns timed
-incremental facts and raw cumulative observations in separate sections. It exports no UTC
-bounds: historical clock changes can make a local date non-contiguous. It does not derive or
-deduplicate totals, calculate snapshot deltas, or read a baseline before the day. Untimed facts and whole-session
-totals remain unallocated even when a whole-session total has a timestamp; they can recur
-across day queries. Source coverage, diagnostics and the reader's completeness flag pass
-through even when no facts were retrieved. These are retrieval results, not complete daily
-spend totals. Day filtering uses the reader's `timestamp_ms` only; `record_timestamp_ms`
-remains separate and is not a fallback or another event. Native identities, fields and
-optional token values remain intact.
+`daily_cli.py` sends every declared source to the pinned Slugline reader in one call, unless
+excluded IDs require a CLI refusal before that call. It adapts native facts to the day partition
+in `export_core.py` and preserves native coverage and structured diagnostics independently of
+date and path selection. See [Daily export](../user/usage-analytics.md#daily-export) for
+source admission requirements and invocations.
+
+### Daily export JSON v1
+
+`rl usage daily` emits one JSON object. These keys are always present in a result:
+
+| Field | Meaning |
+| --- | --- |
+| `version`, `kind` | `1`, `"usage_daily"`. |
+| `day`, `zone` | Local ISO calendar date and zone name, or `"system-local"` when using the system zoneinfo file. No UTC bounds are implied: local dates can be non-contiguous. |
+| `filter` | `null` or `{kind, path}`, where kind is `folder`, `tree`, or `repo`. |
+| `complete` | Boolean for the requested reader scope, false on CLI refusal. Does not promise coverage of omitted roots, every native format, every selected folder, or total spend. |
+| `coverage` | One `{harness, root, admission, complete, diagnostics}` per declared source, in request order. Each diagnostic is `{code, source, record_line}`; the last two may be null. CLI exclusion-ID refusal uses `exclusion_lineage_unverified`; other diagnostics come from Slugline. |
+| `excluded_ids` | Exact requested `{harness, session_id}` entries, in request order. A nonempty array means the reader was not called. |
+| `increments` | Timed native incremental-shaped observations whose event time lands on the target day. Two rows can describe overlapping work. |
+| `observations` | Timed native cumulative snapshots on the target day, not deltas. A missing baseline or a decrease does not establish spend or prove a reset. |
+| `unallocated` | Matching untimed observations (of any kind) and all matching whole-session totals, even when a total has a timestamp. These may recur in different day exports. The pinned reader emits no whole-session totals. |
+| `unknown_folder_facts` | Number of facts in the selected day or unallocated groups omitted by a filter for missing or unusable native folder metadata. Zero without a filter. |
+
+Each fact carries:
+
+- `harness` and exact native `session_id` (join on both); `native_field` and optional
+  `native_event_id` identify the observed channel and event where the reader provides them.
+  `source` and one-based `record_line` locate the observation, not the native session.
+- `kind` (`incremental`, `cumulative`, `whole_session`); `timestamp_ms` is the event time
+  in Unix milliseconds or null. `record_timestamp_ms` is separately preserved, not another
+  event or a fallback for date selection. Pi request start can precede its recording day.
+- Optional `folder`, `model`, `provider`, `effort`, `provider_effort`, and `counter_scope`.
+  `counter_series` is null or `{harness, session_id, source, scope}`; it identifies a
+  series, not a continuity or reset guarantee. Model and effort on a cumulative observation
+  describe its context, not attribution of the snapshot's total.
+- `tokens`, with nullable integer keys `input_tokens`, `output_tokens`,
+  `cache_read_input_tokens`, `cache_write_input_tokens`, `cache_write_5m_input_tokens`,
+  `cache_write_1h_input_tokens`, `reasoning_output_tokens`, `image_output_tokens`, and
+  `total_tokens`. Null means absent, distinct from a native zero.
+
+Rows are not globally time-ordered. No totals, snapshot deltas, prices, or deduplication
+are performed. Do not add cumulative and incremental channels, repeat observations, or
+overlapping token buckets (for example, Codex cached input is included in input).
 
 ### Readers
 

@@ -606,6 +606,12 @@ def _cmd_account(argv: list[str], prog: str) -> int:
     return cmd_account(argv, prog)
 
 
+def _cmd_daily(argv: list[str], prog: str) -> int:
+    from ..usage.daily_cli import cmd_daily  # noqa: PLC0415
+
+    return cmd_daily(argv, f"{prog} daily")
+
+
 # dispatched from, and enumerated by `commands.command_paths()`
 _LOCAL_ACTIONS: dict[str, Callable[[list[str], str], int]] = {
     "session": _cmd_session,
@@ -630,6 +636,7 @@ def cmd_local(argv: list[str], prog: str) -> int:
 _ACTIONS = {
     **_LOCAL_ACTIONS,
     "local": cmd_local,
+    "daily": _cmd_daily,
     "subscription": _cmd_subscription,
     "token": _cmd_token,
     "account": _cmd_account,
