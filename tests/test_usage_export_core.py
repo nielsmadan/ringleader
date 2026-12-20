@@ -138,6 +138,20 @@ def test_midnight_rollback_uses_local_date_not_nominal_midnight_bounds():
     assert november.increments == (facts[1], facts[3])
 
 
+def test_out_of_range_timestamps_do_not_abort_a_valid_day():
+    fact = UsageFact("pi", "valid", "incremental", {"input": 1}, ms("2026-01-02T12:00:00+00:00"))
+    high = UsageFact("pi", "high", "incremental", {"input": 2}, 2**63 - 1)
+    low = UsageFact("pi", "low", "cumulative", {"input": 3}, -(2**63))
+    just_past_max = UsageFact("pi", "past-max", "incremental", {"input": 4}, 253402300800000)
+    result = retrieve_day(
+        UsageRead([high, fact, low, just_past_max], [], True),
+        now=datetime(2026, 1, 2, tzinfo=UTC),
+        zone=UTC,
+    )
+    assert result.increments == (fact,)
+    assert result.observations == ()
+
+
 def test_pi_request_start_is_the_only_day_assignment():
     zone = ZoneInfo("America/New_York")
     fact = UsageFact(

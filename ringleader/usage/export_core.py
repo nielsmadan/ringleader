@@ -66,6 +66,7 @@ def retrieve_day(read: UsageRead, *, now: datetime, zone: tzinfo) -> DailyRetrie
     if now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     day = now.astimezone(zone).date()
+    epoch_day = (day - date(1970, 1, 1)).days
     increments: list[UsageFact] = []
     observations: list[UsageFact] = []
     unallocated: list[UsageFact] = []
@@ -74,9 +75,14 @@ def retrieve_day(read: UsageRead, *, now: datetime, zone: tzinfo) -> DailyRetrie
             raise ValueError(f"unknown usage kind: {fact.kind!r}")
         if fact.kind == "whole_session" or fact.timestamp_ms is None:
             unallocated.append(fact)
+        # Python timezone offsets are strictly less than 24 hours.
         elif (
-            datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=fact.timestamp_ms)
-        ).astimezone(zone).date() == day:
+            abs(fact.timestamp_ms // 86_400_000 - epoch_day) <= 1
+            and (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=fact.timestamp_ms))
+            .astimezone(zone)
+            .date()
+            == day
+        ):
             if fact.kind == "incremental":
                 increments.append(fact)
             elif fact.kind == "cumulative":
