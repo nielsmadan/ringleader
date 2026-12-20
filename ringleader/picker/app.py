@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -14,10 +13,11 @@ from typing import Any, ClassVar, Literal, cast
 
 from rich.text import Text
 from textual import work
-from textual.app import App, ComposeResult
+from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
 from textual.events import Key
+from textual.message import Message
 from textual.screen import Screen
 from textual.timer import Timer
 from textual.widgets import Footer, Header, Input, Label, OptionList, Static
@@ -125,6 +125,13 @@ class RefreshResult:
     error: str | None
     unavailable_sources: frozenset[str] = frozenset()
     stage: Literal["workspace", "full", "presence"] = "full"
+
+
+class SearchLanded(Message):
+    def __init__(self, flight: _Flight, result: slimetrail.SearchOutcome | str) -> None:
+        super().__init__()
+        self.flight = flight
+        self.result = result
 
 
 @dataclass(frozen=True, eq=False)
@@ -980,22 +987,20 @@ class PickerScreen(Screen[Choice | None]):
         )
         Thread(
             target=self._run_search,
-            args=(self.app, flight, transcripts.request(query, self._scope, self.cwd, agents)),
+            args=(flight, transcripts.request(query, self._scope, self.cwd, agents)),
             daemon=True,
         ).start()
         self.call_next(self._render_rows)
         self.refresh_bindings()
 
-    def _run_search(
-        self, app: App[Any], flight: _Flight, request: slimetrail.SearchRequest
-    ) -> None:
+    def _run_search(self, flight: _Flight, request: slimetrail.SearchRequest) -> None:
         result = transcripts.run(self._transcript_search, request, flight.runner)
         if flight.runner.killed:
-            return  # abandoned, and the app may be gone: call_from_thread would leak its coroutine
-        try:
-            app.call_from_thread(self._search_landed, flight, result)
-        except (RuntimeError, CancelledError):
-            return  # the picker closed while slimetrail ran
+            return
+        self.post_message(SearchLanded(flight, result))
+
+    def on_search_landed(self, message: SearchLanded) -> None:
+        self._search_landed(message.flight, message.result)
 
     def _search_landed(self, flight: _Flight, result: slimetrail.SearchOutcome | str) -> None:
         if flight is self._flight and self._alive():

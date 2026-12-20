@@ -192,9 +192,10 @@ the bindings. The `TranscriptSearch` seam carries the search, store detection, `
 real time; `PickerApp`, `PickerScreen` and `InboxApp` all take it as `transcript_search=`.
 
 One search runs at a time, as a `_Flight`: a `KillableRunner`, a ticker counting seconds in the
-status line, and a daemon thread running `transcripts.run`. Its answer reaches the screen through
-`call_from_thread`; `_search_landed` queues it behind submitted keys. `_complete_search` rechecks
-that the flight is still current, then publishes the result and its rows together.
+status line, and a daemon thread running `transcripts.run`. Its answer reaches the screen in a
+`SearchLanded` message posted from the worker thread; `_search_landed` queues it behind submitted
+keys. `_complete_search` rechecks that the flight is still current, then publishes the result and
+its rows together.
 `_cancel_search` (a newer search, `ctrl+f`, leaving, unmount) kills the runner. When a search
 is abandoned rather than replaced and its flight began with no slimetrail index, it starts
 `slimetrail index` there and then (`settle=0`, on the UI thread), because a killed search never
