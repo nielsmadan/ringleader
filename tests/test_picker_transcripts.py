@@ -750,7 +750,26 @@ async def test_a_hosted_picker_searches_transcripts_too(tmp_path):
     assert app.results[0].thread["sessionId"] == "s1"
 
 
-async def test_a_hosted_picker_closed_by_its_host_kills_its_search(tmp_path, monkeypatch):
+async def test_a_hosted_picker_closed_by_its_host_kills_a_running_search(tmp_path):
+    runners = []
+    search = FakeSearch(TWO)
+    gate = search.hold("flaky")
+    app = _hosted(tmp_path, search, runners=runners)
+    try:
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+f")
+            await until(pilot, lambda: len(search.requests) == 1)
+            app.exit()
+            await pilot.pause()
+    finally:
+        gate.set()
+    assert search.completed.wait(5)
+    assert [r.killed for r in runners] == [True]
+
+
+async def test_a_completed_hosted_picker_search_is_discarded_after_host_close(
+    tmp_path, monkeypatch
+):
     runners = []
     search = FakeSearch(TWO)
     before_post = threading.Event()
@@ -770,13 +789,15 @@ async def test_a_hosted_picker_closed_by_its_host_kills_its_search(tmp_path, mon
 
     monkeypatch.setattr(PickerScreen, "post_message", observe_post)
     app = _hosted(tmp_path, search, runners=runners)
-    async with app.run_test() as pilot:
-        await pilot.press("ctrl+f")
-        await until(pilot, before_post.is_set)
-        assert search.completed.is_set()
-        app.exit()
-        await pilot.pause()
-    release_post.set()
+    try:
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+f")
+            await until(pilot, before_post.is_set)
+            assert search.completed.is_set()
+            app.exit()
+            await pilot.pause()
+    finally:
+        release_post.set()
     assert after_post.wait(5)
     assert posted == [False]
     assert [r.killed for r in runners] == [True]
