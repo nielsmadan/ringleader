@@ -9,7 +9,7 @@ from ringleader import slimetrail
 from ringleader.agents import display_agent
 from ringleader.contentsearch import ContentMatch
 from ringleader.picker import transcripts
-from ringleader.picker.app import PickerApp, PickerScreen
+from ringleader.picker.app import PickerApp, PickerScreen, SearchLanded
 from ringleader.picker.transcripts import (
     HIGHLIGHT,
     Found,
@@ -86,6 +86,7 @@ class FakeSearch:
         self.requests = []
         self.gates = {}
         self.answered = []
+        self.completed = threading.Event()
 
     def hold(self, query):
         gate = self.gates[query] = threading.Event()
@@ -98,6 +99,7 @@ class FakeSearch:
             gate.wait(5)
         answer = self.answers.get(request.query, self.default)
         self.answered.append(request.query)
+        self.completed.set()
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -748,17 +750,35 @@ async def test_a_hosted_picker_searches_transcripts_too(tmp_path):
     assert app.results[0].thread["sessionId"] == "s1"
 
 
-async def test_a_hosted_picker_closed_by_its_host_kills_its_search(tmp_path):
+async def test_a_hosted_picker_closed_by_its_host_kills_its_search(tmp_path, monkeypatch):
     runners = []
     search = FakeSearch(TWO)
-    gate = search.hold("flaky")
+    before_post = threading.Event()
+    release_post = threading.Event()
+    after_post = threading.Event()
+    posted = []
+    post_message = PickerScreen.post_message
+
+    def observe_post(screen, message):
+        if isinstance(message, SearchLanded):
+            before_post.set()
+            assert release_post.wait(5)
+            posted.append(post_message(screen, message))
+            after_post.set()
+            return posted[-1]
+        return post_message(screen, message)
+
+    monkeypatch.setattr(PickerScreen, "post_message", observe_post)
     app = _hosted(tmp_path, search, runners=runners)
     async with app.run_test() as pilot:
         await pilot.press("ctrl+f")
-        await until(pilot, lambda: len(search.requests) == 1)
+        await until(pilot, before_post.is_set)
+        assert search.completed.is_set()
         app.exit()
         await pilot.pause()
-    gate.set()
+    release_post.set()
+    assert after_post.wait(5)
+    assert posted == [False]
     assert [r.killed for r in runners] == [True]
 
 
