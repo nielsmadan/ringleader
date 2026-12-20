@@ -110,6 +110,28 @@ def test_facts_are_retrieved_without_summing_or_attribution():
     assert previous.unallocated == (untimed, whole)
 
 
+def test_pi_request_start_is_the_only_day_assignment():
+    zone = ZoneInfo("America/New_York")
+    fact = UsageFact(
+        "pi",
+        "native-pi-id",
+        "incremental",
+        {"input": 4},
+        timestamp_ms=ms("2026-01-02T04:59:59+00:00"),
+        record_timestamp_ms=ms("2026-01-02T05:00:01+00:00"),
+    )
+    missing = UsageFact(
+        "pi", "second", "incremental", {"input": 1}, record_timestamp_ms=fact.record_timestamp_ms
+    )
+    read = UsageRead([fact, missing], [], True)
+    start_day = retrieve_day(read, now=datetime(2026, 1, 1, 12, tzinfo=UTC), zone=zone)
+    record_day = retrieve_day(read, now=datetime(2026, 1, 2, 12, tzinfo=UTC), zone=zone)
+    assert start_day.increments == (fact,)
+    assert record_day.increments == ()
+    assert start_day.unallocated == record_day.unallocated == (missing,)
+    assert start_day.increments[0].record_timestamp_ms == ms("2026-01-02T05:00:01+00:00")
+
+
 def test_skipped_coverage_does_not_disappear_when_no_facts_exist():
     coverage = SourceCoverage("pi", Path("/synthetic/home"), "skipped", ("excluded",), False)
     result = retrieve_day(

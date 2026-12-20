@@ -36,7 +36,9 @@ calculate snapshot deltas, or read a baseline before the day. Untimed facts and 
 totals remain unallocated even when a whole-session total has a timestamp; they can recur
 across day queries. Source coverage, diagnostics and the reader's completeness flag pass
 through even when no facts were retrieved. These are retrieval results, not complete daily
-spend totals. Native identities, fields and optional token values remain intact.
+spend totals. Day filtering uses the reader's `timestamp_ms` only; `record_timestamp_ms`
+remains separate and is not a fallback or another event. Native identities, fields and
+optional token values remain intact.
 
 ### Readers
 

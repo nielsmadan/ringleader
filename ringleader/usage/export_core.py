@@ -21,7 +21,8 @@ class UsageFact:
     session_id: str
     kind: Literal["incremental", "cumulative", "whole_session"]
     tokens: Mapping[str, int | None]
-    event_ms: int | None = None
+    timestamp_ms: int | None = None
+    record_timestamp_ms: int | None = None
     folder: str | None = None
     model: str | None = None
     provider: str | None = None
@@ -80,9 +81,9 @@ def retrieve_day(read: UsageRead, *, now: datetime, zone: tzinfo) -> DailyRetrie
     for fact in read.facts:
         if fact.kind not in ("incremental", "cumulative", "whole_session"):
             raise ValueError(f"unknown usage kind: {fact.kind!r}")
-        if fact.kind == "whole_session" or fact.event_ms is None:
+        if fact.kind == "whole_session" or fact.timestamp_ms is None:
             unallocated.append(fact)
-        elif start_ms <= fact.event_ms < end_ms:
+        elif start_ms <= fact.timestamp_ms < end_ms:
             if fact.kind == "incremental":
                 increments.append(fact)
             elif fact.kind == "cumulative":
