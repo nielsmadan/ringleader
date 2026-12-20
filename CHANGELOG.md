@@ -6,6 +6,24 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.8.0 - 2026-12-20
+
+### Features
+
+- Move pi sessions to another directory
+- Show resume refresh progress
+- Append target agent name on cross-agent resume
+- Add pricing for GPT-6, Gemini 4, and Muse Wonder models
+- Support multiple named harness homes in usage reporting
+
+### Fixes
+
+- Report a broken config file instead of crashing
+- Drop an abandoned transcript search without handing it back to the app (#21)
+- Improve session conversion reader compatibility and verification
+- Update hooklinesinker to 1.7.1
+- Update hooklinesinker to 1.8.0
+
 ## 0.7.0 - 2026-12-13
 
 ### Features
