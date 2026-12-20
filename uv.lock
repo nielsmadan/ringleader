@@ -1156,6 +1156,7 @@ source = { editable = "." }
 dependencies = [
     { name = "camlock", extra = ["keyring"] },
     { name = "markdown-it-py" },
+    { name = "slugline" },
     { name = "textual" },
     { name = "zstandard" },
 ]
@@ -1181,6 +1182,7 @@ requires-dist = [
     { name = "camlock", extras = ["keyring"], specifier = ">=0.2" },
     { name = "markdown-it-py", specifier = ">=4.2,<5" },
     { name = "model2vec", marker = "extra == 'embed'", specifier = ">=0.4" },
+    { name = "slugline", git = "https://github.com/nielsmadan/slugline.git?subdirectory=python&rev=c8f1135048ed41098eb58cd2160e9c146ff899fe" },
     { name = "textual", specifier = ">=8" },
     { name = "zstandard", specifier = ">=0.23" },
 ]
@@ -1339,6 +1341,11 @@ sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b7/46/f5af3402b579fd5e11573ce652019a67074317e18c1935cc0b4ba9b35552/secretstorage-3.5.0-py3-none-any.whl", hash = "sha256:0ce65888c0725fcb2c5bc0fdb8e5438eece02c523557ea40ce0703c266248137", size = 15554, upload-time = "2025-11-23T19:02:51.545Z" },
 ]
+
+[[package]]
+name = "slugline"
+version = "0.1.0"
+source = { git = "https://github.com/nielsmadan/slugline.git?subdirectory=python&rev=c8f1135048ed41098eb58cd2160e9c146ff899fe#c8f1135048ed41098eb58cd2160e9c146ff899fe" }
 
 [[package]]
 name = "textual"
