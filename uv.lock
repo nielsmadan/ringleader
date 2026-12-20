@@ -1182,7 +1182,7 @@ requires-dist = [
     { name = "camlock", extras = ["keyring"], specifier = ">=0.2" },
     { name = "markdown-it-py", specifier = ">=4.2,<5" },
     { name = "model2vec", marker = "extra == 'embed'", specifier = ">=0.4" },
-    { name = "slugline", git = "https://github.com/nielsmadan/slugline.git?subdirectory=python&rev=c8f1135048ed41098eb58cd2160e9c146ff899fe" },
+    { name = "slugline", git = "https://github.com/nielsmadan/slugline.git?subdirectory=python&rev=2829b162a8f1b857077c515584dbc12ca886dc5c" },
     { name = "textual", specifier = ">=8" },
     { name = "zstandard", specifier = ">=0.23" },
 ]
@@ -1345,7 +1345,7 @@ wheels = [
 [[package]]
 name = "slugline"
 version = "0.1.0"
-source = { git = "https://github.com/nielsmadan/slugline.git?subdirectory=python&rev=c8f1135048ed41098eb58cd2160e9c146ff899fe#c8f1135048ed41098eb58cd2160e9c146ff899fe" }
+source = { git = "https://github.com/nielsmadan/slugline.git?subdirectory=python&rev=2829b162a8f1b857077c515584dbc12ca886dc5c#2829b162a8f1b857077c515584dbc12ca886dc5c" }
 
 [[package]]
 name = "textual"

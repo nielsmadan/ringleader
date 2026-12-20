@@ -31,7 +31,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-slugline = { git = "https://github.com/nielsmadan/slugline.git", rev = "c8f1135048ed41098eb58cd2160e9c146ff899fe", subdirectory = "python" }
+slugline = { git = "https://github.com/nielsmadan/slugline.git", rev = "2829b162a8f1b857077c515584dbc12ca886dc5c", subdirectory = "python" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["ringleader"]
