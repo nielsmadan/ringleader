@@ -72,9 +72,9 @@ With no `--day`, the target is yesterday in the caller's local time zone. `--zon
 an IANA time zone for scheduled reports; historical offset rules apply even when querying
 a different season. With no override, the command uses the caller's `TZ` zone name when set,
 otherwise the system zoneinfo file. Supply `--zone` if local zone rules cannot be loaded.
-Dates at Python's calendar endpoints (`0001-01-01` and `9999-12-31`) are not fully
-supported: a nearby usage timestamp or time-zone conversion can overflow and abort the
-export without JSON. Use a date away from those endpoints.
+Dates near Python's calendar endpoints (`0001-01-01`, `0001-01-02`, `9999-12-30`,
+and `9999-12-31`) are not fully supported: a nearby usage timestamp or time-zone
+conversion can overflow and abort the export without JSON. Use a date away from those endpoints.
 
 Each source must be named with an **absolute physical store root** and one whole-root
 declaration. There are no defaults from your home, registry, environment or transcripts.
