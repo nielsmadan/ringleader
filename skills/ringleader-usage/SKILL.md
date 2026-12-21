@@ -15,6 +15,12 @@ with `rl config usage-home add <label> <source> <path>` (or passed via `--home
 <source>:<label>=<path>`) are included alongside the default home in both `rl usage local`
 (group with `--by home` or filter with `--home <label>`) and `rl usage subscription`.
 
+For raw observations by local calendar day, run `rl usage daily --help`. Use `rl usage daily`
+only with explicit whole-root attestations from trusted path provenance. Name every related
+root together; if lineage is uncertain, declare the whole home `mixed_or_unknown` and do not
+retry a subset. Exclusion IDs refuse the whole batch. Read coverage before using the JSON;
+observations may overlap and are not spend totals.
+
 ## Flow
 
 1. **Survey.** Run `rl usage --breakdown --json`. Note the heaviest projects and the
