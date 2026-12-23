@@ -450,6 +450,8 @@ it; `rl session handoff <id> --to AGENT` forks and launches directly. These laun
 replace the current process. `rl session resume <id>` uses the recorded workspace;
 archived/deleted targets produce lifecycle diagnostics. Archived source histories
 can be converted in place. `rl session lineage <id>` reads authoritative relationships.
+`rl session fork-checkpoint` takes an explicitly sealed Pi checkpoint and returns
+coordinates without starting Pi; see `docs/user/cli.md` for the handoff contract.
 
 Use `rl data transaction list` to inspect unfinished conversion operations,
 `rl data transaction resume <id>` for forward recovery, and

@@ -49,6 +49,7 @@ def _reserved(label: str) -> CommandFn:
 _SESSION = {
     "convert": Lazy("conversion", "cmd_convert"),
     "fork": Lazy("conversion", "cmd_fork"),
+    "fork-checkpoint": Lazy("fork_checkpoint", "cmd_fork_checkpoint"),
     "handoff": Lazy("conversion", "cmd_handoff"),
     "resume": Lazy("conversion", "cmd_resume"),
     "lineage": Lazy("conversion", "cmd_lineage"),

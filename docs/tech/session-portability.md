@@ -9,6 +9,76 @@ See [the preservation decision](../decisions/0012-preserve-native-session-semant
 and [its native-conversion amendments](../decisions/0013-native-conversion-behind-resume.md)
 for the model, publication, concurrency, and self-verification tradeoffs.
 
+## Detached Pi checkpoint handoff
+
+`rl session fork-checkpoint` takes an exact, out-of-band Pi native UUID and SHA-256
+for a sealed, detached v3 JSONL. The producer selects a completed turn and owns
+staging. File safety checks do not prove that the bytes came from the selected
+session. Do not pass an actual Pi store or use this interface to capture a session.
+Use canonical absolute directories without symlinks, and a relative `.jsonl` under
+`--source-home`. The file must be owned by the caller, read-only, regular, singly
+linked, and at most 16 MiB. Both destination directories must already exist. Use
+separate, caller-controlled source, destination home, and operation directories.
+The destination cwd must be outside source staging. Directory identity checks
+include physical ancestors on case-insensitive volumes.
+
+With the verified Pi 1.11.0 executable on `PATH`:
+
+```sh
+rl doctor --verify-conversion pi --verified "$verification_file"
+rl session fork-checkpoint \
+  --source-home "$detached_staging" --source-file completed-a.jsonl \
+  --source-agent pi --source-id "$native_uuid" --source-sha256 "$checkpoint_sha256" \
+  --destination-home "$pi_agent_dir" --destination-cwd "$workspace" \
+  --destination-provider "$provider" --destination-model "$model_id" \
+  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
+```
+
+`--destination-home` is exactly `PI_CODING_AGENT_DIR`; no suffix is added. The
+writer publishes into its `sessions/` directory, with receipt registry state
+under `.ringleader-checkpoints/`. The explicit caller-owned operation directory
+and 32 lowercase hex operation ID form the retry key. Keep the same namespace
+on retry; that includes retries against a different destination, which conflict.
+A matching retry checks the existing child against its receipt; missing, edited,
+or retired children are never silently recreated. Retry the creation step before
+launch: once Pi appends to the child, the creation receipt no longer matches. This command never launches Pi.
+The caller supplies the exact destination provider and complete model ID; both are
+bound to the operation and returned. The child records that pair as its final native
+model selection. Before launching, the consumer must confirm that the exact pair is
+usable in the destination catalog. Refuse an unavailable pair instead of letting
+Pi select another model. The launch uses the returned agent directory and cwd with
+`pi --provider "$destination_provider" --model "$destination_model" --session "$native_path"`.
+The writer neither loads model configuration nor checks credentials or starts Pi.
+There are no default stores, fuzzy IDs, or writer fallbacks.
+
+The supported history is a single linear sequence of completed user/assistant
+text turns. Authored roles, text, timestamps and order survive. An initial Pi
+model setting, thinking setting, and structured system setup are omitted where
+present; only the setup categories are returned. The destination initializes its
+own policy. Validated assistant API/provider/model identifiers describe the historical
+answer only. Pi requires usage counters for native rendering; imported answers use
+synthetic zero counters, identified by `ringleaderCheckpoint.importedUsage` in the
+header. This avoids charging historical tokens to the child; zeros do not mean the
+original turns cost nothing. Source usage and response metadata are not copied.
+Branches, compaction, tools, images, thinking content, signed text, arbitrary system
+messages, unfamiliar records and incomplete turns refuse. The sealed source stays byte-for-byte intact;
+neither its raw native records nor omitted setup are copied to the journal. Claude
+Code, Codex and other Pi writer versions are unsupported by this command.
+
+Success (exit 0) is one JSON object with `version: 1`, `status: "created"` or
+`"already_created"`, `operation_id`, `harness: "pi"`, `session_id`,
+`destination_home`, `cwd`, `native_path`, `destination_provider`, `destination_model`,
+and `omitted_setup` (array of category
+names). Refusal (nonzero) is `{ "version": 1, "status": "refused", "error": {
+"code": "…", "message": "…" } }`. Branch on `code`, not the explanatory
+message: `invalid_request`, `unsupported_harness`, `unsafe_path`, `unsafe_source`,
+`source_changed`, `source_identity_mismatch`, `unsupported_history`,
+`unsupported_writer`, `writer_changed`, `operation_conflict`, or
+`publication_failed`. Journal initialization makes the receipt and artifacts visible
+together. After interruption, retry with the same bound inputs rather than minting
+another ID. An incomplete file intent can be completed only from its recorded
+unchanged private inode; an already acknowledged missing child is not recreated.
+
 ## Self-verification
 
 `verification.py` accepts a target version against each adapter's small upstream-pinned
