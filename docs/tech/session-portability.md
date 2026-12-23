@@ -93,7 +93,7 @@ offset 0 through the newline of a successful turn's `task_complete`, sealed as
 described for Pi. No staging path component may be `.codex`, `sessions` or
 `archived_sessions`. Pass the native thread UUID and the artifact's SHA-256 out of
 band. Nothing here captures or stages that artifact, and the writer has not been
-checked against a capture from a running lead.
+checked against a capture from a running agent session.
 
 Every turn in the prefix must be exactly one authored text input and one successful
 text answer. A turn with reasoning, a tool call, an image, compaction, an error or an
