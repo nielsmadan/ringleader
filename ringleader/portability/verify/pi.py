@@ -8,6 +8,7 @@ from uuid import uuid4
 from ..capabilities import TargetRequest
 from ..compare import compare
 from ..model import Conversation, Identity
+from ..operations import digest, encode
 from ..pi import PROFILE, SUMMARY_PREFIX, SUMMARY_SUFFIX, PiAdapter
 from ..versions import parse_version
 from .common import (
@@ -123,10 +124,27 @@ console.log(JSON.stringify({history:historical.length,context:context.length,ret
 
 
 def session_module(executable: str) -> Path:
-    package = Path(executable).resolve().parent.parent / "@earendil-works/pi-coding-agent"
-    module = (package / "dist/core/session-manager.js").resolve()
-    require(module.is_file(), f"Pi session-manager module beside {executable}")
-    return module
+    path = Path(executable).resolve()
+    package_name = "@earendil-works/pi-coding-agent"
+    candidates = (
+        *(parent for parent in path.parents if parent.as_posix().endswith(f"/{package_name}")),
+        path.parent.parent / "node_modules" / package_name,
+        path.parent.parent / package_name,
+    )
+    for package in candidates:
+        module = package / "dist/core/session-manager.js"
+        if module.is_file():
+            return module.resolve()
+    raise VerificationFailed(
+        f"self-verification failed: Pi session-manager module beside {executable}"
+    )
+
+
+def installation_identity(executable: str) -> str:
+    module = session_module(executable)
+    package = module.parents[2]
+    files = (Path(executable), module, package / "package.json", module.with_name("messages.js"))
+    return digest(encode(tuple(digest(path.read_bytes()) for path in files)))
 
 
 def native_case(
@@ -171,6 +189,7 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     node = shutil.which("node")
     if node is None:
         raise VerificationFailed("self-verification failed: node is not on PATH")
+    initial = installation_identity(executable)
     roots = isolated_roots(workdir / "version")
     version = run_native([executable, "--version"], roots, "pi")
     require(parse_version(version) is not None, f"pi --version output {version!r}")
@@ -178,9 +197,11 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     original = source_conversation(workdir / "source")
     for compact in (False, True):
         native_case(original, compact, executable, node, workdir / f"case-{int(compact)}")
+    require_equal(installation_identity(executable), initial, "unchanged Pi installation")
     return HarnessResult(
         version,
         f"PASS Pi {version}: SessionManager list/read, convertToLlm, transformMessages and the "
         "offline Anthropic payload for plain and checkpoint sessions; tool pairing, error flags, "
         "image bytes, historical timestamps, launch argv. No external inference.",
+        schema_identity=initial,
     )

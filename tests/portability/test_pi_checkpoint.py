@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ringleader.cli import main
+from ringleader.portability import pi_checkpoint
+from ringleader.portability.capabilities import RunRequest, RunResult
+from ringleader.portability.native import jsonl, records
+from ringleader.portability.operations import Operation, digest
+from ringleader.portability.service import ConversionService
+from ringleader.portability.verification import (
+    HARNESS_VERSION,
+    TIERS,
+    VerificationRecord,
+    harness_inputs,
+    record_verified,
+)
+
+SOURCE_ID = "38ee11a6-757f-4720-8065-89f30228a646"
+OPERATION = "00000000000000000000000000000001"
+ISO = "2026-12-23T11:44:53.562Z"
+MILLIS = 1798026293562
+SOURCE_SYSTEM = "Source-only workspace instructions"
+
+
+def _rows() -> list[dict[str, Any]]:
+    body = [
+        {"type": "model_change", "provider": "fixture", "modelId": "worker"},
+        {"type": "thinking_level_change", "thinkingLevel": "off"},
+        {
+            "type": "message",
+            "message": {
+                "role": "system",
+                "content": "",
+                "sections": {"preamble": SOURCE_SYSTEM, "cwd": "<cwd>\n/old\n</cwd>"},
+                "timestamp": MILLIS,
+            },
+        },
+        {
+            "type": "message",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "TURN_雪"}],
+                "timestamp": MILLIS,
+            },
+        },
+        {
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "answer-0"}],
+                "api": "openai-completions",
+                "model": "worker",
+                "provider": "fixture",
+                "stopReason": "stop",
+                "timestamp": MILLIS + 11,
+            },
+        },
+    ]
+    return [
+        {"type": "session", "version": 3, "id": SOURCE_ID, "timestamp": ISO, "cwd": "/old"},
+        *(
+            dict(row, id=str(i), parentId=str(i - 1) if i else None, timestamp=ISO)
+            for i, row in enumerate(body)
+        ),
+    ]
+
+
+@dataclass(frozen=True)
+class World:
+    root: Path
+    source: Path
+    destination: Path
+    cwd: Path
+    verified: Path
+    journal: Path
+
+    def seal(self, rows: list[dict[str, Any]]) -> None:
+        self.source.unlink(missing_ok=True)
+        self.source.write_bytes(jsonl(rows))
+        self.source.chmod(0o400)
+
+    def args(self, **overrides: str) -> list[str]:
+        flags = {
+            "source_home": str(self.source.parent),
+            "source_file": self.source.name,
+            "source_agent": "pi",
+            "source_id": SOURCE_ID,
+            "source_sha256": digest(self.source.read_bytes()),
+            "destination_home": str(self.destination),
+            "destination_cwd": str(self.cwd),
+            "operation_id": OPERATION,
+            "verified": str(self.verified),
+            "operations": str(self.journal),
+        }
+        flags.update(overrides)
+        return [
+            "session",
+            "fork-checkpoint",
+            *[
+                item
+                for key, value in flags.items()
+                for item in (f"--{key.replace('_', '-')}", value)
+            ],
+        ]
+
+    def child_paths(self) -> list[Path]:
+        return sorted((self.destination / "sessions").rglob("*.jsonl"))
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    root = tmp_path.resolve()
+    source_home, destination, cwd = root / "checkpoint", root / "pi-agent", root / "cwd"
+    for path in (source_home, destination, cwd):
+        path.mkdir()
+    world = World(
+        root, source_home / "complete.jsonl", destination, cwd, root / "verified.json", root / "ops"
+    )
+    world.seal(_rows())
+    monkeypatch.setattr(pi_checkpoint.shutil, "which", lambda _: "/installed/pi")
+    monkeypatch.setattr(pi_checkpoint, "installation_identity", lambda _: "pi-installation")
+
+    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
+        assert request.argv == ("/installed/pi", "--version")
+        return RunResult(0, b"1.11.0\n", b"")
+
+    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
+    record_verified(
+        world.verified,
+        VerificationRecord(
+            "pi",
+            "1.11.0",
+            HARNESS_VERSION["pi"],
+            TIERS["pi"],
+            ISO,
+            "pi-installation",
+            harness_inputs("pi"),
+        ),
+    )
+    return world
+
+
+def _call(
+    args: list[str], capsys: pytest.CaptureFixture[str], exit_code: int = 0
+) -> dict[str, Any]:
+    assert main(args) == exit_code
+    capture = capsys.readouterr()
+    assert capture.err == ""
+    result: dict[str, Any] = json.loads(capture.out)
+    assert result["version"] == 1
+    return result
+
+
+def _refuse(world: World, capsys: pytest.CaptureFixture[str], code: str, **flags: str) -> None:
+    result = _call(world.args(**flags), capsys, exit_code=1)
+    assert result["status"] == "refused"
+    assert result["error"]["code"] == code
+
+
+def test_fork_and_retry_project_authored_turn_without_setup(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source_bytes = world.source.read_bytes()
+    source_stat = world.source.stat()
+    result = _call(world.args(), capsys)
+    assert result == {
+        "version": 1,
+        "status": "created",
+        "operation_id": OPERATION,
+        "harness": "pi",
+        "session_id": result["session_id"],
+        "destination_home": str(world.destination),
+        "cwd": str(world.cwd),
+        "native_path": result["native_path"],
+        "omitted_setup": ["model_change", "thinking_level_change", "system"],
+    }
+    assert result["session_id"] != SOURCE_ID
+    [child] = world.child_paths()
+    assert Path(result["native_path"]) == child
+    native = records(child.read_bytes())
+    assert (native[0]["id"], native[0]["cwd"]) == (result["session_id"], str(world.cwd))
+    assert [row["type"] for row in native] == ["session", "message", "message", "session_info"]
+    assert [
+        (row["message"]["role"], row["message"]["content"][0]["text"], row["message"]["timestamp"])
+        for row in native[1:3]
+    ] == [("user", "TURN_雪", MILLIS), ("assistant", "answer-0", MILLIS + 11)]
+    assert _call(world.args(), capsys) == {**result, "status": "already_created"}
+    assert world.child_paths() == [child]
+    assert world.source.read_bytes() == source_bytes
+    assert world.source.stat().st_mtime_ns == source_stat.st_mtime_ns
+    assert SOURCE_SYSTEM not in (world.journal / OPERATION / "artifacts.json").read_text()
+
+
+def test_explicit_id_conflicts_across_home_and_changed_valid_source(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    created = _call(world.args(), capsys)
+    alternate = world.root / "other-agent"
+    alternate.mkdir()
+    _refuse(world, capsys, "operation_conflict", destination_home=str(alternate))
+    assert list(alternate.iterdir()) == []
+    rows = _rows()
+    rows[-1]["message"]["content"][0]["text"] = "different complete answer"
+    world.seal(rows)
+    _refuse(world, capsys, "operation_conflict")
+    assert world.child_paths() == [Path(created["native_path"])]
+
+
+def test_retry_recovers_published_file_after_registry_failure(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail_registry(_: ConversionService, name: str, operation: Operation) -> None:
+        if name == "before:registry:action":
+            raise OSError("simulated registry failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConversionService, "_point", fail_registry)
+        _refuse(world, capsys, "publication_failed")
+    [child] = world.child_paths()
+    complete_bytes = child.read_bytes()
+    assert [row["type"] for row in records(complete_bytes)] == [
+        "session",
+        "message",
+        "message",
+        "session_info",
+    ]
+    recovered = _call(world.args(), capsys)
+    assert (recovered["status"], recovered["native_path"]) == ("already_created", str(child))
+    assert world.child_paths() == [child]
+    assert child.read_bytes() == complete_bytes
+
+
+def test_retry_refuses_changed_child(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    result = _call(world.args(), capsys)
+    child = Path(result["native_path"])
+    child.write_bytes(child.read_bytes() + b"\n")
+    _refuse(world, capsys, "operation_conflict")
+    assert world.child_paths() == [child]
+
+
+def test_concurrent_retries_publish_one_child(world: World) -> None:
+    request = pi_checkpoint.CheckpointRequest(
+        world.source.parent,
+        world.source.name,
+        "pi",
+        SOURCE_ID,
+        digest(world.source.read_bytes()),
+        world.destination,
+        world.cwd,
+        OPERATION,
+        world.verified,
+        world.journal,
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(pi_checkpoint.fork_checkpoint, (request, request)))
+    assert {result.status for result in results} == {"created", "already_created"}
+    [child] = world.child_paths()
+    assert {result.native_path for result in results} == {str(child)}
+    assert len({result.session_id for result in results}) == 1
+
+
+@pytest.mark.parametrize(
+    "variant", ["branched", "active", "aborted", "late-system", "opaque-system", "image", "unknown"]
+)
+def test_unsupported_history_refuses_before_writing(
+    world: World, capsys: pytest.CaptureFixture[str], variant: str
+) -> None:
+    rows = _rows()
+    if variant == "branched":
+        rows[-1]["parentId"] = "2"
+    elif variant == "active":
+        rows.append(dict(rows[-2], id="active-b", parentId="4"))
+    elif variant == "aborted":
+        rows[-1]["message"]["stopReason"] = "aborted"
+    elif variant == "late-system":
+        rows.append(dict(rows[3], id="late", parentId="4"))
+    elif variant == "opaque-system":
+        rows[3]["message"] = {"role": "system", "content": SOURCE_SYSTEM, "timestamp": MILLIS}
+    elif variant == "image":
+        rows[-2]["message"]["content"] = [
+            {"type": "image", "data": "AA==", "mimeType": "image/png"}
+        ]
+    else:
+        rows.insert(-1, {"type": "custom", "id": "custom", "parentId": "3", "timestamp": ISO})
+    world.seal(rows)
+    _refuse(world, capsys, "unsupported_history")
+    assert list(world.destination.iterdir()) == []
+
+
+def test_refuses_unsealed_aliases_and_wrong_identity(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _refuse(
+        world, capsys, "source_identity_mismatch", source_id="6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
+    )
+    _refuse(world, capsys, "source_changed", source_sha256="0" * 64)
+    _refuse(world, capsys, "unsupported_harness", source_agent="codex")
+    _refuse(world, capsys, "unsupported_writer", verified=str(world.root / "unverified.json"))
+    _refuse(world, capsys, "unsafe_path", source_file="../complete.jsonl")
+    alias = world.source.with_name("alias.jsonl")
+    alias.symlink_to(world.source)
+    _refuse(world, capsys, "unsafe_source", source_file=alias.name)
+    alias.unlink()
+    alias.hardlink_to(world.source)
+    _refuse(world, capsys, "unsafe_source")
+    alias.unlink()
+    world.source.chmod(0o600)
+    _refuse(world, capsys, "unsafe_source")
+    assert list(world.destination.iterdir()) == []
+
+
+def test_refuses_symlink_destination_store(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unrelated = world.root / "unrelated"
+    unrelated.mkdir()
+    (world.destination / "sessions").symlink_to(unrelated, target_is_directory=True)
+    _refuse(world, capsys, "unsafe_path")
+    assert list(unrelated.iterdir()) == []
+
+
+def test_refuses_source_replacement_during_probe(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    once = True
+
+    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
+        nonlocal once
+        if once:
+            once = False
+            world.seal(_rows())
+        return RunResult(0, b"1.11.0\n", b"")
+
+    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
+    _refuse(world, capsys, "source_changed")
+    assert list(world.destination.iterdir()) == []
+
+
+def test_refuses_changed_installation(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
+        monkeypatch.setattr(pi_checkpoint, "installation_identity", lambda _: "changed")
+        return RunResult(0, b"1.11.0\n", b"")
+
+    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
+    _refuse(world, capsys, "writer_changed")
+    assert list(world.destination.iterdir()) == []

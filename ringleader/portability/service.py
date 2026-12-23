@@ -150,6 +150,14 @@ def _reuse_identity(artifacts: Artifacts) -> tuple[object, ...]:
 RETIRED = frozenset({"archived", "deleted", "missing"})
 
 
+class OperationConflict(PreservationError):
+    pass
+
+
+class TargetChanged(PreservationError):
+    pass
+
+
 class ConversionService:
     def __init__(
         self,
@@ -302,18 +310,34 @@ class ConversionService:
             diagnostics=diagnostics,
         )
 
-    def publish(self, prepared: PreparedConversion) -> ConversionResult:
+    def publish(
+        self,
+        prepared: PreparedConversion,
+        *,
+        operation_id: str | None = None,
+        guard: Callable[[], None] | None = None,
+    ) -> ConversionResult:
         artifacts = prepared.artifacts
         reuse_key = artifacts.key()
         with self._lock():
-            if artifacts.kind == "convert":
+            if operation_id is not None:
+                if artifacts.kind != "fork":
+                    raise PreservationError("An explicit operation ID requires a fork")
+                self._configuration(artifacts)
+            if guard is not None:
+                guard()
+            if operation_id is not None:
+                prior_fork = self._explicit_fork(operation_id, artifacts)
+                if prior_fork is not None:
+                    return prior_fork
+            elif artifacts.kind == "convert":
                 prior = self._prior(reuse_key)
                 if prior is not None:
                     return self._run(*prior, reused=True)
             encoded = encode(artifacts)
             operation = Operation(
                 OPERATION_VERSION,
-                uuid4().hex,
+                operation_id or uuid4().hex,
                 reuse_key,
                 digest(encoded),
                 prepared.source,
@@ -325,7 +349,50 @@ class ConversionService:
             self._point("before:create", operation)
             self.store.create(operation, encoded)
             self._point("after:create", operation)
-            return self._run(operation, artifacts, checked=prepared.checked, probes=prepared.probes)
+            result = self._run(
+                operation, artifacts, checked=prepared.checked, probes=prepared.probes
+            )
+            if operation_id is not None:
+                self._verify_explicit_files(self.store.load(operation_id), artifacts)
+            return result
+
+    def _explicit_fork(self, operation_id: str, requested: Artifacts) -> ConversionResult | None:
+        if not self.store.directory(operation_id).exists():
+            return None
+        try:
+            operation = self.store.load(operation_id)
+            if operation.key != requested.key() or operation.state == "rolled_back":
+                raise OperationConflict("Operation ID is already bound to another or retired fork")
+            artifacts = self.store.artifacts(operation)
+        except FileNotFoundError as exc:
+            raise OperationConflict("Operation ID has an incomplete journal") from exc
+        if (
+            artifacts.kind != "fork"
+            or artifacts.stage.roots != requested.stage.roots
+            or artifacts.compatibility.runtime_version != requested.compatibility.runtime_version
+        ):
+            raise OperationConflict("Operation ID is already bound to another fork")
+        self._verify_explicit_files(operation, artifacts)
+        result = self._run(operation, artifacts, reused=True)
+        if result.lifecycle != "active":
+            raise OperationConflict("Existing fork is missing, changed, or retired")
+        self._verify_explicit_files(self.store.load(operation_id), artifacts)
+        return result
+
+    def _verify_explicit_files(self, operation: Operation, artifacts: Artifacts) -> None:
+        stage = artifacts.stage.native()
+        for index, item in enumerate(stage.files):
+            step = operation.step(f"file:{index}")
+            if step is None:
+                continue
+            try:
+                path = self._native_path(stage, item.relative_path)
+                if step.phase == "intent" and not path.exists():
+                    continue
+                if not self._owned_file(path, step, item.data, exact=True):
+                    raise OperationConflict("Existing fork is missing or changed")
+            except (OSError, PreservationError) as exc:
+                raise OperationConflict("Cannot verify the existing fork bytes") from exc
 
     def _prior(self, key: str) -> tuple[Operation, Artifacts] | None:
         for operation_id in self.store.matching(key=key):
@@ -478,7 +545,7 @@ class ConversionService:
             artifacts.compatibility.schema_identity,
             artifacts.compatibility.target_configuration,
         ):
-            raise PreservationError(
+            raise TargetChanged(
                 "Target profile/schema/configuration changed; no further publication"
             )
 
@@ -726,14 +793,14 @@ class ConversionService:
         stat = path.stat()
         return (stat.st_dev, stat.st_ino, stat.st_nlink) == (step.device, step.inode, 1)
 
-    def _owned_file(self, path: Path, step: Step, data: bytes) -> bool:
+    def _owned_file(self, path: Path, step: Step, data: bytes, *, exact: bool = False) -> bool:
         if path.is_symlink() or not path.is_file():
             return False
         stat = path.stat()
         if (stat.st_dev, stat.st_ino) != (step.device, step.inode):
             return False
         with path.open("rb") as stream:
-            return stream.read(len(data)) == data
+            return stream.read(len(data) + int(exact)) == data
 
     def _cleanup_publisher(
         self,
