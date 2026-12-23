@@ -615,10 +615,10 @@ class ConversionService:
         if not checked:
             _check_stage(artifacts.conversation, self.adapters.writer(stage.identity.agent), stage)
             self._metadata(stage, artifacts.conversation.title)
-        operation = self._index(operation, stage, artifacts.index_intent)
+        operation = self._index(operation, stage, artifacts.index_intent, explicit=explicit)
         for index in range(len(stage.files)):
             operation = self._file(operation, stage, index, explicit=explicit)
-        operation = self._database(operation, stage)
+        operation = self._database(operation, stage, explicit=explicit)
         operation = self._registry(operation, artifacts)
         operation = self._save(replace(operation, state="complete", last_error=None), "complete")
         return self._result(operation, artifacts, reused=reused)
@@ -689,7 +689,12 @@ class ConversionService:
         return path
 
     def _index(
-        self, operation: Operation, stage: NativeStage, intent: NativeIndexIntent | None
+        self,
+        operation: Operation,
+        stage: NativeStage,
+        intent: NativeIndexIntent | None,
+        *,
+        explicit: bool = False,
     ) -> Operation:
         index = self.adapters.get(stage.identity.agent).index
         if index is None and intent is None:
@@ -702,9 +707,12 @@ class ConversionService:
         step = operation.step("index")
         if step:
             if not found:
-                raise PreservationError(
-                    "Name-index intent has missing evidence; inspect transaction, never reappend"
-                )
+                # an explicit operation appends before anything else of the child is visible
+                if not (explicit and step.phase == "intent"):
+                    raise PreservationError(
+                        "Name-index intent has missing evidence; inspect transaction, never reappend"
+                    )
+                index.append_index(stage)
             if step.phase == "intent":
                 with path.open("rb") as stream:
                     os.fsync(stream.fileno())
@@ -890,13 +898,25 @@ class ConversionService:
         self._cleanup_publisher(operation, stage, index)
         return operation
 
-    def _database(self, operation: Operation, stage: NativeStage) -> Operation:
+    def _database(
+        self, operation: Operation, stage: NativeStage, *, explicit: bool = False
+    ) -> Operation:
         registration = self.adapters.get(stage.identity.agent).registration
         if registration is None:
             return operation
+        owned_files = bool(stage.files) and all(
+            (step := operation.step(f"file:{index}")) is not None
+            and step.phase == "done"
+            and self._owned_file(self._native_path(stage, item.relative_path), step, item.data)
+            for index, item in enumerate(stage.files)
+        )
         previous = operation.step("database")
         if previous:
             status = registration.registration_status(stage)
+            if explicit and previous.phase == "intent" and status == "absent" and owned_files:
+                registration.register_stage(stage, recover=True)
+                fsync_directory(stage.roots.store)
+                status = registration.registration_status(stage)
             if status != "owned":
                 raise PreservationError(
                     f"Database intent has {status} target; inspect transaction, never recreate"
@@ -905,12 +925,6 @@ class ConversionService:
                 operation = self._step(operation, Step("database", "done"))
             return operation
         status = registration.registration_status(stage)
-        owned_files = bool(stage.files) and all(
-            (step := operation.step(f"file:{index}")) is not None
-            and step.phase == "done"
-            and self._owned_file(self._native_path(stage, item.relative_path), step, item.data)
-            for index, item in enumerate(stage.files)
-        )
         if status != "absent" and not (status == "owned" and owned_files):
             raise PreservationError("Native database target identity collision")
         operation = self._step(operation, Step("database", "intent"))

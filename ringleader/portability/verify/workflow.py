@@ -67,6 +67,7 @@ def self_verify(
         datetime.now(UTC).isoformat(timespec="seconds"),
         result.schema_identity,
         harness_inputs(agent),
+        result.installation,
     )
 
 

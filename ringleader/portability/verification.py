@@ -39,6 +39,7 @@ class VerificationRecord:
     verified_at: str
     schema_identity: str | None = None
     inputs: str | None = None
+    installation: str | None = None
 
 
 _AGENT_FILES: dict[str, frozenset[str]] = {
@@ -46,9 +47,17 @@ _AGENT_FILES: dict[str, frozenset[str]] = {
         {"claude.py", "claude_attachments.py", "claude_chain.py", "pi.py", "verify/claude.py"}
     ),
     "codex": frozenset(
-        {"codex.py", "codex_items.py", "codex_paginated.py", "codex_state.py", "verify/codex.py"}
+        {
+            "checkpoint.py",
+            "codex.py",
+            "codex_checkpoint.py",
+            "codex_items.py",
+            "codex_paginated.py",
+            "codex_state.py",
+            "verify/codex.py",
+        }
     ),
-    "pi": frozenset({"pi.py", "pi_checkpoint.py", "verify/pi.py"}),
+    "pi": frozenset({"checkpoint.py", "pi.py", "pi_checkpoint.py", "verify/pi.py"}),
     "droid": frozenset({"droid.py", "pi.py", "verify/droid.py"}),
     "opencode": frozenset({"opencode.py", "opencode_state.py", "verify/opencode.py"}),
 }
@@ -88,7 +97,7 @@ def harness_inputs(agent: str | None = None) -> str:
 
 def _decode(item: Any) -> VerificationRecord:
     names = {field.name for field in fields(VerificationRecord)}
-    required = names - {"schema_identity", "inputs"}
+    required = names - {"schema_identity", "inputs", "installation"}
     if (
         not isinstance(item, dict)
         or not required <= set(item)
@@ -97,6 +106,7 @@ def _decode(item: Any) -> VerificationRecord:
         or item["tier"] not in TIERS.values()
         or not isinstance(item.get("schema_identity"), str | None)
         or not isinstance(item.get("inputs"), str | None)
+        or not isinstance(item.get("installation"), str | None)
     ):
         raise PreservationError("Invalid self-verification record")
     return VerificationRecord(**{key: item[key] for key in names if key in item})

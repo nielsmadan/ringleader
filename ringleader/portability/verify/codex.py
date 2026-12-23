@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import IO, Any
 from uuid import uuid4
 
-from .. import codex_state, native
+from .. import codex_checkpoint, codex_state, native
 from ..capabilities import NativeRoots, NativeStage, TargetRequest
+from ..checkpoint import CheckpointRefusal, CheckpointRequest
 from ..codex import PROFILE, CodexAdapter, cli_version, read_rollout
 from ..compare import compare
 from ..model import (
@@ -33,7 +34,8 @@ from ..model import (
     ToolOmission,
     ToolResult,
 )
-from ..verification import HARNESS_VERSION, VerificationRecord
+from ..operations import digest
+from ..verification import HARNESS_VERSION, VerificationRecord, harness_inputs, record_verified
 from ..versions import parse_version
 from .common import (
     REPR_LIMIT,
@@ -107,6 +109,7 @@ class Client:
             text=True,
         )
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.notified: list[str] = []
         self.counter = 0
         self.reader = threading.Thread(target=self._receive, daemon=True)
         self.reader.start()
@@ -152,10 +155,25 @@ class Client:
                         f"self-verification failed: codex {method}: {result['error']}"
                     )
                 return result["result"]
+            self.notified.append(result.get("method", ""))
         raise VerificationFailed(
             f"self-verification failed: codex {method} timed out "
             f"(exit={self.process.poll()}, stderr tail: {self._stderr_tail()!r})"
         )
+
+    def turn(self, thread: str, text: str) -> None:
+        """Start a turn and wait until Codex reports that it finished."""
+        self.notified.clear()
+        self.call("turn/start", {"threadId": thread, "input": [{"type": "text", "text": text}]})
+        deadline = time.monotonic() + RPC_TIMEOUT
+        while "turn/completed" not in self.notified:
+            try:
+                message = self.queue.get(timeout=max(0.01, deadline - time.monotonic()))
+            except queue.Empty as exc:
+                raise VerificationFailed(
+                    "self-verification failed: codex turn did not complete"
+                ) from exc
+            self.notified.append(message.get("method", ""))
 
     def _stderr_tail(self, limit: int = REPR_LIMIT) -> str:
         try:
@@ -694,6 +712,116 @@ def _plain(item: dict[str, Any]) -> str | None:
     return "".join(part["text"] for part in content) if isinstance(content, list) else None
 
 
+def _drain(capture: Capture) -> None:
+    with suppress(queue.Empty):
+        while True:
+            capture.requests.get_nowait()
+
+
+def _native_checkpoint(executable: str, base: Path, url: str) -> tuple[str, bytes]:
+    """Let Codex write two completed turns and cut its rollout after the first."""
+    roots = initialize(executable, base, url)
+    (roots.cwd / "AGENTS.md").write_text("SOURCE_ONLY_PROJECT_RULE\n")
+    with client(executable, base, url) as session:
+        started = session.call(
+            "thread/start",
+            {"cwd": str(roots.cwd), "baseInstructions": "SOURCE_ONLY_BASE_INSTRUCTIONS"},
+        )
+        thread = started["thread"]["id"]
+        session.turn(thread, "CHECKPOINT_QUESTION_A")
+        session.turn(thread, "LATER_QUESTION_B")
+    (rollout,) = (roots.store / "sessions").rglob("*.jsonl")
+    lines = rollout.read_bytes().splitlines(keepends=True)
+    end = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if json.loads(line)["payload"].get("type") == "task_complete"
+        ),
+        None,
+    )
+    require(end is not None, "native rollout records a completed turn")
+    return thread, b"".join(lines[: (end or 0) + 1])
+
+
+def verify_checkpoint_fork(executable: str, base: Path, target: Candidate) -> None:
+    model = "ringleader-recorded-model"
+    with loopback(ERROR, answer="CHECKPOINT_ANSWER") as capture:
+        thread, data = _native_checkpoint(executable, base / "checkpoint-source", capture.url)
+        detached = base / "checkpoint-detached"
+        detached.mkdir()
+        (detached / "checkpoint.jsonl").write_bytes(data)
+        (detached / "checkpoint.jsonl").chmod(0o400)
+        fork_base = base / "checkpoint-fork"
+        roots = initialize(executable, fork_base, capture.url)
+        (roots.cwd / "AGENTS.md").write_text("DESTINATION_PROJECT_RULE\n")
+        verified = base / "checkpoint-verified.json"
+        record_verified(
+            verified,
+            VerificationRecord(
+                "codex",
+                codex_checkpoint.TARGET_VERSION,
+                HARNESS_VERSION["codex"],
+                "model-request-capture",
+                datetime.now(UTC).isoformat(timespec="seconds"),
+                codex_state.inspect_database(roots, None),
+                harness_inputs("codex"),
+                codex_checkpoint.executable_identity(executable),
+            ),
+        )
+        request = CheckpointRequest(
+            detached,
+            "checkpoint.jsonl",
+            "codex",
+            thread,
+            digest(data),
+            roots.store,
+            roots.cwd,
+            "smoke",
+            model,
+            uuid4().hex,
+            verified,
+            base / "checkpoint-operations",
+        )
+        created = codex_checkpoint.fork_checkpoint(request, executable)
+        repeated = codex_checkpoint.fork_checkpoint(request, executable)
+        require_equal(
+            (repeated.status, repeated.session_id),
+            ("already_created", created.session_id),
+            "checkpoint retry",
+        )
+        _drain(capture)
+        with client(executable, fork_base, capture.url) as session:
+            resumed = session.call("thread/resume", {"threadId": created.session_id})
+            require_equal(
+                (resumed["model"], resumed["modelProvider"]),
+                (model, "smoke"),
+                "recorded checkpoint model selection",
+            )
+            session.turn(created.session_id, "CAPTURE_ONLY")
+        body = _model_body(capture)
+        (fork_base / "model.json").write_text(json.dumps(body, indent=2))
+        sent = json.dumps(body)
+        require_equal(body["model"], model, "checkpoint child request model")
+        require_equal(
+            _actual_model(body["input"][:2]),
+            [
+                ("message", "user", (("text", "CHECKPOINT_QUESTION_A"),)),
+                ("message", "assistant", (("text", "CHECKPOINT_ANSWER"),)),
+            ],
+            "checkpoint child history",
+        )
+        require("LATER_QUESTION_B" not in sent, "later turn stays out of the checkpoint child")
+        require("SOURCE_ONLY" not in sent, "source instructions stay out of the checkpoint child")
+        require("DESTINATION_PROJECT_RULE" in sent, "destination project instructions")
+        try:
+            codex_checkpoint.fork_checkpoint(request, executable)
+        except CheckpointRefusal as exc:
+            require_equal(exc.code, "operation_conflict", "retry after the child changed")
+        else:
+            raise VerificationFailed("self-verification failed: changed child was accepted")
+
+
 def originals() -> list[Conversation]:
     pixel = base64.b64decode(PIXEL)
     cases = [
@@ -813,6 +941,7 @@ def probe(executable: str, base: Path) -> tuple[str, str]:
 
 def run(executable: str, workdir: Path) -> HarnessResult:
     workdir = require_outside_checkout(workdir)
+    installation = codex_checkpoint.executable_identity(executable)
     version, schema = probe(executable, workdir / "probe")
     target = candidate(executable, version, schema)
     verify_native_sources(executable, workdir, target)
@@ -822,6 +951,12 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     cases = originals()
     verify_cold_reads(executable, workdir, target, cases)
     verify_resumes(executable, workdir, target, cases)
+    checkpoint = version == codex_checkpoint.TARGET_VERSION
+    if checkpoint:
+        verify_checkpoint_fork(executable, workdir, target)
+    require_equal(
+        codex_checkpoint.executable_identity(executable), installation, "unchanged Codex executable"
+    )
     return HarnessResult(
         version,
         f"PASS Codex {version}: native exec/patch/completed-output parser probes; "
@@ -831,6 +966,13 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         "names, identical success/failure output, and a paginated source's carried base "
         "instructions and message phase, and an encrypted compaction replayed verbatim after its "
         "retained messages; destination project instructions. "
-        "No external inference or tool execution.",
+        "No external inference or tool execution."
+        + (
+            " Detached checkpoint fork: natively written prefix, recorded model, retry and"
+            " changed-child refusal."
+            if checkpoint
+            else ""
+        ),
         schema,
+        installation,
     )

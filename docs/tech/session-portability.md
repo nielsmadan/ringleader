@@ -63,7 +63,8 @@ original turns cost nothing. Source usage and response metadata are not copied.
 Branches, compaction, tools, images, thinking content, signed text, arbitrary system
 messages, unfamiliar records and incomplete turns refuse. The sealed source stays byte-for-byte intact;
 neither its raw native records nor omitted setup are copied to the journal. Claude
-Code, Codex and other Pi writer versions are unsupported by this command.
+Code and other Pi writer versions are unsupported by this command; Codex has
+[its own writer](#detached-codex-checkpoint-handoff).
 
 Success (exit 0) is one JSON object with `version: 1`, `status: "created"` or
 `"already_created"`, `operation_id`, `harness: "pi"`, `session_id`,
@@ -79,12 +80,74 @@ together. After interruption, retry with the same bound inputs rather than minti
 another ID. An incomplete file intent can be completed only from its recorded
 unchanged private inode; an already acknowledged missing child is not recreated.
 
+## Detached Codex checkpoint handoff
+
+`rl session fork-checkpoint --source-agent codex` takes the same flags, result,
+refusal shape, path rules and retry key as the
+[Pi handoff](#detached-pi-checkpoint-handoff). It is verified for Codex 0.179.0
+only. This version gate is separate from the pinned versions `rl session convert`
+and `fork` accept.
+
+The producer's artifact is the leading bytes of a native paginated rollout, from
+offset 0 through the newline of a successful turn's `task_complete`, sealed as
+described for Pi. No staging path component may be `.codex`, `sessions` or
+`archived_sessions`. Pass the native thread UUID and the artifact's SHA-256 out of
+band. Nothing here captures or stages that artifact, and the writer has not been
+checked against a capture from a running lead.
+
+Every turn in the prefix must be exactly one authored text input and one successful
+text answer. A turn with reasoning, a tool call, an image, compaction, an error or an
+abort refuses the whole checkpoint, as do forked or subagent history and any row or
+context kind the writer does not list. A turn in which the model returned reasoning
+or used a tool is therefore refused. The harness context Codex generates (permissions, skills,
+base, multi-agent and deferred-tool instructions, `AGENTS.md` and environment
+context) is omitted and reported by category, as is per-turn bookkeeping. The child
+takes its instructions from the destination configuration and project.
+
+```sh
+rl doctor --verify-conversion codex --verified "$verification_file"
+rl session fork-checkpoint \
+  --source-home "$detached_staging" --source-file completed-a.jsonl \
+  --source-agent codex --source-id "$native_uuid" --source-sha256 "$checkpoint_sha256" \
+  --destination-home "$codex_home" --destination-cwd "$workspace" \
+  --destination-provider "$provider" --destination-model "$model_id" \
+  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
+```
+
+`codex` on `PATH` must be the executable that passed verification, byte for byte;
+the record and the operation both bind its digest. `--destination-home` is exactly
+`CODEX_HOME`, already initialized by Codex 0.179.0: its `state_5.sqlite` must have
+the verified schema and a completed backfill, otherwise the command refuses with
+`unsupported_destination`. `CODEX_SQLITE_HOME` and `sqlite_home` overrides refuse
+too. To find them the writer reads `config.toml` in the destination home, `/etc/codex`
+and `.codex/` in the destination cwd and its ancestors.
+
+The child is a new thread: a rollout under `sessions/`, a name in
+`session_index.jsonl`, and a `threads` row carrying the destination provider and
+model. Launch it only after a success result, with the returned home and cwd:
+
+```sh
+CODEX_HOME="$codex_home" codex resume "$session_id" -m "$model_id" -c "model_provider=$provider"
+```
+
+Codex refuses an unconfigured provider before sending anything. It only warns about
+an unknown model and sends the request anyway, so the consumer must check the exact
+model against the destination catalog first.
+
+After an interruption, retry before anything else touches the destination home.
+Codex indexes a rollout that has no row, without a model; a retry claims that row
+while the rollout is still the published bytes. Resuming a half-published child
+instead records the configured default model and appends to it, after which the
+operation can no longer succeed. As with Pi, a retry after the child has run turns
+returns `operation_conflict`.
+
 ## Self-verification
 
 `verification.py` accepts a target version against each adapter's small upstream-pinned
 list (`PINNED` in `claude.py`/`codex.py`/`pi.py`; empty for `droid.py`, which pins
 nothing) or a version recorded in a local `verified-targets.json` after an offline
-harness pass. Harnesses live in `portability/verify/` — a loopback-HTTP model-request
+harness pass. A record may also carry the digest of the executable that passed, which the
+Codex checkpoint writer requires. Harnesses live in `portability/verify/` — a loopback-HTTP model-request
 capture for Claude Code/Codex/Pi/Droid (tier `model-request-capture`), a CLI-acceptance
 and schema check for OpenCode (tier `cli-acceptance`) — and run via
 `rl doctor --verify-conversion [AGENT]` or automatically, interactively only, from
