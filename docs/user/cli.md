@@ -608,7 +608,7 @@ rl session convert <id>... --to <agent> [--compact] [--strict] [--dry-run] [--js
 rl session convert --open --to <agent> [--from <agent>] [--workspace <path>]
 rl session convert --running --to <agent> [--from <agent>] [--workspace <path>]
 rl session fork <id> [--to <agent>] [--compact] [--strict] [--resume] [--json]
-rl session fork-checkpoint --source-home PATH --source-file RELATIVE_JSONL --source-agent pi --source-id UUID --source-sha256 HEX --destination-home PATH --destination-cwd PATH --operation-id HEX32 --operations PATH --verified PATH
+rl session fork-checkpoint --source-home PATH --source-file RELATIVE_JSONL --source-agent pi --source-id UUID --source-sha256 HEX --destination-home PATH --destination-cwd PATH --destination-provider ID --destination-model ID --operation-id HEX32 --operations PATH --verified PATH
 rl session handoff <id> --to <agent> [--compact] [--strict] [--json]
 rl session resume <id> [--json]
 rl session lineage <id> [--json]

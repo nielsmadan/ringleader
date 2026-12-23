@@ -7,6 +7,7 @@ import re
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast
 
 from ..stateio import atomic_write_bytes
@@ -403,6 +404,19 @@ class OperationStore:
         fsync_directory(self.root)
         self.save(operation)
         atomic_write_bytes(self._path(operation.id, "artifacts.json"), artifacts)
+        self._write_index()
+
+    def create_explicit(self, operation: Operation, artifacts: bytes) -> None:
+        directory = self.directory(operation.id)
+        if directory.exists():
+            raise FileExistsError(directory)
+        with TemporaryDirectory(prefix=".initializing-", dir=self.root) as temporary:
+            staged = Path(temporary) / "operation"
+            staged.mkdir(mode=0o700)
+            atomic_write_bytes(staged / "journal.json", encode(operation))
+            atomic_write_bytes(staged / "artifacts.json", artifacts)
+            os.rename(staged, directory)
+            fsync_directory(self.root)
         self._write_index()
 
     def save(self, operation: Operation) -> None:

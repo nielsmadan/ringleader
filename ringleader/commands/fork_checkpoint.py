@@ -26,7 +26,15 @@ def cmd_fork_checkpoint(argv: list[str]) -> int:
     parser = _Parser(prog="rl session fork-checkpoint", allow_abbrev=False)
     for flag in ("source-home", "destination-home", "destination-cwd", "verified", "operations"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
-    for flag in ("source-file", "source-agent", "source-id", "source-sha256", "operation-id"):
+    for flag in (
+        "source-file",
+        "source-agent",
+        "source-id",
+        "source-sha256",
+        "operation-id",
+        "destination-provider",
+        "destination-model",
+    ):
         parser.add_argument(f"--{flag}", required=True)
     try:
         request = CheckpointRequest(**vars(parser.parse_args(argv)))

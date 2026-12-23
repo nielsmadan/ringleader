@@ -347,10 +347,16 @@ class ConversionService:
                 artifacts.registry_path,
             )
             self._point("before:create", operation)
-            self.store.create(operation, encoded)
+            explicit = operation_id is not None
+            create = self.store.create_explicit if explicit else self.store.create
+            create(operation, encoded)
             self._point("after:create", operation)
             result = self._run(
-                operation, artifacts, checked=prepared.checked, probes=prepared.probes
+                operation,
+                artifacts,
+                checked=prepared.checked,
+                probes=prepared.probes,
+                explicit=explicit,
             )
             if operation_id is not None:
                 self._verify_explicit_files(self.store.load(operation_id), artifacts)
@@ -373,7 +379,7 @@ class ConversionService:
         ):
             raise OperationConflict("Operation ID is already bound to another fork")
         self._verify_explicit_files(operation, artifacts)
-        result = self._run(operation, artifacts, reused=True)
+        result = self._run(operation, artifacts, reused=True, explicit=True)
         if result.lifecycle != "active":
             raise OperationConflict("Existing fork is missing, changed, or retired")
         self._verify_explicit_files(self.store.load(operation_id), artifacts)
@@ -557,10 +563,18 @@ class ConversionService:
         reused: bool = False,
         checked: bool = False,
         probes: Probes = (),
+        explicit: bool = False,
     ) -> ConversionResult:
         self._check_registry(artifacts)
         try:
-            return self._resume(operation, artifacts, reused=reused, checked=checked, probes=probes)
+            return self._resume(
+                operation,
+                artifacts,
+                reused=reused,
+                checked=checked,
+                probes=probes,
+                explicit=explicit,
+            )
         except (OSError, ValueError, RuntimeError, TypeError, LookupError) as exc:
             current = self.store.load(operation.id)
             self.store.save(replace(current, last_error=str(exc)))
@@ -574,6 +588,7 @@ class ConversionService:
         reused: bool = False,
         checked: bool = False,
         probes: Probes = (),
+        explicit: bool = False,
     ) -> ConversionResult:
         lifecycle, record = registry.session_lifecycle(
             registry.load_registry(self.registry_path),
@@ -602,7 +617,7 @@ class ConversionService:
             self._metadata(stage, artifacts.conversation.title)
         operation = self._index(operation, stage, artifacts.index_intent)
         for index in range(len(stage.files)):
-            operation = self._file(operation, stage, index)
+            operation = self._file(operation, stage, index, explicit=explicit)
         operation = self._database(operation, stage)
         operation = self._registry(operation, artifacts)
         operation = self._save(replace(operation, state="complete", last_error=None), "complete")
@@ -827,7 +842,9 @@ class ConversionService:
             fsync_directory(publisher.parent)
         return None
 
-    def _file(self, operation: Operation, stage: NativeStage, index: int) -> Operation:
+    def _file(
+        self, operation: Operation, stage: NativeStage, index: int, *, explicit: bool = False
+    ) -> Operation:
         item = stage.files[index]
         target = self._native_path(stage, item.relative_path)
         operation = self._prepare(operation, stage, index)
@@ -837,7 +854,22 @@ class ConversionService:
         name = f"file:{index}"
         previous = operation.step(name)
         if previous:
-            if not self._owned_file(target, prepared, item.data):
+            if (
+                explicit
+                and previous.phase == "intent"
+                and not target.exists()
+                and (previous.device, previous.inode) == (prepared.device, prepared.inode)
+                and self._private_inode(publisher, prepared)
+                and self._owned_file(publisher, prepared, item.data, exact=True)
+            ):
+                self._point(f"before:{name}:action", operation)
+                os.link(publisher, target)
+                self._point(f"after:{name}:action", operation)
+            if not self._owned_file(target, prepared, item.data, exact=explicit):
+                if explicit:
+                    raise OperationConflict(
+                        "Existing fork has no provable publisher or destination"
+                    )
                 raise PreservationError(
                     "Published target is missing, replaced or edited; inspect transaction, never recreate"
                 )
@@ -847,7 +879,7 @@ class ConversionService:
                     operation, Step(name, "done", prepared.device, prepared.inode)
                 )
         else:
-            if not self._owned_file(publisher, prepared, item.data):
+            if not self._owned_file(publisher, prepared, item.data, exact=explicit):
                 raise PreservationError("Private publisher is missing or changed")
             operation = self._step(operation, Step(name, "intent", prepared.device, prepared.inode))
             self._point(f"before:{name}:action", operation)

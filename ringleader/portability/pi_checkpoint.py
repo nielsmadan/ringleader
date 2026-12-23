@@ -6,9 +6,11 @@ import shutil
 import stat
 import subprocess
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from . import native
 from .capabilities import (
@@ -16,11 +18,13 @@ from .capabilities import (
     AdapterRegistry,
     Compatibility,
     NativeRoots,
+    NativeStage,
     Runner,
     SourceRequest,
+    TargetRequest,
 )
 from .launch import ProbeRunner
-from .model import Identity, PreservationError
+from .model import Conversation, Identity, PreservationError
 from .operations import OPERATION_ID, digest
 from .pi import PROFILE, SESSION_VERSION, PiAdapter, read
 from .service import ConversionRequest, ConversionService, OperationConflict, TargetChanged
@@ -31,8 +35,11 @@ from .verify.pi import installation_identity
 
 TARGET_VERSION = "1.11.0"
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
+MAX_TIMESTAMP_MS = 253_402_300_799_999
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+ENTRY_ID = re.compile(r"[0-9a-f]{8}")
+SELECTOR_ID = re.compile(r"[A-Za-z0-9@][A-Za-z0-9_.@:/-]{0,255}")
 ENTRY_FIELDS = {"type", "id", "parentId", "timestamp"}
 USER_FIELDS = {"role", "content", "timestamp"}
 ASSISTANT_FIELDS = USER_FIELDS | {
@@ -67,6 +74,8 @@ class CheckpointRequest:
     source_sha256: str
     destination_home: Path
     destination_cwd: Path
+    destination_provider: str
+    destination_model: str
     operation_id: str
     verified: Path
     operations: Path
@@ -81,7 +90,23 @@ class CheckpointResult:
     destination_home: str
     cwd: str
     native_path: str
+    destination_provider: str
+    destination_model: str
     omitted_setup: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AssistantOrigin:
+    api: str
+    provider: str
+    model: str
+
+
+@dataclass(frozen=True)
+class CheckpointProjection:
+    snapshot: SourceSnapshot
+    omitted_setup: tuple[str, ...]
+    assistant_origins: tuple[AssistantOrigin, ...]
 
 
 def _absolute(path: Path) -> Path:
@@ -93,6 +118,30 @@ def _absolute(path: Path) -> Path:
     raise CheckpointRefusal("unsafe_path", "Use canonical absolute paths without symlinks")
 
 
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise CheckpointRefusal("unsafe_path", "Could not inspect a root directory") from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise CheckpointRefusal("unsafe_path", "Expected a directory in the root path")
+    return info.st_dev, info.st_ino
+
+
+def _within(path: Path, root: Path) -> bool:
+    identity = _directory_identity(root)
+    return path.is_relative_to(root) or (
+        identity is not None
+        and any(_directory_identity(ancestor) == identity for ancestor in (path, *path.parents))
+    )
+
+
+def _disjoint(first: Path, second: Path) -> bool:
+    return not (_within(first, second) or _within(second, first))
+
+
 def _source_path(request: CheckpointRequest) -> Path:
     home = _absolute(request.source_home)
     relative = Path(request.source_file)
@@ -102,7 +151,7 @@ def _source_path(request: CheckpointRequest) -> Path:
         or str(relative) != request.source_file
         or ".." in relative.parts
         or relative.suffix != ".jsonl"
-        or any(part in {".pi", "sessions"} for part in (*home.parts, *relative.parts))
+        or any(part.casefold() in {".pi", "sessions"} for part in (*home.parts, *relative.parts))
     ):
         raise CheckpointRefusal(
             "unsafe_path",
@@ -207,9 +256,30 @@ def _initial_system(message: dict[str, Any]) -> bool:
     )
 
 
-def _snapshot(
-    request: CheckpointRequest, data: bytes, identity: Identity
-) -> tuple[SourceSnapshot, tuple[str, ...]]:
+def _assistant_origin(message: dict[str, Any]) -> AssistantOrigin:
+    api, provider, model = (message.get(field) for field in ("api", "provider", "model"))
+    if not (
+        isinstance(api, str)
+        and SELECTOR_ID.fullmatch(api)
+        and isinstance(provider, str)
+        and SELECTOR_ID.fullmatch(provider)
+        and isinstance(model, str)
+        and SELECTOR_ID.fullmatch(model)
+    ):
+        raise _unsupported()
+    return AssistantOrigin(api, provider, model)
+
+
+def _entry_time(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _snapshot(request: CheckpointRequest, data: bytes, identity: Identity) -> CheckpointProjection:
     if not data.endswith(b"\n"):
         raise _unsupported()
     rows = native.records(data)
@@ -223,23 +293,26 @@ def _snapshot(
         or header["type"] != "session"
         or type(header["version"]) is not int
         or header["version"] != SESSION_VERSION
+        or not _entry_time(header["timestamp"])
         or not isinstance(header["cwd"], str)
+        or not Path(header["cwd"]).is_absolute()
     ):
         raise _unsupported()
     parent = None
     seen: set[str] = set()
     messages: list[dict[str, Any]] = []
     omitted: list[str] = []
+    assistant_origins: list[AssistantOrigin] = []
     role = "user"
     for row in rows[1:]:
         entry_id = row.get("id")
         if (
             not isinstance(entry_id, str)
-            or not entry_id
+            or not ENTRY_ID.fullmatch(entry_id)
             or entry_id in seen
             or "parentId" not in row
             or row["parentId"] != parent
-            or not isinstance(row.get("timestamp"), str)
+            or not _entry_time(row.get("timestamp"))
         ):
             raise _unsupported()
         seen.add(entry_id)
@@ -273,10 +346,13 @@ def _snapshot(
             message.get("role") != role
             or not USER_FIELDS <= set(message) <= fields
             or type(message["timestamp"]) is not int
+            or not 0 <= message["timestamp"] <= MAX_TIMESTAMP_MS
             or not _text(message)
             or (role == "assistant" and message.get("stopReason") != "stop")
         ):
             raise _unsupported()
+        if role == "assistant":
+            assistant_origins.append(_assistant_origin(message))
         messages.append(row)
         role = "assistant" if role == "user" else "user"
     if not messages or role != "user":
@@ -299,13 +375,48 @@ def _snapshot(
             ("checkpoint-sha256", request.source_sha256),
         ),
     )
-    return snapshot, tuple(omitted)
+    return CheckpointProjection(snapshot, tuple(omitted), tuple(assistant_origins))
 
 
 class CheckpointWriter(PiAdapter):
-    def __init__(self, executable: str, records: tuple[VerificationRecord, ...]) -> None:
+    def __init__(
+        self,
+        executable: str,
+        records: tuple[VerificationRecord, ...],
+        request: CheckpointRequest,
+        projection: CheckpointProjection,
+    ) -> None:
         super().__init__(executable, records)
         self.installations = frozenset(record.schema_identity for record in records)
+        self.provider = request.destination_provider
+        self.model = request.destination_model
+        self.origins = projection.assistant_origins
+
+    def stage(self, conversation: Conversation, request: TargetRequest) -> NativeStage:
+        stage = super().stage(conversation, request)
+        (transcript,) = stage.files
+        rows = native.records(transcript.data)
+        messages = [row["message"] for row in rows if row["type"] == "message"]
+        for message in messages:
+            message["timestamp"] = round(message["timestamp"])
+        assistants = [message for message in messages if message["role"] == "assistant"]
+        for message, origin in zip(assistants, self.origins, strict=True):
+            message.update(asdict(origin))
+        rows[0]["ringleaderCheckpoint"] = {"importedUsage": "synthetic-zero"}
+        selection_id = uuid4().hex[:8]
+        if any(row["id"] == selection_id for row in rows):
+            raise PreservationError("Pi staged model selection entry identity collision")
+        rows.append(
+            {
+                "type": "model_change",
+                "id": selection_id,
+                "parentId": rows[-1]["id"],
+                "timestamp": rows[0]["timestamp"],
+                "provider": self.provider,
+                "modelId": self.model,
+            }
+        )
+        return replace(stage, files=(replace(transcript, data=native.jsonl(rows)),))
 
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         try:
@@ -330,15 +441,20 @@ class CheckpointWriter(PiAdapter):
             ) from exc
         return replace(
             result,
-            target_configuration=(("executable", self.executable), ("installation", initial)),
+            target_configuration=(
+                ("executable", self.executable),
+                ("installation", initial),
+                ("destination_provider", self.provider),
+                ("destination_model", self.model),
+            ),
         )
 
 
-def _writer(verified: Path) -> CheckpointWriter:
+def _writer(request: CheckpointRequest, projection: CheckpointProjection) -> CheckpointWriter:
     try:
         records = tuple(
             item
-            for item in load_verified(verified)
+            for item in load_verified(request.verified)
             if item.agent == "pi" and item.version == TARGET_VERSION and item.tier == TIERS["pi"]
         )
     except PreservationError as exc:
@@ -349,7 +465,7 @@ def _writer(verified: Path) -> CheckpointWriter:
             "unsupported_writer",
             "Run rl doctor --verify-conversion pi --verified PATH with Pi 1.11.0 on PATH",
         )
-    return CheckpointWriter(str(Path(executable).resolve()), records)
+    return CheckpointWriter(str(Path(executable).resolve()), records, request, projection)
 
 
 def fork_checkpoint(request: CheckpointRequest) -> CheckpointResult:
@@ -359,46 +475,58 @@ def fork_checkpoint(request: CheckpointRequest) -> CheckpointResult:
         not UUID.fullmatch(request.source_id)
         or not SHA256.fullmatch(request.source_sha256)
         or not OPERATION_ID.fullmatch(request.operation_id)
+        or not SELECTOR_ID.fullmatch(request.destination_provider)
+        or not SELECTOR_ID.fullmatch(request.destination_model)
     ):
         raise CheckpointRefusal(
             "invalid_request",
-            "Expected a canonical UUID, SHA-256, and 32 lowercase hex operation ID",
+            "Expected a canonical UUID, SHA-256, 32 lowercase hex operation ID, and exact destination provider/model IDs",
         )
     source_path = _source_path(request)
     home = _absolute(request.destination_home)
     cwd = _absolute(request.destination_cwd)
-    verified = _absolute(request.verified)
-    _absolute(home / "sessions")
-    state = _absolute(home / ".ringleader-checkpoints")
+    _absolute(request.verified)
+    state = home / ".ringleader-checkpoints"
     journal = _absolute(request.operations)
-    registry = _absolute(state / "registry.json")
-    _absolute(Path(str(registry) + ".lock"))
+    registry = state / "registry.json"
     source_home = request.source_home
-    if (
-        home.is_relative_to(source_home)
-        or source_home.is_relative_to(home)
-        or cwd.is_relative_to(source_home)
-        or journal.is_relative_to(source_home)
-        or source_home.is_relative_to(journal)
-        or journal.is_relative_to(home)
-        or home.is_relative_to(journal)
-        or not cwd.is_dir()
-        or not home.is_dir()
-    ):
-        raise CheckpointRefusal(
-            "unsafe_path",
-            "Use existing destination directories and separate source, destination and journal roots",
-        )
+
+    def root_identities() -> tuple[tuple[int, int] | None, ...]:
+        for path in (
+            source_home,
+            home,
+            cwd,
+            journal,
+            home / "sessions",
+            registry,
+            registry.with_name("registry.json.lock"),
+        ):
+            _absolute(path)
+        identities = tuple(_directory_identity(path) for path in (source_home, home, cwd))
+        if (
+            None in identities
+            or not _disjoint(home, source_home)
+            or _within(cwd, source_home)
+            or not _disjoint(journal, source_home)
+            or not _disjoint(journal, home)
+        ):
+            raise CheckpointRefusal(
+                "unsafe_path",
+                "Use existing destination directories and separate source, destination and journal roots",
+            )
+        return identities
+
+    initial_roots = root_identities()
     identity = Identity("pi", request.source_id)
     data, seal = _read_sealed(source_path, request.source_sha256)
     try:
-        snapshot, omitted = _snapshot(request, data, identity)
+        projection = _snapshot(request, data, identity)
     except CheckpointRefusal:
         raise
     except (ValueError, OverflowError, RecursionError) as exc:
         raise _unsupported() from exc
     roots = NativeRoots(home, home, cwd, state / "config", state / "cache")
-    writer = _writer(verified)
+    writer = _writer(request, projection)
     adapters = AdapterRegistry()
     adapters.register(Adapter("pi", writer, writer))
     service = ConversionService(
@@ -410,12 +538,14 @@ def fork_checkpoint(request: CheckpointRequest) -> CheckpointResult:
     )
 
     def guard() -> None:
+        if root_identities() != initial_roots:
+            raise CheckpointRefusal("unsafe_path", "Handoff root changed before publication")
         _, current = _read_sealed(source_path, request.source_sha256)
         if current != seal:
             raise CheckpointRefusal("source_changed", "Checkpoint changed before publication")
 
     try:
-        prepared = service.prepare(conversion, snapshot=snapshot)
+        prepared = service.prepare(conversion, snapshot=projection.snapshot)
         result = service.publish(prepared, operation_id=request.operation_id, guard=guard)
     except OperationConflict as exc:
         raise CheckpointRefusal("operation_conflict", str(exc)) from exc
@@ -431,5 +561,7 @@ def fork_checkpoint(request: CheckpointRequest) -> CheckpointResult:
         str(home),
         str(cwd),
         str(home / result.source_ref),
-        omitted,
+        request.destination_provider,
+        request.destination_model,
+        projection.omitted_setup,
     )

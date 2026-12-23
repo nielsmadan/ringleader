@@ -8,15 +8,16 @@ from typing import Any
 
 import pytest
 from ringleader.cli import main
-from ringleader.portability import pi_checkpoint
+from ringleader.portability import operations, pi_checkpoint
 from ringleader.portability.capabilities import RunRequest, RunResult
 from ringleader.portability.native import jsonl, records
-from ringleader.portability.operations import Operation, digest
+from ringleader.portability.operations import Operation, OperationStore, digest
 from ringleader.portability.service import ConversionService
 from ringleader.portability.verification import (
     HARNESS_VERSION,
     TIERS,
     VerificationRecord,
+    _input_names,
     harness_inputs,
     record_verified,
 )
@@ -26,6 +27,9 @@ OPERATION = "00000000000000000000000000000001"
 ISO = "2026-12-23T11:44:53.562Z"
 MILLIS = 1798026293562
 SOURCE_SYSTEM = "Source-only workspace instructions"
+DEST_PROVIDER = "destination-fixture"
+DEST_MODEL = "next-model"
+NATIVE_TYPES = ["session", "message", "message", "session_info", "model_change"]
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -59,13 +63,15 @@ def _rows() -> list[dict[str, Any]]:
                 "provider": "fixture",
                 "stopReason": "stop",
                 "timestamp": MILLIS + 11,
+                "responseId": "source-provider-response",
+                "usage": {"totalTokens": 12345, "cost": {"total": 99}},
             },
         },
     ]
     return [
         {"type": "session", "version": 3, "id": SOURCE_ID, "timestamp": ISO, "cwd": "/old"},
         *(
-            dict(row, id=str(i), parentId=str(i - 1) if i else None, timestamp=ISO)
+            dict(row, id=f"{i:08x}", parentId=f"{i - 1:08x}" if i else None, timestamp=ISO)
             for i, row in enumerate(body)
         ),
     ]
@@ -94,6 +100,8 @@ class World:
             "source_sha256": digest(self.source.read_bytes()),
             "destination_home": str(self.destination),
             "destination_cwd": str(self.cwd),
+            "destination_provider": DEST_PROVIDER,
+            "destination_model": DEST_MODEL,
             "operation_id": OPERATION,
             "verified": str(self.verified),
             "operations": str(self.journal),
@@ -178,6 +186,8 @@ def test_fork_and_retry_project_authored_turn_without_setup(
         "destination_home": str(world.destination),
         "cwd": str(world.cwd),
         "native_path": result["native_path"],
+        "destination_provider": DEST_PROVIDER,
+        "destination_model": DEST_MODEL,
         "omitted_setup": ["model_change", "thinking_level_change", "system"],
     }
     assert result["session_id"] != SOURCE_ID
@@ -185,7 +195,22 @@ def test_fork_and_retry_project_authored_turn_without_setup(
     assert Path(result["native_path"]) == child
     native = records(child.read_bytes())
     assert (native[0]["id"], native[0]["cwd"]) == (result["session_id"], str(world.cwd))
-    assert [row["type"] for row in native] == ["session", "message", "message", "session_info"]
+    assert [row["type"] for row in native] == NATIVE_TYPES
+    assert native[0]["ringleaderCheckpoint"] == {"importedUsage": "synthetic-zero"}
+    assistant = native[2]["message"]
+    assert (assistant["api"], assistant["provider"], assistant["model"]) == (
+        "openai-completions",
+        "fixture",
+        "worker",
+    )
+    assert assistant["usage"]["totalTokens"] == 0
+    assert assistant["usage"]["cost"]["total"] == 0
+    assert "responseId" not in assistant
+    assert (native[-1]["provider"], native[-1]["modelId"], native[-1]["parentId"]) == (
+        DEST_PROVIDER,
+        DEST_MODEL,
+        native[-2]["id"],
+    )
     assert [
         (row["message"]["role"], row["message"]["content"][0]["text"], row["message"]["timestamp"])
         for row in native[1:3]
@@ -205,6 +230,9 @@ def test_explicit_id_conflicts_across_home_and_changed_valid_source(
     alternate.mkdir()
     _refuse(world, capsys, "operation_conflict", destination_home=str(alternate))
     assert list(alternate.iterdir()) == []
+    _refuse(world, capsys, "operation_conflict", destination_cwd=str(alternate))
+    _refuse(world, capsys, "operation_conflict", destination_provider="alternate")
+    _refuse(world, capsys, "operation_conflict", destination_model="other-model")
     rows = _rows()
     rows[-1]["message"]["content"][0]["text"] = "different complete answer"
     world.seal(rows)
@@ -224,16 +252,100 @@ def test_retry_recovers_published_file_after_registry_failure(
         _refuse(world, capsys, "publication_failed")
     [child] = world.child_paths()
     complete_bytes = child.read_bytes()
-    assert [row["type"] for row in records(complete_bytes)] == [
-        "session",
-        "message",
-        "message",
-        "session_info",
-    ]
+    assert [row["type"] for row in records(complete_bytes)] == NATIVE_TYPES
     recovered = _call(world.args(), capsys)
     assert (recovered["status"], recovered["native_path"]) == ("already_created", str(child))
     assert world.child_paths() == [child]
     assert child.read_bytes() == complete_bytes
+
+
+def test_retry_after_interrupted_journal_initialization(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    atomic_write = operations.atomic_write_bytes
+
+    def interrupt_artifact_write(path: Path, data: bytes) -> None:
+        atomic_write(path, data)
+        if path.name == "artifacts.json":
+            raise OSError("interrupted before journal became visible")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(operations, "atomic_write_bytes", interrupt_artifact_write)
+        _refuse(world, capsys, "publication_failed")
+    assert OperationStore(world.journal).ids() == ()
+    assert list(world.destination.iterdir()) == []
+    result = _call(world.args(), capsys)
+    assert result["status"] == "created"
+    assert _call(world.args(), capsys) == {**result, "status": "already_created"}
+    assert world.child_paths() == [Path(result["native_path"])]
+
+
+@pytest.mark.parametrize(
+    "boundary, visible",
+    [
+        ("after:create", False),
+        ("before:file:0:action", False),
+        ("after:file:0:action", True),
+    ],
+)
+def test_retry_completes_durable_intent_once(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    boundary: str,
+    visible: bool,
+) -> None:
+    def interrupt(_: ConversionService, name: str, operation: Operation) -> None:
+        if name == boundary:
+            raise OSError("interrupted at durable boundary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConversionService, "_point", interrupt)
+        _refuse(world, capsys, "publication_failed")
+    store = OperationStore(world.journal)
+    operation = store.load(OPERATION)
+    stage = store.artifacts(operation).stage
+    target = world.destination / stage.source_ref
+    assert world.child_paths() == ([target] if visible else [])
+    _refuse(world, capsys, "operation_conflict", destination_model="other-model")
+    assert world.child_paths() == ([target] if visible else [])
+    result = _call(world.args(), capsys)
+    assert (result["status"], result["session_id"], result["native_path"]) == (
+        "already_created",
+        operation.target.native_id,
+        str(target),
+    )
+    assert world.child_paths() == [target]
+    assert target.read_bytes() == stage.files[0].data
+    assert store.load(OPERATION).state == "complete"
+
+
+def test_retry_with_unowned_private_publisher_does_not_delete_or_publish(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def interrupt(_: ConversionService, name: str, operation: Operation) -> None:
+        if name == "before:file:0:action":
+            raise OSError("interrupted before link")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConversionService, "_point", interrupt)
+        _refuse(world, capsys, "publication_failed")
+    [publisher] = list(world.destination.rglob("*.pending"))
+    displaced = publisher.with_suffix(".unclaimed")
+    publisher.rename(displaced)
+    original = displaced.read_bytes()
+    publisher.write_bytes(original)
+    _refuse(world, capsys, "operation_conflict")
+    assert world.child_paths() == []
+    assert publisher.read_bytes() == displaced.read_bytes() == original
+
+
+def test_retry_refuses_missing_child(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    result = _call(world.args(), capsys)
+    child = Path(result["native_path"])
+    child.rename(child.with_suffix(".removed"))
+    _refuse(world, capsys, "operation_conflict")
+    assert world.child_paths() == []
 
 
 def test_retry_refuses_changed_child(world: World, capsys: pytest.CaptureFixture[str]) -> None:
@@ -253,6 +365,8 @@ def test_concurrent_retries_publish_one_child(world: World) -> None:
         digest(world.source.read_bytes()),
         world.destination,
         world.cwd,
+        DEST_PROVIDER,
+        DEST_MODEL,
         OPERATION,
         world.verified,
         world.journal,
@@ -266,28 +380,63 @@ def test_concurrent_retries_publish_one_child(world: World) -> None:
 
 
 @pytest.mark.parametrize(
-    "variant", ["branched", "active", "aborted", "late-system", "opaque-system", "image", "unknown"]
+    "variant",
+    [
+        "branched",
+        "active",
+        "aborted",
+        "late-system",
+        "opaque-system",
+        "image",
+        "unknown",
+        "signed-text",
+        "thinking",
+        "tool",
+        "duplicate-id",
+        "malformed-id",
+        "invalid-ms",
+        "invalid-entry-time",
+        "missing-model",
+    ],
 )
 def test_unsupported_history_refuses_before_writing(
     world: World, capsys: pytest.CaptureFixture[str], variant: str
 ) -> None:
     rows = _rows()
     if variant == "branched":
-        rows[-1]["parentId"] = "2"
+        rows[-1]["parentId"] = rows[3]["id"]
     elif variant == "active":
-        rows.append(dict(rows[-2], id="active-b", parentId="4"))
+        rows.append(dict(rows[-2], id="deadbeef", parentId=rows[-1]["id"]))
     elif variant == "aborted":
         rows[-1]["message"]["stopReason"] = "aborted"
     elif variant == "late-system":
-        rows.append(dict(rows[3], id="late", parentId="4"))
+        rows.append(dict(rows[3], id="deadbeef", parentId=rows[-1]["id"]))
     elif variant == "opaque-system":
         rows[3]["message"] = {"role": "system", "content": SOURCE_SYSTEM, "timestamp": MILLIS}
     elif variant == "image":
         rows[-2]["message"]["content"] = [
             {"type": "image", "data": "AA==", "mimeType": "image/png"}
         ]
+    elif variant == "signed-text":
+        rows[-1]["message"]["content"][0]["textSignature"] = "signature"
+    elif variant in ("thinking", "tool"):
+        rows[-1]["message"]["content"].append(
+            {"type": "thinking" if variant == "thinking" else "toolCall"}
+        )
+    elif variant == "duplicate-id":
+        rows[-1]["id"] = rows[-2]["id"]
+    elif variant == "malformed-id":
+        rows[-1]["id"] = "non-native-id"
+    elif variant == "invalid-ms":
+        rows[-1]["message"]["timestamp"] = 10**20
+    elif variant == "invalid-entry-time":
+        rows[-1]["timestamp"] = "not-a-time"
+    elif variant == "missing-model":
+        del rows[-1]["message"]["model"]
     else:
-        rows.insert(-1, {"type": "custom", "id": "custom", "parentId": "3", "timestamp": ISO})
+        rows.append(
+            {"type": "custom", "id": "deadbeef", "parentId": rows[-1]["id"], "timestamp": ISO}
+        )
     world.seal(rows)
     _refuse(world, capsys, "unsupported_history")
     assert list(world.destination.iterdir()) == []
@@ -313,6 +462,140 @@ def test_refuses_unsealed_aliases_and_wrong_identity(
     world.source.chmod(0o600)
     _refuse(world, capsys, "unsafe_source")
     assert list(world.destination.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "flag, relative",
+    [
+        ("destination_home", "checkpoint"),
+        ("destination_home", "checkpoint/sub"),
+        ("destination_home", "."),
+        ("destination_cwd", "checkpoint"),
+        ("destination_cwd", "checkpoint/sub"),
+        ("destination_cwd", "missing"),
+        ("operations", "checkpoint/ops"),
+        ("operations", "pi-agent/ops"),
+        ("operations", "."),
+    ],
+)
+def test_refuses_unsafe_root_relationships(
+    world: World, capsys: pytest.CaptureFixture[str], flag: str, relative: str
+) -> None:
+    (world.source.parent / "sub").mkdir()
+    source_bytes = world.source.read_bytes()
+    _refuse(world, capsys, "unsafe_path", **{flag: str(world.root / relative)})
+    assert world.source.read_bytes() == source_bytes
+    assert list(world.destination.iterdir()) == []
+    assert sorted(path.name for path in world.source.parent.iterdir()) == ["complete.jsonl", "sub"]
+    assert sorted(path.name for path in world.root.iterdir()) == [
+        "checkpoint",
+        "cwd",
+        "pi-agent",
+        "verified.json",
+        "verified.json.lock",
+    ]
+
+
+def test_containment_uses_physical_ancestor_identity(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actual = world.source.parent
+    case_alias = actual.with_name(actual.name.upper())
+    nested = case_alias / "sub" / "new-ops"
+    identity = pi_checkpoint._directory_identity
+
+    def insensitive(path: Path) -> tuple[int, int] | None:
+        if path.is_relative_to(case_alias):
+            path = actual / path.relative_to(case_alias)
+        return identity(path)
+
+    monkeypatch.setattr(pi_checkpoint, "_directory_identity", insensitive)
+    assert pi_checkpoint._within(nested, actual)
+    assert pi_checkpoint._within(actual / "sub", case_alias)
+    assert pi_checkpoint._disjoint(nested, world.destination)
+
+
+def test_native_store_case_alias_is_not_source_staging(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = world.root / "SeSsIoNs"
+    store.mkdir()
+    native = store / world.source.name
+    native.write_bytes(world.source.read_bytes())
+    native.chmod(0o400)
+    _refuse(world, capsys, "unsafe_path", source_home=str(store))
+    assert list(world.destination.iterdir()) == []
+    assert native.read_bytes() == world.source.read_bytes()
+
+
+@pytest.mark.parametrize("unsafe", ["owner", "size"])
+def test_source_security_metadata_is_checked(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unsafe: str
+) -> None:
+    if unsafe == "owner":
+        monkeypatch.setattr(pi_checkpoint.os, "geteuid", lambda: world.source.stat().st_uid + 1)
+    else:
+        monkeypatch.setattr(pi_checkpoint, "MAX_CHECKPOINT_BYTES", world.source.stat().st_size - 1)
+    _refuse(world, capsys, "unsafe_source")
+    assert list(world.destination.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {"source_id": "38ee11a6"},
+        {"operation_id": "../other"},
+        {"source_sha256": "a" * 63},
+        {"destination_provider": "provider *"},
+        {"destination_model": "model\nother"},
+    ],
+)
+def test_invalid_coordinates_are_refused(
+    world: World, capsys: pytest.CaptureFixture[str], flags: dict[str, str]
+) -> None:
+    _refuse(world, capsys, "invalid_request", **flags)
+    assert list(world.destination.iterdir()) == []
+
+
+@pytest.mark.parametrize("proof", ["version", "unverified-binary", "stale-harness"])
+def test_writer_requires_exact_version_installation_and_current_harness(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], proof: str
+) -> None:
+    if proof == "version":
+        monkeypatch.setattr(
+            pi_checkpoint.ProbeRunner, "run", lambda *_: RunResult(0, b"1.10.0\n", b"")
+        )
+    elif proof == "unverified-binary":
+        monkeypatch.setattr(pi_checkpoint, "installation_identity", lambda _: "unknown")
+    else:
+        record_verified(
+            world.verified,
+            VerificationRecord(
+                "pi",
+                "1.11.0",
+                HARNESS_VERSION["pi"],
+                TIERS["pi"],
+                ISO,
+                "pi-installation",
+                "stale",
+            ),
+        )
+    _refuse(world, capsys, "unsupported_writer")
+    assert list(world.destination.iterdir()) == []
+
+
+def test_checkpoint_verification_input_is_pi_specific() -> None:
+    filenames = ["pi_checkpoint.py", "pi.py", "service.py"]
+    assert _input_names(filenames, "pi") == (
+        "pi.py",
+        "pi_checkpoint.py",
+        "service.py",
+        "verify/pi.py",
+    )
+    assert all(
+        "pi_checkpoint.py" not in _input_names(filenames, agent)
+        for agent in ("codex", "claude-code", "droid", "opencode")
+    )
 
 
 def test_refuses_symlink_destination_store(

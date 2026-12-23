@@ -48,7 +48,7 @@ _AGENT_FILES: dict[str, frozenset[str]] = {
     "codex": frozenset(
         {"codex.py", "codex_items.py", "codex_paginated.py", "codex_state.py", "verify/codex.py"}
     ),
-    "pi": frozenset({"pi.py", "verify/pi.py"}),
+    "pi": frozenset({"pi.py", "pi_checkpoint.py", "verify/pi.py"}),
     "droid": frozenset({"droid.py", "pi.py", "verify/droid.py"}),
     "opencode": frozenset({"opencode.py", "opencode_state.py", "verify/opencode.py"}),
 }
