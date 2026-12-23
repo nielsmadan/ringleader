@@ -115,7 +115,10 @@ rl session fork-checkpoint \
 ```
 
 `codex` on `PATH` must be the executable that passed verification, byte for byte;
-the record and the operation both bind its digest. `--destination-home` is exactly
+the record and the operation both bind its digest. On 0.179.0 Codex verification runs
+an extra checkpoint fork case. If only that case fails, verification still passes for
+conversion, `rl doctor` prints why, and this command refuses with `unsupported_writer`.
+`--destination-home` is exactly
 `CODEX_HOME`, already initialized by Codex 0.179.0: its `state_5.sqlite` must have
 the verified schema and a completed backfill, otherwise the command refuses with
 `unsupported_destination`. `CODEX_SQLITE_HOME` and `sqlite_home` overrides refuse

@@ -25,6 +25,7 @@ class HarnessResult:
     summary: str
     schema_identity: str | None = None
     installation: str | None = None
+    warning: str | None = None
 
 
 class VerificationFailed(PreservationError):

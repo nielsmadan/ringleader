@@ -68,6 +68,7 @@ def self_verify(
         result.schema_identity,
         harness_inputs(agent),
         result.installation,
+        result.warning,
     )
 
 
@@ -116,4 +117,6 @@ def verify_and_record(
         )
         raise RecordingFailed(str(exc)) from exc
     report(f"{PASSED} {name} {record.version}: verified ({record.tier}); recorded in {verified}")
+    if record.warning:
+        report(f"! {name}: {record.warning}")
     return record

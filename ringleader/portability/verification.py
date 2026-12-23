@@ -40,6 +40,7 @@ class VerificationRecord:
     schema_identity: str | None = None
     inputs: str | None = None
     installation: str | None = None
+    warning: str | None = None
 
 
 _AGENT_FILES: dict[str, frozenset[str]] = {
@@ -97,7 +98,7 @@ def harness_inputs(agent: str | None = None) -> str:
 
 def _decode(item: Any) -> VerificationRecord:
     names = {field.name for field in fields(VerificationRecord)}
-    required = names - {"schema_identity", "inputs", "installation"}
+    required = names - {"schema_identity", "inputs", "installation", "warning"}
     if (
         not isinstance(item, dict)
         or not required <= set(item)
@@ -107,6 +108,7 @@ def _decode(item: Any) -> VerificationRecord:
         or not isinstance(item.get("schema_identity"), str | None)
         or not isinstance(item.get("inputs"), str | None)
         or not isinstance(item.get("installation"), str | None)
+        or not isinstance(item.get("warning"), str | None)
     ):
         raise PreservationError("Invalid self-verification record")
     return VerificationRecord(**{key: item[key] for key in names if key in item})

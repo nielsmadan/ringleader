@@ -951,9 +951,14 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     cases = originals()
     verify_cold_reads(executable, workdir, target, cases)
     verify_resumes(executable, workdir, target, cases)
-    checkpoint = version == codex_checkpoint.TARGET_VERSION
-    if checkpoint:
-        verify_checkpoint_fork(executable, workdir, target)
+    proven, warning = None, None
+    if version == codex_checkpoint.TARGET_VERSION:
+        # a failure here withholds fork-checkpoint only, never ordinary conversion
+        try:
+            verify_checkpoint_fork(executable, workdir, target)
+            proven = installation
+        except (PreservationError, OSError, sqlite3.Error) as exc:
+            warning = f"fork-checkpoint stays refused, its check did not pass: {exc}"
     require_equal(
         codex_checkpoint.executable_identity(executable), installation, "unchanged Codex executable"
     )
@@ -970,9 +975,10 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         + (
             " Detached checkpoint fork: natively written prefix, recorded model, retry and"
             " changed-child refusal."
-            if checkpoint
+            if proven
             else ""
         ),
         schema,
-        installation,
+        proven,
+        warning,
     )

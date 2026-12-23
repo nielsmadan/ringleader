@@ -7,12 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from ringleader.cli import main
 from ringleader.portability import codex_checkpoint
-from ringleader.portability.capabilities import RunRequest, RunResult
+from ringleader.portability.capabilities import AdapterRegistry, RunRequest, RunResult
 from ringleader.portability.checkpoint import CheckpointRequest
 from ringleader.portability.codex import CodexAdapter
 from ringleader.portability.codex_state import inspect_database
@@ -28,6 +29,9 @@ from ringleader.portability.verification import (
     load_verified,
     record_verified,
 )
+from ringleader.portability.verify import codex as verify_codex
+from ringleader.portability.verify.common import VerificationFailed
+from ringleader.portability.verify.workflow import verify_and_record
 from tests.portability.test_codex import initialized
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "codex-0.179.0-checkpoint.jsonl"
@@ -657,6 +661,49 @@ def test_concurrent_retries_publish_one_child(world: World) -> None:
 def test_verification_record_keeps_the_executable_identity(world: World) -> None:
     [record] = load_verified(world.verified)
     assert record.installation == digest(world.executable.read_bytes())
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_failed_checkpoint_check_withholds_only_the_checkpoint_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: bool
+) -> None:
+    executable = tmp_path / "codex"
+    executable.write_bytes(b"synthetic codex executable")
+    executable.chmod(0o700)
+    verified = tmp_path / "verified.json"
+    for name in (
+        "candidate",
+        "verify_native_sources",
+        "verify_distinct_mcp_streams",
+        "verify_paginated_source",
+        "verify_encrypted_compaction",
+        "verify_cold_reads",
+        "verify_resumes",
+        "originals",
+    ):
+        monkeypatch.setattr(verify_codex, name, lambda *_: None)
+    monkeypatch.setattr(verify_codex, "probe", lambda *_: ("0.179.0", "schema"))
+
+    def checkpoint(*_: object) -> None:
+        if broken:
+            raise VerificationFailed("self-verification failed: synthetic")
+
+    monkeypatch.setattr(verify_codex, "verify_checkpoint_fork", checkpoint)
+    adapters = SimpleNamespace(
+        verifier=lambda _: SimpleNamespace(executable=str(executable), harness=verify_codex.run)
+    )
+    lines: list[str] = []
+    record = verify_and_record(cast(AdapterRegistry, adapters), "codex", verified, lines.append)
+    assert load_verified(verified) == (record,)
+    assert record.schema_identity == "schema"
+    warnings = [line for line in lines if line.startswith("!")]
+    if broken:
+        assert record.installation is None
+        assert warnings == [f"! codex: {record.warning}"]
+        assert "self-verification failed: synthetic" in warnings[0]
+    else:
+        assert record.installation == digest(executable.read_bytes())
+        assert warnings == []
 
 
 def test_checkpoint_verification_inputs_stay_with_their_agent() -> None:
