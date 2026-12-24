@@ -338,6 +338,20 @@ and converted requests match for a stored-`rendered` `nested_memory` and a
 template-only `edited_text_file` after a preserved compaction. Under bare flags,
 native omits both.
 
+The checkpoint fork case (`verify/claude_fork.py`) runs outside bare mode. Claude writes the
+source itself: a `Read` call, reasoning, `/compact`, a second tool turn and a later turn that
+the sealed copy leaves out. Measured 2026-12-25 with 2.1.355: the fork's first request holds the
+summary, the second turn with its tool output, Claude's own hidden messages after `/compact` and
+the launch's appended system prompt; it holds no reasoning, no system prompt text from the
+source, and nothing from the later turn or from before the compaction. A new turn, `/compact`
+in the fork and another resume pass too.
+
+Measured the same day, on 2.1.355 in print mode, with `--append-system-prompt`: with
+`--system-prompt-snapshot off` every request carries the text of the launch that sends it,
+across `/compact` and automatic compaction. With snapshots on, the recorded text is sent until
+a compaction, and the launch in which the compaction happens decides what is recorded next. The
+automatic compaction was triggered by a mock response that reported 990,000 input tokens.
+
 Pi's installed SessionManager lists targets, reads full history and rebuilds
 context through `convertToLlm`. `transformMessages` and the installed Anthropic
 provider's `onPayload` callback independently capture full/checkpoint payloads,
@@ -944,7 +958,9 @@ Conversion journals under `conversion/` are never pruned. Each operation keeps i
 the source snapshot, the staged target bytes, and the publication intents, so one converted
 session accumulates three to four full copies of its content on disk, indefinitely. This is a
 known gap, not an oversight: nothing currently calls for it to be bounded, and recovery depends
-on the journal being present until a human or `rl data transaction` acts on it.
+on the journal being present until a human or `rl data transaction` acts on it. A Claude Code
+`fork-checkpoint` is the exception: see its
+[private journal](../tech/session-portability.md#private-journal-and-recovery).
 
 ## Final pairwise conversion sweep
 

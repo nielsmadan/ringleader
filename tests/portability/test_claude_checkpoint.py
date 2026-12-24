@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 from ringleader.cli import main
+from ringleader.config import Config, save_config
+from ringleader.paths import error_log_path
 from ringleader.portability import checkpoint, claude_checkpoint, operations, pi_checkpoint
 from ringleader.portability.capabilities import RunRequest, RunResult
 from ringleader.portability.native import jsonl, records
@@ -241,6 +243,8 @@ def test_fork_keeps_the_conversation_and_leaves_no_copy(world: World, fork: Call
     )
     assert rows[-1]["customTitle"] == f"Fork of {SOURCE_ID}"
     assert world.leaks(child) == []
+    kept_records = sorted(path.name for path in (world.journal / OPERATION).iterdir())
+    assert kept_records == ["journal.json", "receipt.json"]
     assert world.source.read_bytes() == source
     assert child.stat().st_mode & 0o777 == 0o600
     assert fork() == {**result, "status": "already_created"}
@@ -376,6 +380,30 @@ def test_unknown_records_are_skipped_and_reported_without_their_names(
     assert "unrecognized_records" in result["omitted_setup"]
     assert result["hidden_context"] == [{"kind": "attachment:unrecognized", "count": 1}]
     assert "SRC_NEW" not in world.children()[0].read_text()
+
+
+def test_an_unnamed_system_record_outside_the_conversation_is_skipped(
+    world: World, fork: Call
+) -> None:
+    rows = _rows()
+    stray = {
+        "type": "system",
+        "uuid": "99999999-9999-4999-8999-999999999999",
+        "parentUuid": None,
+        "sessionId": SOURCE_ID,
+        "timestamp": rows[-1]["timestamp"],
+    }
+    world.seal(jsonl([*rows[:-1], stray, rows[-1]]))
+    result = fork()
+    assert result["status"] == "created"
+    assert "unrecognized_records" in result["omitted_setup"]
+
+
+def test_reports_a_missing_claude(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claude_checkpoint.shutil, "which", lambda _: None)
+    assert refuse("unsupported_writer")["error"]["message"] == "Claude Code is not on PATH"
 
 
 def test_refuses_another_sessions_rows(world: World, refuse: Call) -> None:
@@ -591,6 +619,21 @@ def test_errors_never_store_their_message(
         result = refuse("publication_failed")
     assert "ValueError at " in result["error"]["message"]
     assert OperationStore(world.journal).load(OPERATION).last_error == "ValueError"
+
+
+def test_the_error_log_stays_free_of_content(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_config(Config(debug=True))
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:registry:action", RuntimeError)
+        refuse("publication_failed")
+    rows = _rows()
+    rows[2]["type"] = "SRC_unknown"
+    world.seal(jsonl(rows))
+    refuse("unsupported_history")
+    log = error_log_path()
+    assert CONTENT not in (log.read_text() if log.exists() else "")
 
 
 def test_an_undeletable_copy_is_reported_and_deleted_later(

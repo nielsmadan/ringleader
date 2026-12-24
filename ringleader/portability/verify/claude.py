@@ -14,6 +14,7 @@ from ..claude_checkpoint import executable_identity
 from ..compare import compare
 from ..model import Conversation, Identity, PreservationError
 from ..versions import parse_version
+from .claude_fork import verify_checkpoint_fork
 from .common import (
     HarnessResult,
     VerificationFailed,
@@ -532,6 +533,13 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         native_case(original, compact, executable, workdir / f"case-{int(compact)}")
     preserved_case(executable, workdir / "preserved")
     attachment_case(executable, workdir / "attachments")
+    proven, warning = None, None
+    # a failure here withholds fork-checkpoint only, never ordinary conversion
+    try:
+        verify_checkpoint_fork(executable, workdir / "fork", version, installation)
+        proven = installation
+    except (PreservationError, OSError, LookupError, ValueError, subprocess.SubprocessError) as exc:
+        warning = f"fork-checkpoint stays refused, its check did not pass: {exc}"
     require_equal(executable_identity(executable), installation, "unchanged Claude executable")
     return HarnessResult(
         version,
@@ -540,6 +548,14 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         "compaction with hidden context and parallel calls vs its conversion; stored and "
         "templated attachments after compaction, non-bare, vs its conversion); ordered "
         "roles/text, instructions, tool names/arguments/pairing/error flags, image bytes; "
-        "launch argv. No external inference.",
-        installation=installation,
+        "launch argv. No external inference."
+        + (
+            " Detached checkpoint fork: natively written source with tools, reasoning, compaction"
+            " and hidden messages, cut before a later turn; retry, two resumes with their own"
+            " notices, a new turn and a compaction."
+            if proven
+            else ""
+        ),
+        installation=proven,
+        warning=warning,
     )

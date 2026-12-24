@@ -8,6 +8,7 @@ import subprocess
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -109,8 +110,9 @@ def _omitted(row: dict[str, Any]) -> Iterator[str]:
     elif kind == "attachment":
         yield from _omitted_attachment(row)
     elif kind == "system":
-        if row.get("subtype") not in CONVERTED_SYSTEM:
-            yield "session_records" if row["subtype"] in SYSTEM_DROPPED else "unrecognized_records"
+        subtype = row.get("subtype")
+        if subtype not in CONVERTED_SYSTEM:
+            yield "session_records" if subtype in SYSTEM_DROPPED else "unrecognized_records"
     elif kind.startswith("api-request"):
         yield "request_records"
     elif kind in IGNORED:
@@ -193,13 +195,13 @@ def _seal(executable: str) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _installed() -> str | None:
-    found = shutil.which("claude")
+def _installed(executable: str | None = None) -> str | None:
+    found = executable or shutil.which("claude")
     return str(Path(found).resolve()) if found else None
 
 
-def installation() -> Installation | None:
-    executable = _installed()
+def installation(named: str | None = None) -> Installation | None:
+    executable = _installed(named)
     if executable is None:
         return None
     seal = _seal(executable)
@@ -225,9 +227,11 @@ class CheckpointWriter(ClaudeAdapter):
         installed: Installation,
         records: tuple[VerificationRecord, ...],
         request: CheckpointRequest,
+        named: str | None = None,
     ) -> None:
         super().__init__(installed.executable, records)
         self.installed = installed
+        self.named = named
         self.provider = request.destination_provider
         self.model = request.destination_model
 
@@ -240,7 +244,10 @@ class CheckpointWriter(ClaudeAdapter):
 
     def _require_unchanged(self) -> None:
         installed = self.installed
-        if _installed() != installed.executable or _seal(installed.executable) != installed.seal:
+        if (
+            _installed(self.named) != installed.executable
+            or _seal(installed.executable) != installed.seal
+        ):
             raise CheckpointRefusal("writer_changed", "The Claude Code installation changed")
 
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
@@ -276,7 +283,9 @@ def _unverified() -> CheckpointRefusal:
     )
 
 
-def _adapter(request: CheckpointRequest, _: PrivateProjection) -> Adapter:
+def _adapter(
+    request: CheckpointRequest, _: PrivateProjection, *, executable: str | None = None
+) -> Adapter:
     try:
         project_slug(request.destination_cwd)
     except PreservationError:
@@ -284,7 +293,7 @@ def _adapter(request: CheckpointRequest, _: PrivateProjection) -> Adapter:
             "unsafe_path", "The destination directory's path is too long for Claude Code"
         ) from None
     try:
-        installed = installation()
+        installed = installation(executable)
         records = tuple(
             item
             for item in load_verified(request.verified)
@@ -296,9 +305,11 @@ def _adapter(request: CheckpointRequest, _: PrivateProjection) -> Adapter:
         raise CheckpointRefusal(
             "unsupported_writer", "Could not read the Claude Code installation or its verification"
         ) from None
-    if installed is None or not records:
+    if installed is None:
+        raise CheckpointRefusal("unsupported_writer", "Claude Code is not on PATH")
+    if not records:
         raise _unverified()
-    writer = CheckpointWriter(installed, records, request)
+    writer = CheckpointWriter(installed, records, request, executable)
     return Adapter(AGENT, writer, writer)
 
 
@@ -316,7 +327,8 @@ HARNESS = CheckpointHarness(
 )
 
 
-def fork_checkpoint(request: CheckpointRequest) -> CheckpointResult:
+def fork_checkpoint(request: CheckpointRequest, executable: str | None = None) -> CheckpointResult:
     if request.source_agent not in ("claude", AGENT):
         raise CheckpointRefusal("unsupported_harness", "Only Claude Code is supported")
-    return publish_checkpoint(request, HARNESS, ProbeRunner())
+    harness = replace(HARNESS, adapter=partial(_adapter, executable=executable))
+    return publish_checkpoint(request, harness, ProbeRunner())

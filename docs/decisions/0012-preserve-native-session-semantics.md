@@ -59,5 +59,11 @@ current one. A plain convert still publishes in the source's recorded workspace,
 existing session is still `rl session relocate`'s job, not conversion's. The target's cwd has
 one channel: the service replaces `target_roots.cwd` with the workspace, or the source cwd.
 
+*Amended 2026-12-25:* a fork from a sealed checkpoint may use a private journal. A working
+session can hold anything a tool printed, and such forks run unattended and often, so the
+journal keeps the converted copy only until publication is confirmed and then only a receipt of
+IDs, digests and paths. Recovery then rests on the published file's inode and digest. The caller
+can discard an unfinished operation by its ID. Ordinary conversions keep their full copies.
+
 Current contracts live in [session portability internals](../tech/session-portability.md)
 and [registry concurrency](../tech/registry.md#concurrent-mutations).

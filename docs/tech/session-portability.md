@@ -62,9 +62,9 @@ header. This avoids charging historical tokens to the child; zeros do not mean t
 original turns cost nothing. Source usage and response metadata are not copied.
 Branches, compaction, tools, images, thinking content, signed text, arbitrary system
 messages, unfamiliar records and incomplete turns refuse. The sealed source stays byte-for-byte intact;
-neither its raw native records nor omitted setup are copied to the journal. Claude
-Code and other Pi writer versions are unsupported by this command; Codex has
-[its own writer](#detached-codex-checkpoint-handoff).
+neither its raw native records nor omitted setup are copied to the journal. Other
+Pi writer versions are unsupported by this command; [Codex](#detached-codex-checkpoint-handoff)
+and [Claude Code](#detached-claude-code-checkpoint-handoff) have their own writers.
 
 Success (exit 0) is one JSON object with `version: 1`, `status: "created"` or
 `"already_created"`, `operation_id`, `harness: "pi"`, `session_id`,
@@ -143,6 +143,122 @@ while the rollout is still the published bytes. Resuming a half-published child
 instead records the configured default model and appends to it, after which the
 operation can no longer succeed. As with Pi, a retry after the child has run turns
 returns `operation_conflict`.
+
+## Detached Claude Code checkpoint handoff
+
+`rl session fork-checkpoint --source-agent claude` takes the same flags, refusal shape,
+path rules and retry key as the [Pi handoff](#detached-pi-checkpoint-handoff). Unlike the
+other two it carries a full working session, with tool calls and results, images and
+compactions, because it reads and writes through the ordinary Claude adapter and
+`ConversionService`. `claude_checkpoint.py` adds only the rules for the sealed copy, the
+destination model and the installed executable.
+
+```sh
+rl doctor --verify-conversion claude --verified "$verification_file"
+rl session fork-checkpoint \
+  --source-home "$detached_staging" --source-file completed-a.jsonl \
+  --source-agent claude --source-id "$native_uuid" --source-sha256 "$checkpoint_sha256" \
+  --destination-home "$claude_config_dir" --destination-cwd "$workspace" \
+  --destination-provider anthropic --destination-model "$model_id" \
+  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
+```
+
+**Claude must be verified again after every update.** The record binds the SHA-256 of the
+`claude` executable on `PATH`, so an updated Claude refuses with `unsupported_writer` until
+`rl doctor --verify-conversion claude` has passed for it. The same holds after a Ringleader
+build that changes the conversion code. There is no fixed version. The check writes a real
+session offline with a tool, reasoning, a compaction and hidden messages, forks it, resumes
+the fork and compacts it. If only that case fails, conversion stays verified, `rl doctor`
+prints why, and this command refuses.
+
+### Input
+
+- The copy holds the transcript's unedited bytes from offset 0 through the newline of the
+  last row of a completed turn. That row is an `assistant` row of the main session with
+  `stop_reason` `end_turn` and answer text. Anything else refuses with `unfinished_turn`.
+  Claude writes `end_turn` on the row of every block of its final answer, so a cut between
+  two text blocks cannot be detected; the producer must choose the last one.
+- The file mode is exactly 0400 and the size at most 128 MiB. No staging path component may
+  be `.claude` or `projects`.
+- The provider is `anthropic`: Claude takes its provider from the environment, not from the
+  transcript. The model is an exact ID starting with `claude-`, optionally ending in `[1m]`.
+  Aliases such as `opus` refuse because their meaning changes.
+- Content the Claude reader refuses in an ordinary conversion refuses here with
+  `unsupported_history`. That includes a `content-replacement` row that replaces something
+  and a failed tool result that holds an image.
+
+### Result
+
+The fields are those of the Pi handoff with `harness: "claude-code"`, plus
+`hidden_context`. The new session's title is `Fork of <source UUID>`.
+
+- `omitted_setup` names what was left out: `reasoning`, `system_prompt`, `request_records`,
+  `generated_context` (reminders Claude writes again itself), `subagent_messages`,
+  `file_history`, `session_settings`, `session_records`, `title` and `unrecognized_records`.
+  `system_prompt` is always listed: the fork never holds the source's recorded prompt.
+- `hidden_context` lists the hidden harness messages that were kept, as `kind` and `count`.
+  Nothing is filtered by its text. A kind whose name does not look like an identifier is
+  listed as `unrecognized`.
+
+### Launch
+
+```sh
+cd "$cwd" && CLAUDE_CONFIG_DIR="$destination_home" claude --resume "$session_id" \
+  --model "$destination_model" --system-prompt-snapshot off --append-system-prompt "$notice"
+```
+
+Pass all of these on **every** launch and resume, not only the first:
+
+- `--append-system-prompt`: text such as "you are a fork" is not part of the transcript.
+  With snapshots off, each request carries the notice of the launch that sends it, before
+  and after a compaction. A launch without the notice sends none.
+- `--system-prompt-snapshot off`: with snapshots on, Claude keeps sending the text of the
+  first resume until a compaction and then records whatever the current launch passed. If
+  that launch passed no notice, it is lost, and later launches did not restore it.
+- `--model`: Claude does not check the name before it calls the API, so the launcher must.
+  The last answer carries the destination model as a fallback, but Claude silently replaces
+  an unknown fallback with its default.
+
+### Private journal and recovery
+
+Session content can hold anything a tool printed, so this fork uses
+`PrivateConversionService` (`private.py`), which any checkpoint writer can use by returning
+a `PrivateProjection`. Ordinary conversions keep their full copy in the journal as before.
+
+- `journal.json` and `receipt.json` hold IDs, digests, sizes, paths and kinds. They are
+  written before any content.
+- `artifacts.json` holds the converted session, never the raw source. It is deleted once
+  the published file has been checked by inode, size and digest. `created` is returned
+  only after that.
+- Refusals name an error type and a function in our code, never the message of the
+  underlying error, which may quote the session. `last_error` holds the type only.
+
+A repeated command finishes an interrupted fork and returns `already_created`. If the copy
+was not yet stored it converts again. A repeat may use a new sealed copy of the same bytes.
+Once Claude has added to the child, a repeat returns `operation_conflict`.
+
+Further refusal codes: `cleanup_failed` means that the session exists but its private copy
+could not be deleted; fix access to the folder, then repeat the command or discard.
+`operation_discarded` means that the ID was discarded.
+
+`rl session fork-checkpoint-discard --operations PATH --operation-id HEX32` ends an
+operation:
+
+| State | Result |
+|---|---|
+| never started, or not published | `discarded`; the private copy is deleted and the ID blocked |
+| session visible but unfinished | `discarded`; the session stays, its ID and path are returned |
+| finished | `already_created` with the fork's receipt; the session stays |
+| repeated | `already_discarded` |
+| ordinary, Pi or Codex operation | refused with `operation_conflict` |
+
+The operations directory must exist. `unverified_files` lists private files beside the
+session that the journal cannot prove to be its own; they are left alone. A crash at the
+moment such a file is created can leave one, and it is then empty. `discard_failed` means:
+repeat the command. `rl data transaction resume` and `rollback` refuse these operations.
+
+On a Mac Studio, a synthetic 127 MiB session with 15 compactions forked in about 11 s with
+a peak of 1.0 GiB of memory.
 
 ## Self-verification
 

@@ -54,6 +54,7 @@ _AGENT_FILES: dict[str, frozenset[str]] = {
             "pi.py",
             "private.py",
             "verify/claude.py",
+            "verify/claude_fork.py",
         }
     ),
     "codex": frozenset(

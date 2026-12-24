@@ -437,6 +437,7 @@ def publish_checkpoint[P: Projection](
         raise
     except (ValueError, OverflowError, RecursionError) as exc:
         raise harness.refuse_history() from exc
+    del data
     roots = NativeRoots(home, home, cwd, state / "config", state / "cache")
     adapters = AdapterRegistry()
     adapters.register(harness.adapter(request, projection))
