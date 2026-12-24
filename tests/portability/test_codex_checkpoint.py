@@ -13,7 +13,12 @@ from typing import Any, cast
 import pytest
 from ringleader.cli import main
 from ringleader.portability import codex_checkpoint
-from ringleader.portability.capabilities import AdapterRegistry, RunRequest, RunResult
+from ringleader.portability.capabilities import (
+    AdapterRegistry,
+    NativeStage,
+    RunRequest,
+    RunResult,
+)
 from ringleader.portability.checkpoint import CheckpointRequest
 from ringleader.portability.codex import CodexAdapter
 from ringleader.portability.codex_state import inspect_database
@@ -634,6 +639,74 @@ def test_a_row_deleted_after_registration_is_not_recreated(
     assert world.threads() == []
 
 
+def test_row_deleted_between_the_status_reads_refuses_in_json(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _interrupt(world, monkeypatch, capsys, "before:registry:action")
+    status = CodexAdapter.registration_status
+
+    def deleting(adapter: CodexAdapter, stage: NativeStage) -> str:
+        result = status(adapter, stage)
+        world.database("DELETE FROM threads")
+        return result
+
+    monkeypatch.setattr(CodexAdapter, "registration_status", deleting)
+    assert "absent target" in _refuse(world, capsys, "publication_failed")
+    assert world.threads() == []
+
+
+UNCLAIMABLE: dict[str, Callable[[World, Path], object]] = {
+    "file-bytes": lambda _, child: child.write_bytes(child.read_bytes() + b"{}\n"),
+    "model-set": lambda world, _: world.database("UPDATE threads SET model=?", MODEL),
+    "other-path": lambda world, child: world.database(
+        "UPDATE threads SET rollout_path=?", str(child.with_name("other.jsonl"))
+    ),
+    "archived": lambda world, _: world.database("UPDATE threads SET archived=1"),
+    "other-cwd": lambda world, _: world.database("UPDATE threads SET cwd=?", str(world.root)),
+    "other-source": lambda world, _: world.database("UPDATE threads SET source='mcp'"),
+    "other-creation": lambda world, _: world.database("UPDATE threads SET created_at=created_at+1"),
+    "no-row": lambda world, _: world.database("DELETE FROM threads"),
+}
+
+
+@pytest.mark.parametrize("difference", UNCLAIMABLE)
+def test_only_an_untouched_row_for_the_untouched_child_is_unclaimed(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    difference: str,
+) -> None:
+    _interrupt(world, monkeypatch, capsys, "after:file:0:action")
+    _index_like_codex(world)
+    [child] = world.child_paths()
+    [record] = load_verified(world.verified)
+    writer = codex_checkpoint.CheckpointWriter(str(world.executable), record, _request(world))
+    stage = _staged(world)
+    with closing(writer._connect(stage, "ro")) as connection:
+        assert writer._unclaimed(stage, connection)
+        UNCLAIMABLE[difference](world, child)
+        assert not writer._unclaimed(stage, connection)
+
+
+def test_database_recovery_does_not_register_a_child_it_no_longer_owns(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _interrupt(world, monkeypatch, capsys, "after:database:intent")
+    [child] = world.child_paths()
+    database = ConversionService._database
+
+    def replaced(service: ConversionService, *args: Any, **kwargs: Any) -> Operation:
+        # same bytes in a new inode, after the earlier file checks have passed
+        data = child.read_bytes()
+        child.rename(child.with_suffix(".moved"))
+        child.write_bytes(data)
+        return database(service, *args, **kwargs)
+
+    monkeypatch.setattr(ConversionService, "_database", replaced)
+    assert "absent target" in _refuse(world, capsys, "publication_failed")
+    assert world.threads() == []
+
+
 def test_locked_destination_database_refuses_in_json(
     world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -646,11 +719,20 @@ def test_locked_destination_database_refuses_in_json(
     assert _call(world.args(), capsys)["status"] == "already_created"
 
 
-def test_concurrent_retries_publish_one_child(world: World) -> None:
+def _request(world: World) -> CheckpointRequest:
     fields: dict[str, Any] = world.fields()
     for name in ("source_home", "destination_home", "destination_cwd", "verified", "operations"):
         fields[name] = Path(fields[name])
-    request = CheckpointRequest(**fields)
+    return CheckpointRequest(**fields)
+
+
+def _staged(world: World) -> NativeStage:
+    store = OperationStore(world.journal)
+    return store.artifacts(store.load(OPERATION)).stage.native()
+
+
+def test_concurrent_retries_publish_one_child(world: World) -> None:
+    request = _request(world)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(codex_checkpoint.fork_checkpoint, (request, request)))
     assert {result.status for result in results} == {"created", "already_created"}

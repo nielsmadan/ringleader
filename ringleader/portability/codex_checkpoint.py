@@ -343,15 +343,15 @@ class CheckpointWriter(CodexAdapter):
             if status != "owned":
                 return status
             with closing(self._connect(stage, "ro")) as connection:
-                model, provider = connection.execute(
+                row = connection.execute(
                     "SELECT model,model_provider FROM threads WHERE id=?",
                     (stage.identity.native_id,),
                 ).fetchone()
-                if model is None and self._unclaimed(stage, connection):
+                if row is None or (row[0] is None and self._unclaimed(stage, connection)):
                     return "absent"
         except sqlite3.Error as exc:
             raise PreservationError(f"Codex registration check failed: {exc}") from exc
-        return "owned" if (model, provider) == (self.model, self.provider) else "conflict"
+        return "owned" if row == (self.model, self.provider) else "conflict"
 
     def register_stage(self, stage: NativeStage, *, recover: bool = False) -> bool:
         if recover and self._claim(stage):
