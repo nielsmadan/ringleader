@@ -17,14 +17,24 @@ from . import harvests, registry, stateio
 from .gitinfo import resolve_git_project
 from .memory_types import HarvestOrigin, MemoryOrigin, SessionOrigin, origin_fields, parse_origin
 from .paths import publish_receipts_dir
-from .publish_git import memory_instruction_targets, require_clean_base, verify_published_commit
+from .publish_git import (
+    COMMIT_SUBJECT,
+    Landing,
+    PublishGitError,
+    find_landing,
+    find_prepared_commit,
+    memory_instruction_targets,
+    require_clean_base,
+    verify_published_commit,
+)
 from .stateio import atomic_write_text, publish_lock
 
 MAX_ITEMS = 100
 MAX_BYTES = 131072
 
 Outcome = Literal["changed", "no-change"]
-ReceiptState = Literal["begun", "prepared", "finishing"]
+ReceiptState = Literal["begun", "prepared", "committed", "finishing"]
+_STATES = frozenset({"begun", "prepared", "committed", "finishing"})
 
 
 @dataclass(frozen=True)
@@ -43,6 +53,15 @@ class ReceiptItem:
 
 
 @dataclass(frozen=True)
+class WorktreeClaim:
+    repository: str
+    git_dir: str
+    target: str
+    subject: str = COMMIT_SUBJECT
+    checks: tuple[tuple[str, ...], ...] = ()
+
+
+@dataclass(frozen=True)
 class PublishReceipt:
     receipt_id: str
     repo_key: str
@@ -57,6 +76,7 @@ class PublishReceipt:
     changed_paths: tuple[str, ...]
     commit: str | None
     created_at: str
+    worktree: WorktreeClaim | None = None
 
 
 @dataclass(frozen=True)
@@ -71,10 +91,21 @@ class ConsumeResult:
     consumed: int
     session_ids: tuple[str, ...]
     memory_ids: tuple[str, ...] = ()
+    landing: Landing | None = None
 
 
 class PublishStateError(RuntimeError):
     pass
+
+
+class PublicationOpen(PublishStateError):
+    pass
+
+
+class LiveSessions(PublishStateError):
+    def __init__(self, session_ids: Sequence[str]) -> None:
+        super().__init__(f"archive live session before consuming: {session_ids[0]}")
+        self.session_ids = tuple(session_ids)
 
 
 _OID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?\Z")
@@ -94,6 +125,7 @@ _RECEIPT_KEYS = {
     "createdAt",
 }
 _ITEM_KEYS = {"harvestId", "digest", "token", "relativePath"}
+_WORKTREE_KEYS = {"repository", "gitDir", "target", "subject", "checks"}
 
 
 def _receipt_path(receipt_id: str) -> Path:
@@ -172,6 +204,38 @@ def _parse_item(data: object) -> ReceiptItem:
     )
 
 
+def _parse_worktree(data: object) -> WorktreeClaim:
+    if not isinstance(data, dict) or set(data) != _WORKTREE_KEYS:
+        raise PublishStateError("invalid receipt worktree")
+    checks = data["checks"]
+    if not isinstance(checks, list) or any(
+        not isinstance(check, list)
+        or not check
+        or any(not isinstance(argument, str) for argument in check)
+        for check in checks
+    ):
+        raise PublishStateError("invalid receipt checks")
+    return WorktreeClaim(
+        repository=_require_string(data, "repository"),
+        git_dir=_require_string(data, "gitDir"),
+        target=_require_string(data, "target"),
+        subject=_require_string(data, "subject"),
+        checks=tuple(tuple(check) for check in checks),
+    )
+
+
+def _validate_worktree(receipt: PublishReceipt) -> None:
+    claim = receipt.worktree
+    if claim is None:
+        if receipt.state == "committed":
+            raise PublishStateError("only a worktree receipt can be committed")
+        return
+    if not claim.target.startswith("refs/") or claim.target == receipt.branch:
+        raise PublishStateError("invalid receipt target")
+    if any(isinstance(item.origin, MemoryOrigin) for item in receipt.items):
+        raise PublishStateError("a worktree receipt holds session harvests only")
+
+
 def _validate_static_receipt(receipt: PublishReceipt) -> None:
     try:
         valid_id = uuid.UUID(hex=receipt.receipt_id).hex == receipt.receipt_id
@@ -191,8 +255,9 @@ def _validate_static_receipt(receipt: PublishReceipt) -> None:
         raise PublishStateError("duplicate item tokens")
     if len({item.relative_path for item in receipt.items}) != len(receipt.items):
         raise PublishStateError("duplicate receipt item relativePath")
-    if receipt.state not in {"begun", "prepared", "finishing"}:
+    if receipt.state not in _STATES:
         raise PublishStateError("invalid receipt state")
+    _validate_worktree(receipt)
     if receipt.state != "finishing" and any(item.publication_owner for item in receipt.items):
         raise PublishStateError("memory publication owner requires a finishing receipt")
     if receipt.outcome not in {None, "changed", "no-change"}:
@@ -231,13 +296,15 @@ def _validate_receipt(receipt: PublishReceipt) -> None:
             raise PublishStateError("illegal prepared receipt state")
     elif receipt.outcome == "changed":
         if not _is_oid(receipt.commit):
-            raise PublishStateError("finishing changed receipt requires a commit")
+            raise PublishStateError(f"{receipt.state} changed receipt requires a commit")
+    elif receipt.state == "committed":
+        raise PublishStateError("illegal committed receipt state")
     elif receipt.commit is not None:
         raise PublishStateError("finishing no-change receipt cannot have a commit")
 
 
 def _receipt_from_data(data: object) -> PublishReceipt:
-    if not isinstance(data, dict) or set(data) != _RECEIPT_KEYS:
+    if not isinstance(data, dict) or set(data) - {"worktree"} != _RECEIPT_KEYS:
         raise PublishStateError("unknown keys or invalid receipt schema")
     raw_items = data.get("items")
     raw_paths = data.get("changedPaths")
@@ -247,7 +314,7 @@ def _receipt_from_data(data: object) -> PublishReceipt:
     outcome = data.get("outcome")
     expected_tree = data.get("expectedTree")
     commit = data.get("commit")
-    if state not in {"begun", "prepared", "finishing"}:
+    if state not in _STATES:
         raise PublishStateError("invalid receipt state")
     if outcome not in {None, "changed", "no-change"}:
         raise PublishStateError("invalid outcome")
@@ -269,9 +336,20 @@ def _receipt_from_data(data: object) -> PublishReceipt:
         changed_paths=tuple(raw_paths),
         commit=commit,
         created_at=_require_string(data, "createdAt"),
+        worktree=_parse_worktree(data["worktree"]) if "worktree" in data else None,
     )
     _validate_receipt(receipt)
     return receipt
+
+
+def _worktree_data(claim: WorktreeClaim, *, private: bool) -> dict[str, object]:
+    return {
+        "repository": claim.repository,
+        "gitDir": claim.git_dir,
+        "target": claim.target,
+        "subject": claim.subject,
+        **({"checks": [list(check) for check in claim.checks]} if private else {}),
+    }
 
 
 def receipt_data(receipt: PublishReceipt, *, private: bool = False) -> dict[str, object]:
@@ -308,6 +386,11 @@ def receipt_data(receipt: PublishReceipt, *, private: bool = False) -> dict[str,
         "changedPaths": list(receipt.changed_paths),
         "commit": receipt.commit,
         "createdAt": receipt.created_at,
+        **(
+            {"worktree": _worktree_data(receipt.worktree, private=private)}
+            if receipt.worktree
+            else {}
+        ),
     }
 
 
@@ -348,7 +431,7 @@ def _load_receipt_unlocked(receipt_id: str) -> PublishReceipt:
     return receipt
 
 
-def _new_receipt(
+def _new_receipt(  # noqa: PLR0913
     *,
     repo_key: str,
     checkout: str,
@@ -356,6 +439,7 @@ def _new_receipt(
     base_commit: str,
     registry_path: str,
     selected: Sequence[harvests.Harvest],
+    worktree: WorktreeClaim | None,
 ) -> PublishReceipt:
     try:
         items = tuple(
@@ -387,6 +471,7 @@ def _new_receipt(
         changed_paths=(),
         commit=None,
         created_at=datetime.now(UTC).isoformat(),
+        worktree=worktree,
     )
     _validate_receipt(receipt)
     return receipt
@@ -516,6 +601,7 @@ def begin_publish(  # noqa: PLR0913
     registry_path: str,
     tokens: Sequence[str],
     bundle_path: Path,
+    worktree: WorktreeClaim | None = None,
 ) -> PublishReceipt:
     canonical_checkout = str(Path(checkout).resolve())
     if bundle_path.resolve().is_relative_to(Path(canonical_checkout)):
@@ -531,7 +617,11 @@ def begin_publish(  # noqa: PLR0913
         if missing:
             raise PublishStateError(f"unknown or changed item: {missing[0]}")
         selected = [by_token[token] for token in tokens]
-        if not repo_key or not selected or any(item.repo_key != repo_key for item in selected):
+        if (
+            not repo_key
+            or not selected
+            or (worktree is None and any(item.repo_key != repo_key for item in selected))
+        ):
             raise PublishStateError("items do not form one repository group")
         if any(
             isinstance(item.origin, MemoryOrigin) and item.folder_path != canonical_checkout
@@ -559,7 +649,10 @@ def begin_publish(  # noqa: PLR0913
             for item in claims
         ):
             raise PublishStateError("item is already claimed")
-        if any(receipt.checkout == canonical_checkout for receipt in receipts):
+        if any(
+            receipt.checkout == canonical_checkout and receipt.state != "committed"
+            for receipt in receipts
+        ):
             raise PublishStateError("checkout already has a publish receipt")
         receipt = _new_receipt(
             repo_key=repo_key,
@@ -568,6 +661,7 @@ def begin_publish(  # noqa: PLR0913
             base_commit=base_commit,
             registry_path=str(Path(registry_path).resolve()),
             selected=selected,
+            worktree=worktree,
         )
         bundle = _render_bundle(selected, Path(canonical_checkout))
         _save_receipt_unlocked(receipt)
@@ -592,7 +686,8 @@ def prepare_publish(
 ) -> PublishReceipt:
     with publish_lock():
         receipt = load_receipt(receipt_id)
-        if receipt.state != "begun":
+        retry = receipt.worktree is not None and receipt.state == "prepared"
+        if receipt.state != "begun" and not retry:
             raise PublishStateError("only begun receipts can be prepared")
         paths = tuple(changed_paths)
         if outcome == "changed":
@@ -620,6 +715,53 @@ def abandon_receipt(receipt_id: str) -> None:
         if receipt.state != "begun":
             raise PublishStateError("only begun receipts can be abandoned")
         _remove_receipt_unlocked(receipt.receipt_id)
+
+
+def load_worktree_receipt(receipt_id: str) -> tuple[PublishReceipt, WorktreeClaim]:
+    receipt = load_receipt(receipt_id)
+    if receipt.worktree is None:
+        raise PublishStateError("receipt does not belong to a worktree publication")
+    return receipt, receipt.worktree
+
+
+def record_commit(receipt_id: str, commit: str) -> PublishReceipt:
+    with publish_lock():
+        receipt, _ = load_worktree_receipt(receipt_id)
+        if receipt.state == "committed" and receipt.commit == commit:
+            return receipt
+        if receipt.state != "prepared" or receipt.outcome != "changed":
+            raise PublishStateError("only a prepared change can record a commit")
+        verify_published_commit(receipt, commit)
+        updated = replace(receipt, state="committed", commit=commit)
+        _save_receipt_unlocked(updated)
+        return updated
+
+
+def _is_intact(receipt: PublishReceipt) -> bool:
+    try:
+        _reload_receipt_items(receipt, allow_missing=False)
+    except PublishStateError:
+        return False
+    return True
+
+
+def _has_landed(receipt: PublishReceipt) -> bool:
+    try:
+        commit = receipt.commit or find_prepared_commit(receipt)
+        return commit is not None and find_landing(receipt, commit) is not None
+    except PublishGitError:
+        return False
+
+
+def release_worktree_receipt(receipt_id: str) -> PublishReceipt:
+    with publish_lock():
+        receipt, _ = load_worktree_receipt(receipt_id)
+        if receipt.state == "finishing":
+            raise PublishStateError("receipt is already being consumed; settle it")
+        if _is_intact(receipt) and _has_landed(receipt):
+            raise PublishStateError("publication has landed on its target; settle it")
+        _remove_receipt_unlocked(receipt.receipt_id)
+        return receipt
 
 
 def _reload_receipt_items(
@@ -703,16 +845,28 @@ def _validate_consume_argument(receipt: PublishReceipt, commit: str | None) -> N
             raise PublishStateError("no-change outcome does not accept a commit")
     else:
         raise PublishStateError("only prepared receipts can be consumed")
-    if receipt.state == "finishing" and receipt.commit != commit:
-        raise PublishStateError("finishing receipt has a different commit")
+    if receipt.state in {"committed", "finishing"} and receipt.commit != commit:
+        raise PublishStateError(f"{receipt.state} receipt has a different commit")
+    if receipt.worktree and receipt.outcome == "changed" and receipt.state == "prepared":
+        raise PublishStateError("worktree publication has no recorded commit")
 
 
-def _verify_prepared_outcome(receipt: PublishReceipt, commit: str | None) -> None:
-    if receipt.outcome == "changed":
-        assert commit is not None
-        verify_published_commit(receipt, commit)
-    else:
+def _verify_outcome(
+    receipt: PublishReceipt, commit: str | None, merged_as: str | None
+) -> Landing | None:
+    if receipt.state == "finishing":
+        return None
+    if receipt.outcome == "no-change":
         require_clean_base(receipt.checkout, branch=receipt.branch, head=receipt.base_commit)
+        return None
+    assert commit is not None
+    if receipt.worktree is None:
+        verify_published_commit(receipt, commit)
+        return None
+    landing = find_landing(receipt, commit, merged_as=merged_as)
+    if landing is None:
+        raise PublicationOpen(f"publication has not landed on {receipt.worktree.target}")
+    return landing
 
 
 def _require_unpublished_memory(reg: dict[str, Any], items: Sequence[harvests.Harvest]) -> None:
@@ -963,14 +1117,15 @@ def _memory_receipt_owners(
     return groups
 
 
-def consume_publish(receipt_id: str, *, commit: str | None) -> ConsumeResult:
+def consume_publish(
+    receipt_id: str, *, commit: str | None, merged_as: str | None = None
+) -> ConsumeResult:
     with publish_lock():
         receipt = _load_receipt_unlocked(receipt_id)
-        if receipt.state not in {"prepared", "finishing"}:
+        if receipt.state == "begun":
             raise PublishStateError("only prepared receipts can be consumed")
         _validate_consume_argument(receipt, commit)
-        if receipt.state == "prepared":
-            _verify_prepared_outcome(receipt, commit)
+        landing = _verify_outcome(receipt, commit, merged_as)
         snapshot = harvests.snapshot_harvests()
         _validate_memory_receipt_items(receipt, snapshot)
         selected = _reload_receipt_items(receipt, allow_missing=receipt.state == "finishing")
@@ -990,7 +1145,7 @@ def consume_publish(receipt_id: str, *, commit: str | None) -> ConsumeResult:
             and not remaining_keys[registry.identity(thread)]
         )
         if stranded:
-            raise PublishStateError(f"archive live session before consuming: {stranded[0]}")
+            raise LiveSessions(stranded)
         finishing = replace(receipt, state="finishing", commit=commit)
         groups = _memory_receipt_owners(receipt, selected)
         bound = {item.harvest_id: item for group in groups.values() for item in group}
@@ -1047,4 +1202,5 @@ def consume_publish(receipt_id: str, *, commit: str | None) -> ConsumeResult:
                     }
                 )
             ),
+            landing=landing,
         )

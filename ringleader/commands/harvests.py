@@ -127,6 +127,8 @@ def _cmd_prepare(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     receipt = load_receipt(args.receipt_id)
     if args.outcome == "changed":
+        if receipt.worktree is not None:
+            raise PublishStateError("use rl harvests worktree commit for a worktree publication")
         if args.tree is None or args.paths_file is None:
             raise PublishStateError("changed outcome requires --tree and --paths-file")
         paths = read_report_paths(Path(args.paths_file))
@@ -198,6 +200,12 @@ def _cmd_recover(argv: list[str]) -> int:
     )
 
 
+def _cmd_worktree(argv: list[str]) -> int:
+    from .harvests_worktree import cmd_worktree  # noqa: PLC0415 -- keeps plain harvest reads light
+
+    return cmd_worktree(argv)
+
+
 _ACTIONS: dict[str, Callable[[list[str]], int]] = {
     "snapshot": _cmd_snapshot,
     "assign": _cmd_assign,
@@ -206,8 +214,12 @@ _ACTIONS: dict[str, Callable[[list[str]], int]] = {
     "consume": _cmd_consume,
     "abandon": _cmd_abandon,
     "recover": _cmd_recover,
+    "worktree": _cmd_worktree,
 }
-SUBCOMMANDS: tuple[str, ...] = tuple(_ACTIONS)
+SUBCOMMANDS: tuple[str, ...] = (
+    *_ACTIONS,
+    *(f"worktree {name}" for name in ("begin", "commit", "settle", "release")),
+)
 
 
 def _cmd_list(argv: list[str]) -> int:
@@ -216,6 +228,12 @@ def _cmd_list(argv: list[str]) -> int:
     ap.add_argument("--registry", type=Path, default=default_registry())
     args = ap.parse_args(argv)
     rows = store.pending_snapshot(args.registry).items
+    in_review = {
+        item.token: receipt.branch.removeprefix("refs/heads/")
+        for receipt in list_receipts()[0]
+        if receipt.state == "committed"
+        for item in receipt.items
+    }
     if args.json:
         json.dump(
             [
@@ -242,6 +260,8 @@ def _cmd_list(argv: list[str]) -> int:
         preview = " ".join(h.content.split())[:80]
         print(f"{h.name or h.origin_id}  [{h.repo_url or h.folder_path or '?'}]")
         print(f"  {h.folder_path or ''}  — {preview}")
+        if branch := in_review.get(h.token):
+            print(f"  waiting for branch {branch} to land")
     print(f"\n{len(rows)} harvest(s)")
     return 0
 

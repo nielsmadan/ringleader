@@ -2,6 +2,7 @@
 
 `harvests.py`, `publish_state.py` and `publish_git.py` take approved knowledge from
 sessions and native memory entries through publication into a repository.
+`publish_worktree.py` and `publish_checks.py` do it unattended, on a branch in a worktree.
 
 ## Purpose
 
@@ -106,12 +107,63 @@ matters, and the guards refuse to proceed when:
   prevents verification. An external process can still change filesystem links
   between checks. See the [publishing protocol](../../skills/ringleader-publish/references/protocol.md#begin-and-adapter).
 
+### Worktree publications
+
+`publish_worktree.py` runs a publication that nobody watches, behind `rl harvests worktree`. It
+adds to the receipt and changes nothing for a publication in a checkout.
+
+A worktree receipt has a `worktree` object: the main checkout, the common Git directory, the
+target ref, the commit subject and the caller's checks. History is read through the common
+directory, so everything after the commit works when the worktree is gone. The states are:
+
+```text
+begun -> prepared -> committed -> finishing -> (removed)
+```
+
+| Interrupted | What is left | What ends it |
+|---|---|---|
+| after the claim | `begun`; worktree and branch may be missing | `release`, then begin again |
+| before or while Git commits | `begun` or `prepared`, no commit | `commit` again, or `release` |
+| after Git committed | `prepared`, the commit on the branch | `commit` or `settle` finds it by parent, tree and subject and records it |
+| while harvests are consumed | `finishing` | `settle` resumes; items already removed are skipped |
+
+- **The claim comes before the worktree.** A crash between the two leaves a receipt that `settle`
+  reports. The other order would leave a worktree that nothing knows about.
+- **The branch holds one commit.** `begin` refuses a base that is not contained in the target.
+- **The main checkout is refused as a worktree,** and `rl` runs no command in it that refreshes
+  its index. Git's location variables, which a Git hook sets, are dropped first. A new worktree
+  inside a checkout has to be ignored there.
+- **A published harvest is a landed one.** `publish_git.find_landing` accepts the commit itself, a
+  commit with the same patch, or identical files at the target, in that order. `consume_publish`
+  calls it under the publish lock. See
+  [0020](../decisions/0020-count-a-harvest-as-published-when-it-lands.md).
+- **A consumed harvest needs an archived session,** as in a checkout. `settle` reports the live
+  ones as `blocked`. The only change to a session's registry record is that the consumed queue
+  file leaves its `harvestPath`.
+
+**Checks.** `publish_checks.find_failure` runs the patterns that redact text for compaction, then
+each caller command, without a shell, with the text on stdin. Exit 0 accepts. Another exit refuses
+the text. A command that cannot start, is killed, or runs for more than two minutes counts as
+failed, and both outcomes block. Its output is discarded, because it can quote the secret.
+
+- `begin` checks each harvest's title and body and leaves a refused one out of the bundle, so the
+  report can name it. A check that cannot start stops `begin` before anything is claimed.
+- `commit` checks what the commit adds: its subject, the names of new files, and in each file the
+  lines that were not there before. The text comes from the staged tree, and the commit has to
+  have that tree, so a hook that rewrites a file is refused with `commit-altered`.
+- The commands are stored in the receipt. `commit` always runs them and has no flag to skip them.
+- Existing lines are not checked, so an example key in the docs does not block later commits.
+  **A secret split over a new line and an existing one can be missed**, and pattern checks miss
+  secrets that have no recognisable shape. A caller that needs more adds a command.
+
 ## Key entry points
 
 - `harvests.snapshot_harvests()` / `load_harvests()` — read the queue.
 - `harvests.write_harvest()` — add to it.
 - `publish_state` — `PublishReceipt`, `ReceiptItem`, `ConsumeResult`, `PublishStateError`.
 - `publish_git.CheckoutState` — the pre-write inspection.
+- `publish_worktree.begin()`, `commit()`, `settle()` — the unattended publication;
+  `publish_state.release_worktree_receipt()` ends one.
 - `stateio.publish_lock()` — serializes receipt mutation.
 
 ## Gotchas
@@ -136,3 +188,5 @@ declined publish rather than a corrupted checkout.
 
 - [features/harvest-and-publish.md](../features/harvest-and-publish.md)
 - [0006: harvest before finish](../decisions/0006-harvest-before-finish.md)
+- [0020: count a harvest as published when its commit lands](../decisions/0020-count-a-harvest-as-published-when-it-lands.md)
+- [JSON of `rl harvests worktree`](json-contract.md#harvest-worktree-json-version-1)

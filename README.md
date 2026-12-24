@@ -168,6 +168,7 @@ rl analyze session <id>             # one session in detail
 rl analyze issues                   # error signatures that recur across sessions
 rl analyze reports [save ...]       # saved findings and recommendations
 rl harvests [--json]                # inbox of harvested knowledge
+rl harvests worktree <sub>          # publish harvests on a branch, with nobody watching
 rl session search <query>           # find a session by name, id prefix or cached blurb
 rl session search --content <query> # search what was said, through the bundled slimetrail
 rl resume --content <query>         # the same search in the resume picker (ctrl+f there)

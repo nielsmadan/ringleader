@@ -23,6 +23,7 @@ history. Current behavior remains canonical in `docs/features/` and `docs/tech/`
 - [0017: Compact old archived sessions into LLM digests](0017-digest-compaction-of-archived-sessions.md)
 - [0018: Send inference credentials through camlock](0018-inference-credentials-through-camlock.md)
 - [0019: Store usage account credentials in the Keychain](0019-store-usage-account-credentials-in-the-keychain.md)
+- [0020: Count a harvest as published when its commit lands](0020-count-a-harvest-as-published-when-it-lands.md)
 
 The initial decisions were harvested from the original `SPEC.md` and the design docs under the former
 `docs/specs/`, which have been retired in favor of this tree.
