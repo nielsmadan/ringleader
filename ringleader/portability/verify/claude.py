@@ -10,6 +10,7 @@ from uuid import uuid4
 from .. import native
 from ..capabilities import NativeRoots, NativeStage, TargetRequest
 from ..claude import PROFILE, ClaudeAdapter, cli_version, read
+from ..claude_checkpoint import executable_identity
 from ..compare import compare
 from ..model import Conversation, Identity, PreservationError
 from ..versions import parse_version
@@ -524,12 +525,14 @@ def probe(executable: str, base: Path) -> str:
 
 def run(executable: str, workdir: Path) -> HarnessResult:
     workdir = require_outside_checkout(workdir)
+    installation = executable_identity(executable)
     version = probe(executable, workdir / "version")
     original = source_conversation(workdir / "source")
     for compact in (False, True):
         native_case(original, compact, executable, workdir / f"case-{int(compact)}")
     preserved_case(executable, workdir / "preserved")
     attachment_case(executable, workdir / "attachments")
+    require_equal(executable_identity(executable), installation, "unchanged Claude executable")
     return HarnessResult(
         version,
         f"PASS Claude Code {version}: ten /v1/messages loopback captures (plain and checkpoint "
@@ -538,4 +541,5 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         "templated attachments after compaction, non-bare, vs its conversion); ordered "
         "roles/text, instructions, tool names/arguments/pairing/error flags, image bytes; "
         "launch argv. No external inference.",
+        installation=installation,
     )

@@ -449,7 +449,7 @@ def test_refuses_unsealed_aliases_and_wrong_identity(
         world, capsys, "source_identity_mismatch", source_id="6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
     )
     _refuse(world, capsys, "source_changed", source_sha256="0" * 64)
-    _refuse(world, capsys, "unsupported_harness", source_agent="claude-code")
+    _refuse(world, capsys, "unsupported_harness", source_agent="droid")
     _refuse(world, capsys, "unsupported_writer", verified=str(world.root / "unverified.json"))
     _refuse(world, capsys, "unsafe_path", source_file="../complete.jsonl")
     alias = world.source.with_name("alias.jsonl")
@@ -590,6 +590,7 @@ def test_checkpoint_verification_input_is_pi_specific() -> None:
         "checkpoint.py",
         "pi.py",
         "pi_checkpoint.py",
+        "private.py",
         "service.py",
         "verify/pi.py",
     )

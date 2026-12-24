@@ -14,7 +14,7 @@ from .model import PreservationError
 Tier = Literal["model-request-capture", "cli-acceptance", "user-override"]
 USER_OVERRIDE: Tier = "user-override"
 HARNESS_VERSION: dict[str, int] = {
-    "claude-code": 5,
+    "claude-code": 6,
     "codex": 5,
     "pi": 2,
     "opencode": 3,
@@ -45,7 +45,16 @@ class VerificationRecord:
 
 _AGENT_FILES: dict[str, frozenset[str]] = {
     "claude-code": frozenset(
-        {"claude.py", "claude_attachments.py", "claude_chain.py", "pi.py", "verify/claude.py"}
+        {
+            "checkpoint.py",
+            "claude.py",
+            "claude_attachments.py",
+            "claude_chain.py",
+            "claude_checkpoint.py",
+            "pi.py",
+            "private.py",
+            "verify/claude.py",
+        }
     ),
     "codex": frozenset(
         {
@@ -55,10 +64,11 @@ _AGENT_FILES: dict[str, frozenset[str]] = {
             "codex_items.py",
             "codex_paginated.py",
             "codex_state.py",
+            "private.py",
             "verify/codex.py",
         }
     ),
-    "pi": frozenset({"checkpoint.py", "pi.py", "pi_checkpoint.py", "verify/pi.py"}),
+    "pi": frozenset({"checkpoint.py", "pi.py", "pi_checkpoint.py", "private.py", "verify/pi.py"}),
     "droid": frozenset({"droid.py", "pi.py", "verify/droid.py"}),
     "opencode": frozenset({"opencode.py", "opencode_state.py", "verify/opencode.py"}),
 }

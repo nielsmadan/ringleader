@@ -27,6 +27,7 @@ PASSED_ON = {
     ("home/writer.py", "Writer._run"): "Writer._log records the trace",
     ("home/writer.py", "Writer._deliver_quietly"): "Writer._log records the trace",
     ("home/writer.py", "Writer._results"): "Writer._log records the trace",
+    ("portability/checkpoint.py", "hiding_content"): "refuses; the error may quote a session",
     ("errorlog.py", "record"): "the log itself, which must never raise",
     ("errorlog.py", "record_trace"): "the log itself, which must never raise",
 }

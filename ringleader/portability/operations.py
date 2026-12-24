@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,6 +29,7 @@ from .snapshot import SourceSnapshot, TransformOptions
 
 OPERATION_VERSION = 2
 INDEX_VERSION = 1
+RECEIPT_VERSION = 1
 OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -179,6 +182,52 @@ class Operation:
         return replace(self, state="running", steps=steps if prior else (*steps, step))
 
 
+@dataclass(frozen=True)
+class ContextCount:
+    kind: str
+    count: int
+
+
+@dataclass(frozen=True)
+class PublishedFile:
+    relative_path: str
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """What a private operation keeps after its converted copy is gone."""
+
+    version: int
+    operation_id: str
+    source: Identity
+    source_sha256: str
+    session_id: str
+    destination_home: str
+    cwd: str
+    native_path: str
+    destination_provider: str
+    destination_model: str
+    omitted_setup: tuple[str, ...]
+    hidden_context: tuple[ContextCount, ...]
+    message_count: int
+    files: tuple[PublishedFile, ...]
+
+
+@dataclass(frozen=True)
+class DiscardRecord:
+    version: int
+    operation_id: str
+    discarded_at: str
+
+
+def publisher_path(operation: Operation, target: Path, index: int) -> Path:
+    prepared = operation.step(f"prepare:{index}")
+    suffix = f"-{prepared.publisher_token}" if prepared and prepared.publisher_token else ""
+    return target.parent / f".ringleader-{operation.id}-{index}{suffix}.pending"
+
+
 def encode(value: object) -> bytes:
     return json.dumps(encode_value(value), sort_keys=True, separators=(",", ":")).encode()
 
@@ -235,6 +284,21 @@ def decode[T](data: bytes, expected: type[T]) -> T:
 class OperationStore:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
+
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        # Operation lock precedes the short registry mutation lock.
+        if self.root.resolve() != self.root:
+            raise PreservationError("Conversion state root changed")
+        durable_directory(self.root)
+        if (self.root / "operations.lock").is_symlink():
+            raise PreservationError("Conversion operation lock must not be a symlink")
+        descriptor = os.open(self.root / "operations.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
 
     def directory(self, operation_id: str) -> Path:
         if OPERATION_ID.fullmatch(operation_id) is None:
@@ -406,18 +470,74 @@ class OperationStore:
         atomic_write_bytes(self._path(operation.id, "artifacts.json"), artifacts)
         self._write_index()
 
-    def create_explicit(self, operation: Operation, artifacts: bytes) -> None:
-        directory = self.directory(operation.id)
+    def _create_directory(self, operation_id: str, files: tuple[tuple[str, bytes], ...]) -> None:
+        directory = self.directory(operation_id)
         if directory.exists():
             raise FileExistsError(directory)
         with TemporaryDirectory(prefix=".initializing-", dir=self.root) as temporary:
             staged = Path(temporary) / "operation"
             staged.mkdir(mode=0o700)
-            atomic_write_bytes(staged / "journal.json", encode(operation))
-            atomic_write_bytes(staged / "artifacts.json", artifacts)
+            for name, data in files:
+                atomic_write_bytes(staged / name, data)
             os.rename(staged, directory)
             fsync_directory(self.root)
+
+    def create_explicit(self, operation: Operation, artifacts: bytes) -> None:
+        self._create_directory(
+            operation.id, (("journal.json", encode(operation)), ("artifacts.json", artifacts))
+        )
         self._write_index()
+
+    def create_private(self, operation: Operation, receipt: Receipt, artifacts: bytes) -> None:
+        # The copy is written last, so a crash never leaves content without its operation.
+        records = (("receipt.json", encode(receipt)), ("journal.json", encode(operation)))
+        if self.directory(operation.id).exists():
+            for name, data in records:
+                atomic_write_bytes(self._path(operation.id, name), data)
+        else:
+            self._create_directory(operation.id, records)
+        atomic_write_bytes(self._path(operation.id, "artifacts.json"), artifacts)
+        self._write_index()
+
+    def is_private(self, operation_id: str) -> bool:
+        return self._path(operation_id, "receipt.json").exists() or self.is_discarded(operation_id)
+
+    def is_discarded(self, operation_id: str) -> bool:
+        return self._path(operation_id, "discarded.json").exists()
+
+    def has_copy(self, operation_id: str) -> bool:
+        return self._path(operation_id, "artifacts.json").exists()
+
+    def receipt(self, operation: Operation) -> Receipt:
+        receipt = decode(self._path(operation.id, "receipt.json").read_bytes(), Receipt)
+        if (
+            receipt.version != RECEIPT_VERSION
+            or receipt.operation_id != operation.id
+            or receipt.source != operation.source
+            or receipt.session_id != operation.target.native_id
+        ):
+            raise PreservationError("Private receipt disagrees with journal identity")
+        return receipt
+
+    def record_discard(self, record: DiscardRecord) -> None:
+        data = encode(record)
+        if self.directory(record.operation_id).exists():
+            atomic_write_bytes(self._path(record.operation_id, "discarded.json"), data)
+        else:
+            self._create_directory(record.operation_id, (("discarded.json", data),))
+
+    def delete_copy(self, operation_id: str) -> None:
+        directory = self.directory(operation_id)
+        copies = [
+            path
+            for path in directory.iterdir()
+            if path.name == "artifacts.json"
+            or (path.name.startswith(".artifacts.json.") and path.suffix == ".tmp")
+        ]
+        for path in copies:
+            path.unlink()
+        if copies:
+            fsync_directory(directory)
 
     def save(self, operation: Operation) -> None:
         atomic_write_bytes(self._path(operation.id, "journal.json"), encode(operation))

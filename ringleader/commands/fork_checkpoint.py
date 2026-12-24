@@ -7,8 +7,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Never
 
-from ..portability import codex_checkpoint, pi_checkpoint
-from ..portability.checkpoint import CheckpointRefusal, CheckpointRequest
+from ..portability import claude_checkpoint, codex_checkpoint, pi_checkpoint
+from ..portability.checkpoint import CheckpointRefusal, CheckpointRequest, discard_checkpoint
 from ..registry import RegistryConflict
 
 
@@ -42,14 +42,32 @@ def cmd_fork_checkpoint(argv: list[str]) -> int:
         request = CheckpointRequest(**vars(parser.parse_args(argv)))
     except CheckpointRefusal as exc:
         return _refuse(exc.code, str(exc), exit_code=2)
-    writers = {"codex": codex_checkpoint.fork_checkpoint, "pi": pi_checkpoint.fork_checkpoint}
+    writers = {
+        "claude": claude_checkpoint.fork_checkpoint,
+        "claude-code": claude_checkpoint.fork_checkpoint,
+        "codex": codex_checkpoint.fork_checkpoint,
+        "pi": pi_checkpoint.fork_checkpoint,
+    }
     if request.source_agent not in writers:
-        return _refuse("unsupported_harness", "Only Pi and Codex are supported")
+        return _refuse("unsupported_harness", "Only Claude Code, Pi and Codex are supported")
     try:
         result = writers[request.source_agent](request)
     except CheckpointRefusal as exc:
         return _refuse(exc.code, str(exc))
     except (OSError, ValueError, sqlite3.Error, RegistryConflict) as exc:
         return _refuse("publication_failed", str(exc))
+    print(json.dumps({"version": 1, **asdict(result)}))
+    return 0
+
+
+def cmd_fork_checkpoint_discard(argv: list[str]) -> int:
+    parser = _Parser(prog="rl session fork-checkpoint-discard", allow_abbrev=False)
+    parser.add_argument("--operations", type=Path, required=True)
+    parser.add_argument("--operation-id", required=True)
+    try:
+        args = parser.parse_args(argv)
+        result = discard_checkpoint(args.operations, args.operation_id)
+    except CheckpointRefusal as exc:
+        return _refuse(exc.code, str(exc), exit_code=2 if exc.code == "invalid_request" else 1)
     print(json.dumps({"version": 1, **asdict(result)}))
     return 0
