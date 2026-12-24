@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 from dataclasses import asdict
 from pathlib import Path
 from typing import Never
 
-from ..portability.pi_checkpoint import CheckpointRefusal, CheckpointRequest, fork_checkpoint
+from ..portability import codex_checkpoint, pi_checkpoint
+from ..portability.checkpoint import CheckpointRefusal, CheckpointRequest
 from ..registry import RegistryConflict
 
 
@@ -40,11 +42,14 @@ def cmd_fork_checkpoint(argv: list[str]) -> int:
         request = CheckpointRequest(**vars(parser.parse_args(argv)))
     except CheckpointRefusal as exc:
         return _refuse(exc.code, str(exc), exit_code=2)
+    writers = {"codex": codex_checkpoint.fork_checkpoint, "pi": pi_checkpoint.fork_checkpoint}
+    if request.source_agent not in writers:
+        return _refuse("unsupported_harness", "Only Pi and Codex are supported")
     try:
-        result = fork_checkpoint(request)
+        result = writers[request.source_agent](request)
     except CheckpointRefusal as exc:
         return _refuse(exc.code, str(exc))
-    except (OSError, ValueError, RegistryConflict) as exc:
+    except (OSError, ValueError, sqlite3.Error, RegistryConflict) as exc:
         return _refuse("publication_failed", str(exc))
     print(json.dumps({"version": 1, **asdict(result)}))
     return 0

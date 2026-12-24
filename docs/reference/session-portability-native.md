@@ -540,6 +540,24 @@ excluded. Visible tool families beyond MCP, complete exec, patch and matched
 completed function outputs fail explicitly. Empty canonical messages and visible
 images without preceding user text are also unsupported.
 
+### Detached checkpoint behaviour (0.179.0)
+
+Observed offline against the installed CLI with a loopback provider:
+
+- Paginated rollouts are append-only across turns: the bytes through the first
+  `task_complete` are unchanged after a second turn, and that prefix alone resumes
+  in an empty `CODEX_HOME`.
+- Resume without flags uses the `threads` row's `model` and `model_provider`. An
+  unknown provider refuses with `modelProviderNotConfigured` and sends no request;
+  an unknown model warns and sends it.
+- `thread/list` shows only the configured provider's threads unless the caller
+  passes `modelProviders: []`.
+- `thread/list` inserts a row, with a null model, for a rollout that has none.
+  `thread/resume` inserts one with the configured default model and appends to the
+  rollout.
+- The TUI starts a background app-server daemon unless given `--no-daemon`. The
+  offline sandbox blocked that daemon, so the TUI checks used the flag.
+
 ### Registration and recovery boundary
 
 The adapter requires an initialized native home with completed startup backfill.

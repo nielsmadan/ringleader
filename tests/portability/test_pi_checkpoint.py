@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from ringleader.cli import main
-from ringleader.portability import operations, pi_checkpoint
+from ringleader.portability import checkpoint, operations, pi_checkpoint
 from ringleader.portability.capabilities import RunRequest, RunResult
 from ringleader.portability.native import jsonl, records
 from ringleader.portability.operations import Operation, OperationStore, digest
@@ -449,7 +449,7 @@ def test_refuses_unsealed_aliases_and_wrong_identity(
         world, capsys, "source_identity_mismatch", source_id="6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
     )
     _refuse(world, capsys, "source_changed", source_sha256="0" * 64)
-    _refuse(world, capsys, "unsupported_harness", source_agent="codex")
+    _refuse(world, capsys, "unsupported_harness", source_agent="claude-code")
     _refuse(world, capsys, "unsupported_writer", verified=str(world.root / "unverified.json"))
     _refuse(world, capsys, "unsafe_path", source_file="../complete.jsonl")
     alias = world.source.with_name("alias.jsonl")
@@ -502,17 +502,17 @@ def test_containment_uses_physical_ancestor_identity(
     actual = world.source.parent
     case_alias = actual.with_name(actual.name.upper())
     nested = case_alias / "sub" / "new-ops"
-    identity = pi_checkpoint._directory_identity
+    identity = checkpoint._directory_identity
 
     def insensitive(path: Path) -> tuple[int, int] | None:
         if path.is_relative_to(case_alias):
             path = actual / path.relative_to(case_alias)
         return identity(path)
 
-    monkeypatch.setattr(pi_checkpoint, "_directory_identity", insensitive)
-    assert pi_checkpoint._within(nested, actual)
-    assert pi_checkpoint._within(actual / "sub", case_alias)
-    assert pi_checkpoint._disjoint(nested, world.destination)
+    monkeypatch.setattr(checkpoint, "_directory_identity", insensitive)
+    assert checkpoint._within(nested, actual)
+    assert checkpoint._within(actual / "sub", case_alias)
+    assert checkpoint._disjoint(nested, world.destination)
 
 
 def test_native_store_case_alias_is_not_source_staging(
@@ -533,9 +533,9 @@ def test_source_security_metadata_is_checked(
     world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unsafe: str
 ) -> None:
     if unsafe == "owner":
-        monkeypatch.setattr(pi_checkpoint.os, "geteuid", lambda: world.source.stat().st_uid + 1)
+        monkeypatch.setattr(checkpoint.os, "geteuid", lambda: world.source.stat().st_uid + 1)
     else:
-        monkeypatch.setattr(pi_checkpoint, "MAX_CHECKPOINT_BYTES", world.source.stat().st_size - 1)
+        monkeypatch.setattr(checkpoint, "MAX_CHECKPOINT_BYTES", world.source.stat().st_size - 1)
     _refuse(world, capsys, "unsafe_source")
     assert list(world.destination.iterdir()) == []
 
@@ -587,6 +587,7 @@ def test_writer_requires_exact_version_installation_and_current_harness(
 def test_checkpoint_verification_input_is_pi_specific() -> None:
     filenames = ["pi_checkpoint.py", "pi.py", "service.py"]
     assert _input_names(filenames, "pi") == (
+        "checkpoint.py",
         "pi.py",
         "pi_checkpoint.py",
         "service.py",

@@ -24,6 +24,8 @@ class HarnessResult:
     version: str
     summary: str
     schema_identity: str | None = None
+    installation: str | None = None
+    warning: str | None = None
 
 
 class VerificationFailed(PreservationError):
@@ -118,22 +120,48 @@ class Capture:
     requests: queue.Queue[tuple[str, dict[str, str], bytes]]
 
 
+def _answer_stream(answer: str) -> bytes:
+    events: tuple[dict[str, Any], ...] = (
+        {"type": "response.created", "response": {"id": "resp_verify"}},
+        {
+            "type": "response.output_item.done",
+            "item": {
+                "type": "message",
+                "role": "assistant",
+                "id": "msg_verify",
+                "content": [{"type": "output_text", "text": answer}],
+            },
+        },
+        {
+            "type": "response.completed",
+            "response": {
+                "id": "resp_verify",
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            },
+        },
+    )
+    return "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
+    ).encode()
+
+
 @contextmanager
-def loopback(error: dict[str, Any]) -> Iterator[Capture]:
+def loopback(error: dict[str, Any], answer: str | None = None) -> Iterator[Capture]:
     from http.server import (  # noqa: PLC0415 -- heavy; verify-only
         BaseHTTPRequestHandler,
         ThreadingHTTPServer,
     )
 
     requests: queue.Queue[tuple[str, dict[str, str], bytes]] = queue.Queue()
-    response = json.dumps(error).encode()
+    response = json.dumps(error).encode() if answer is None else _answer_stream(answer)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             requests.put((self.path, dict(self.headers), body))
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json")
+            self.send_response(400 if answer is None else 200)
+            kind = "application/json" if answer is None else "text/event-stream"
+            self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()
             self.wfile.write(response)
