@@ -91,6 +91,10 @@ is about to happen.
 rather than guesses when the settings file is ambiguous — printing the snippet for manual
 placement instead.
 
+For Antigravity it replaces `statusLine.command` with a command that feeds the payload to
+`rl usage capture antigravity` and to the previous command, whose output and exit code are kept.
+With no previous command it adds a capture-only line stacked under Antigravity's own.
+
 ## Removable by design
 
 Uninstall is ownership-scoped. A skill symlink counts as ours only if its name starts with

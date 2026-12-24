@@ -170,6 +170,7 @@ def test_shell_environment_isolates_every_ringleader_input(tmp_path):
         "CURSOR_CONFIG_DIR": str(target / "cursor"),
         "CURSOR_DATA_DIR": str(target / "cursor"),
         "RINGLEADER_CLAUDE_SETTINGS": str(target / "claude-settings.json"),
+        "RINGLEADER_ANTIGRAVITY_SETTINGS": str(target / "antigravity-cli/settings.json"),
     }
 
 

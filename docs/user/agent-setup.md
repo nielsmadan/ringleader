@@ -73,9 +73,19 @@ replace yours rather than run alongside it.
 ## The status-line capture
 
 ```sh
-rl install statusline [--settings PATH] [--yes]
-rl uninstall statusline
+rl install statusline [--agent claude|antigravity] [--settings PATH] [--yes]
+rl uninstall statusline [--agent claude|antigravity] [--settings PATH] [--yes]
 ```
+
+Captures the subscription limits that Claude Code and Antigravity hand to their status line, so
+Ringleader can show them.
+
+**Which agent.** Without a flag, every agent found is handled: Claude Code if `~/.claude` exists,
+Antigravity if `~/.gemini/antigravity-cli` exists. One that is not there is skipped with a line
+saying so. `--agent` picks one. `--settings PATH` names that agent's settings file, and without
+`--agent` it means Claude's.
+
+### Claude Code's status line
 
 Wires a snippet into Claude Code's statusLine command so `rl usage windows` can report 5h and
 weekly limits. Path resolution is `--settings PATH` → `RINGLEADER_CLAUDE_SETTINGS` →
@@ -98,6 +108,36 @@ right after the line that reads stdin (e.g. `input=$(cat)`).
 
 `rl doctor` reports which target is in use, whether the snippet is installed, and whether a
 current capture exists.
+
+### Antigravity's status line
+
+The settings file is `--settings PATH` → `RINGLEADER_ANTIGRAVITY_SETTINGS` →
+`~/.gemini/antigravity-cli/settings.json`. `install` shows the diff, asks, and keeps the old file
+as `settings.json.bak`. Restart Antigravity afterwards.
+
+**With a status line of your own**, `statusLine.command` becomes a short shell command that gives
+the payload to [`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity) and, byte
+for byte, to your command. Your command is kept inside it, runs in the same shell, and its output
+and exit code are what Antigravity sees. Your script is not edited. A script that already runs
+`rl usage capture antigravity` is left as it is.
+
+**With no status line**, it adds one that only captures and prints nothing, with
+`"stack_with_default": true`, so Antigravity's built-in line stays.
+
+**The delay.** The command waits for the capture before it exits, because a capture left running
+behind it can be killed with it. A status line that takes longer than `rl` to start is not slowed
+down. A faster one is slowed by the difference, measured at 25 to 100 ms depending on how quickly
+Python starts on the machine and how busy it is. The capture gives up after about a second.
+
+If `rl` is later removed or moved, your status line still shows; run `rl install statusline` again
+to point at the new `rl` or state folder. `statusLine.enabled: false` is left as it is, and
+nothing is captured while the status line is off.
+
+A file loadout generates is not edited: `install` prints the `"statusLine"` entry to put in
+loadout's source. `uninstall` puts the settings file back as it was, and refuses if the installed
+command has been edited by hand. Windows is not supported.
+
+`rl doctor` reports whether the capture is installed and how old the capture file is.
 
 ## On-demand usage
 

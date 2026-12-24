@@ -37,6 +37,7 @@ _MAX_BUCKETS = 32
 _MAX_PAYLOAD_BYTES = 1024 * 1024
 _MAX_PREVIOUS_BYTES = 64 * 1024
 _DEADLINE_SECONDS = 0.9  # under 1 s with the interpreter's start
+_CLEANUP_SECONDS = 0.1
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _RESET_TIME = re.compile(
     r"\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?"
@@ -130,8 +131,8 @@ def _previous(path: Path) -> object:
 
 def _replace(path: Path, snapshot: dict[str, Any]) -> None:
     temporary = path.with_name(f"{_TEMPORARY_PREFIX}{os.getpid()}.{os.urandom(6).hex()}")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             os.fchmod(handle.fileno(), 0o600)
             json.dump(snapshot, handle)
@@ -167,8 +168,18 @@ def _payload(stream: BinaryIO) -> object:
     return json.loads(encoded)
 
 
-def _give_up(*_: object) -> None:
+class _Deadline(BaseException):
+    """Unwinds past every handler, so the temporary file is removed on the way out."""
+
+
+def _exit_now(*_: object) -> None:
     os._exit(0)
+
+
+def _give_up(*_: object) -> None:
+    signal.signal(signal.SIGALRM, _exit_now)
+    signal.setitimer(signal.ITIMER_REAL, _CLEANUP_SECONDS)
+    raise _Deadline
 
 
 def _parsed_state_dir(argv: list[str]) -> str | None:
@@ -207,6 +218,8 @@ def main(argv: list[str]) -> int:
         # the payload holds paths and session details: no error may repeat it
         with contextlib.suppress(OSError, ValueError, RecursionError):
             capture(_payload(sys.stdin.buffer), folder, int(time.time()))
+    except _Deadline:
+        pass
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
     return 0

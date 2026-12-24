@@ -44,6 +44,16 @@ Antigravity passes its status line a JSON payload with `quota.<bucket>`, each ho
 buckets are `gemini-weekly` and `3p-weekly`. Ringleader reads only the
 [capture file](../tech/json-contract.md#antigravity-status-line-capture) written from it.
 
+Its [status line documentation](https://antigravity.google/docs/cli/statusline), read on
+2026-12-25, says: "the CLI runs your command with `sh -c` (`cmd /c` on Windows), pipes the session
+state as JSON to its `stdin`". `statusLine.stack_with_default` (default `false`): "When `true`,
+shows your status line below the built-in one instead of replacing it." `statusLine.enabled`
+(default `true`): `false` stops the command and shows the built-in line. Whether it ends the
+command's process group after the line prints is not documented and has not been observed. Its
+[example script](https://github.com/google-antigravity/antigravity-cli/blob/main/examples/statusline/statusline.sh)
+reads stdin to its end with `jq`. The installed command does the same before it runs the previous
+command, so it relies on Antigravity closing stdin.
+
 ## OpenRouter
 
 | Report | GET endpoint at `https://openrouter.ai` | Credential and scope |

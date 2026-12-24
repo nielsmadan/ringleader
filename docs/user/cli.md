@@ -121,7 +121,8 @@ folder; set it when the status line runs with another `HOME` or `XDG_DATA_HOME` 
 
 It prints nothing, never waits for another capture's lock and gives up after about a second. It
 exits 0 whether or not it saved anything, so it can't break a status line; 2 means bad arguments,
-which is also what an `rl` without this command returns.
+which is also what an `rl` without this command returns. A capture can therefore be skipped
+silently: `rl doctor` shows the capture file's age.
 
 A process started in the background from a shell status line can be killed with its process group
 once the line has printed, so wait for it. From Python, start it with `start_new_session=True`
@@ -167,11 +168,13 @@ Each noun takes `--yes`.
 | Noun | Wires up | install | update | uninstall |
 |---|---|---|---|---|
 | `skills` | the bundled `ringleader-*` skills, symlinked into each agent's skills dir | ✓ | ✓ | ✓ |
-| `statusline` | the Claude Code `statusLine` snippet that captures rate-limit windows | ✓ | — | ✓ |
+| `statusline` | the status line capture of Claude Code's and Antigravity's usage limits | ✓ | — | ✓ |
 | `hooks` | the session-end hook that archives finished sessions | ✓ | ✓ | ✓ |
 | `all` | every noun above | ✓ | ✓ | ✓ |
 
-`rl install statusline` also takes `--settings PATH`. The `hooks` verbs also take `--dry-run`,
+`rl install statusline` and `rl uninstall statusline` also take `--agent claude|antigravity`
+(default: every agent found) and `--settings PATH`, which means Claude's file unless `--agent`
+says otherwise ([agent setup](agent-setup.md#the-status-line-capture)). The `hooks` verbs also take `--dry-run`,
 which prints the diff and writes nothing; `--dry-run` with any other noun (or none) is refused.
 The hooks and statusline verbs never edit a file loadout generates: they print the entry to add
 to (or remove from) loadout's source instead.

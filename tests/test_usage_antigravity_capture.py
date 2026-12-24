@@ -14,7 +14,16 @@ from ringleader.usage.antigravity_limits import read_capture
 
 GEMINI = {"remaining_fraction": 0.5, "reset_time": "2026-12-29T12:00:00.123456789Z"}
 THIRD_PARTY = {"remaining_fraction": 0.5, "reset_time": "2026-12-30T12:00:00+01:00"}
-ARGV = [sys.executable, "-m", "ringleader", "usage", "capture", "antigravity"]
+REAL = [sys.executable, "-m", "ringleader", "usage", "capture", "antigravity"]
+# a busy machine can spend the writer's own limit before it saves; that limit has its own tests
+PATIENT = (
+    "import sys\n"
+    "from ringleader.usage import antigravity_capture as writer\n"
+    "writer._DEADLINE_SECONDS = 30\n"
+    "from ringleader.cli import main\n"
+    "sys.exit(main())\n"
+)
+ARGV = [sys.executable, "-c", PATIENT, "usage", "capture", "antigravity"]
 
 
 def _bytes(**quota):
@@ -309,7 +318,7 @@ def test_concurrent_runs_leave_one_whole_capture(folder):
 def test_stdin_that_never_closes_is_given_up_on(folder):
     started = time.monotonic()
     process = subprocess.Popen(
-        [*ARGV, "--state-dir", str(folder)],
+        [*REAL, "--state-dir", str(folder)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -336,6 +345,22 @@ def test_a_capture_stuck_on_the_disk_is_given_up_on(folder):
 
     assert _outcome(result) == SILENT
     assert time.monotonic() - started < 3
+
+
+def test_giving_up_during_the_write_leaves_no_temporary_file(folder):
+    stuck = (
+        "import os, sys, time\n"
+        "os.replace = lambda *a: time.sleep(60)\n"
+        "from ringleader.cli import main\n"
+        "sys.exit(main())\n"
+    )
+    started = time.monotonic()
+
+    result = _run(folder, argv=[sys.executable, "-c", stuck, "usage", "capture", "antigravity"])
+
+    assert _outcome(result) == SILENT
+    assert time.monotonic() - started < 3
+    assert [p.name for p in folder.iterdir()] == ["antigravity-limits.lock"]
 
 
 def test_the_default_folder_follows_xdg_data_home_then_home(tmp_path):

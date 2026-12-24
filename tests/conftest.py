@@ -62,6 +62,13 @@ def golden(request: pytest.FixtureRequest) -> Callable[..., None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_antigravity_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # `rl install statusline` acts on every agent it finds, so none may be the machine's own
+    absent = tmp_path / "no-antigravity" / "settings.json"
+    monkeypatch.setenv("RINGLEADER_ANTIGRAVITY_SETTINGS", str(absent))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_model_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(argv: Sequence[str], **_: object) -> NoReturn:
         raise AssertionError(f"a test reached a real model CLI: {argv[0]}")

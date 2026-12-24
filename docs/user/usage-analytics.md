@@ -21,7 +21,7 @@ full report.
 ### Usage accounts
 
 An account is one place usage is read from. Some are detected: Claude Code (from the status-line
-capture, after `rl install statusline`), Antigravity (from [its capture](#antigravity)), your
+capture) and Antigravity (from [its capture](#antigravity)), both after `rl install statusline`, your
 default Codex login, and `FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
 `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
 more with `rl usage account add`: a Codex profile (`--provider codex`, then
@@ -54,12 +54,20 @@ that has passed reads as expired.
 
 ### Antigravity
 
-Antigravity's status line receives its quota, and Ringleader reads it from a capture file. To
-write it, pipe the status line's payload into
-[`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity). `rl install statusline`
-does not set this up.
-The account appears once the file exists. A disabled quota, or one without a usable figure, reads
-as unknown.
+Antigravity hands its quota to its status line, and Ringleader saves it from there:
+
+```sh
+rl install statusline            # shows the change and asks
+```
+
+Restart Antigravity, and after it next draws its status line, `rl usage limits` shows how much of
+each quota is used and when it resets. A status line you already have keeps printing what it did;
+[Agent setup](agent-setup.md#antigravitys-status-line) says what is changed and what it costs.
+To feed the capture from a script of your own instead, use
+[`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity).
+
+The account appears once the capture exists. A disabled quota, or one without a usable figure,
+reads as unknown.
 
 The CLI and inbox automatically save and reuse local usage results. Each report still checks
 which session files are present. It rereads new and edited files in range, including old

@@ -880,8 +880,8 @@ When nothing more specific applies the diagnostic is `report_failed` and the res
 ### Antigravity status-line capture
 
 Ringleader reads this file. It is written from the Antigravity status line, by
-[`rl usage capture antigravity`](../user/cli.md#rl-usage-capture-antigravity) or by another writer
-that follows the rules below. It lives at
+[`rl usage capture antigravity`](../user/cli.md#rl-usage-capture-antigravity), which
+`rl install statusline` wires in, or by another writer that follows the rules below. It lives at
 `${XDG_DATA_HOME:-$HOME/.local/share}/ringleader/antigravity-limits.json` (an empty
 `XDG_DATA_HOME` counts as unset), with mode 0600.
 
