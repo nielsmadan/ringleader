@@ -59,6 +59,7 @@ rl
 | `rl usage local` | Explicit local accounting; same output and flags as bare `rl usage`. Nested `local session`, `local windows` and `local export` accept their root aliases' arguments. | Same flags as `rl usage` |
 | `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--home <source[:label]=path\|label>`, `--account ID` (one usage account), `--cached\|--refresh`, `--json` |
 | `rl usage limits` | Every subscription account's saved usage and reset times. Offline: reads status-line captures and saved reports, and contacts no provider. | `--json` |
+| [`rl usage capture antigravity`](#rl-usage-capture-antigravity) | Save the quota from an Antigravity status-line payload on stdin. | `--state-dir DIR` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--account ID` (one usage account), `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
 | `rl usage account list` | Usage accounts: added keys and Codex profiles, plus detected ones (the Claude Code and Antigravity captures, a signed-in default Codex home, provider keys in the environment). | `--all` (include hidden), `--json` |
 | `rl usage account add` | Add a Codex profile or a key account. Keys are read as one JSON object on stdin, or prompted for on a terminal, and kept in the Keychain. | `--provider codex\|droid\|opencode-go\|openrouter`, `--label`, `--json` |
@@ -106,6 +107,25 @@ is `missing`, `mismatch`, `unreadable` or `unwritable`.
 `--index DIR` points the index, its lock and the labels at another directory; saved reports and
 the Codex start cache stay under the state dir. For a trial run on real data, pair `--index` with a
 temporary `XDG_DATA_HOME`.
+
+## `rl usage capture antigravity`
+
+```sh
+rl usage capture antigravity [--state-dir DIR]    # the status-line payload on stdin
+```
+
+For an Antigravity status line: it saves each quota bucket's remaining share and reset time to
+`antigravity-limits.json`, which `rl usage limits` reads. Nothing else in the payload is stored
+([rules](../tech/json-contract.md#antigravity-status-line-capture)). `--state-dir` names the
+folder; set it when the status line runs with another `HOME` or `XDG_DATA_HOME` than your shell.
+
+It prints nothing, never waits for another capture's lock and gives up after about a second. It
+exits 0 whether or not it saved anything, so it can't break a status line; 2 means bad arguments,
+which is also what an `rl` without this command returns.
+
+A process started in the background from a shell status line can be killed with its process group
+once the line has printed, so wait for it. From Python, start it with `start_new_session=True`
+and you need not wait.
 
 ## Starting a fresh session
 

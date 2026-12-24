@@ -879,7 +879,9 @@ When nothing more specific applies the diagnostic is `report_failed` and the res
 
 ### Antigravity status-line capture
 
-Ringleader reads this file; the Antigravity status line writes it. It lives at
+Ringleader reads this file. It is written from the Antigravity status line, by
+[`rl usage capture antigravity`](../user/cli.md#rl-usage-capture-antigravity) or by another writer
+that follows the rules below. It lives at
 `${XDG_DATA_HOME:-$HOME/.local/share}/ringleader/antigravity-limits.json` (an empty
 `XDG_DATA_HOME` counts as unset), with mode 0600.
 
@@ -907,6 +909,8 @@ The writer:
 - leaves a file under 600 s old alone when some bucket has the same `reset_time`, compared as an
   exact string, and the new payload shows more remaining. This catches an idle session rendering
   an old figure, but not every time, so a later capture can briefly show less used;
+- leaves alone a file whose `captured_at` is up to 60 s ahead of the writer's own time, and
+  overwrites one further ahead, which the reader would reject;
 - replaces the file atomically (a uniquely named `.antigravity-limits.*` temporary file in the
   same folder, then a rename), holding `flock` on `antigravity-limits.lock` around the comparison
   and the write;

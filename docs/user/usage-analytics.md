@@ -54,9 +54,10 @@ that has passed reads as expired.
 
 ### Antigravity
 
-Antigravity's status line receives its quota, and Ringleader reads it from a capture file that the
-status line writes. `rl install statusline` does not set this up; the status line has to write the
-file as the [capture contract](../tech/json-contract.md#antigravity-status-line-capture) describes.
+Antigravity's status line receives its quota, and Ringleader reads it from a capture file. To
+write it, pipe the status line's payload into
+[`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity). `rl install statusline`
+does not set this up.
 The account appears once the file exists. A disabled quota, or one without a usable figure, reads
 as unknown.
 
