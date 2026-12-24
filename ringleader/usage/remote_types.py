@@ -12,8 +12,15 @@ from typing import Literal, Protocol, cast
 
 from .homes import HOME_LABEL
 
-Provider = Literal["claude", "codex", "droid", "opencode-go", "openrouter"]
-PROVIDERS: tuple[Provider, ...] = ("claude", "codex", "droid", "opencode-go", "openrouter")
+Provider = Literal["claude", "codex", "antigravity", "droid", "opencode-go", "openrouter"]
+PROVIDERS: tuple[Provider, ...] = (
+    "claude",
+    "codex",
+    "antigravity",
+    "droid",
+    "opencode-go",
+    "openrouter",
+)
 ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 Scope = Literal["subscription", "key", "activity", "credits"]
 Status = Literal["ok", "not_configured", "uncached", "error"]

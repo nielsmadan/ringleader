@@ -29,8 +29,9 @@ observations may overlap and are not spend totals.
 2. **Windows.** If the user is asking about limits, run `rl usage windows`. It reports
    Codex's 5h/weekly consumption directly (no setup needed), and Claude's too once
    captured. `rl install statusline` enables local Claude captures with a one-time
-   statusLine snippet. To consult saved remote reports, use `rl usage subscription
-   --cached`. For a requested live check, use `rl usage subscription`, optionally
+   statusLine snippet. For every subscription account together, including Antigravity,
+   use `rl usage limits` (offline, saved figures only). To consult saved remote reports,
+   use `rl usage subscription --cached`. For a requested live check, use `rl usage subscription`, optionally
    selecting each `--source claude` or `--source codex`. Use `--refresh` to bypass
    freshness checks. Keep stale or expired quotas clearly labeled.
    For OpenRouter spend, activity, or credits, use `rl usage token --cached` for saved

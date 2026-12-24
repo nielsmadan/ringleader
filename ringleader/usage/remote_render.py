@@ -26,6 +26,7 @@ from .remote_types import (
 _PROVIDER_NAMES = {
     "claude": "Claude",
     "codex": "Codex",
+    "antigravity": "Antigravity",
     "droid": "Droid",
     "opencode-go": "OpenCode Go",
     "openrouter": "OpenRouter",
@@ -229,6 +230,17 @@ def inbox_reports_text(
             title = account.label
             body = f"{title}\n{'=' * len(title)}\n{body}"
         blocks.append(body)
+    return "\n\n".join(blocks)
+
+
+def limits_text(results: Sequence[ProviderResult], now: datetime) -> str:
+    if not results:
+        return "no usage accounts"
+    blocks = []
+    for result in results:
+        account = result.account
+        title = [] if account is None else [f"{account.label}  ({account.provider}, {account.id})"]
+        blocks.append("\n".join([*title, *_result_lines(result, now)]))
     return "\n\n".join(blocks)
 
 

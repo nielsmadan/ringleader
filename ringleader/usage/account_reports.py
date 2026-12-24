@@ -10,6 +10,7 @@ from pathlib import Path
 from ..config import Config, load_config, usage_preference
 from . import (
     accounts,
+    antigravity_limits,
     claude_limits,
     codex_subscription,
     factory,
@@ -53,6 +54,10 @@ TOKEN_FIELDS: dict[TokenScope, str] = {
 INVALID_PAYLOAD = Diagnostic("invalid_payload", "The provider returned invalid usage data.")
 CACHE_MISS = Diagnostic("cache_miss", "No saved report for this account. Refresh to fetch usage.")
 BUSY = Diagnostic("busy", "Another rl process is reading this Codex profile.")
+INVALID_CONFIG = Diagnostic(
+    "invalid_config", "Usage configuration is invalid. Check usage.cache_seconds and config.json."
+)
+REPORT_FAILED = Diagnostic("report_failed", "This account's saved usage could not be read.")
 
 
 @dataclass(frozen=True)
@@ -186,6 +191,40 @@ def _claude(run: _Run) -> ProviderResult:
         _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
         cached=True,
         stale=age > claude_limits.DEFAULT_TTL_SECONDS,
+    )
+
+
+# Antigravity: the status-line capture is the report
+
+
+def _antigravity(run: _Run) -> ProviderResult:
+    now = run.clock()
+    if run.account.capture is None:
+        return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
+    try:
+        capture = antigravity_limits.read_capture(Path(run.account.capture), now)
+    except antigravity_limits.CaptureError:
+        return _result(
+            run,
+            "subscription",
+            "error",
+            diagnostic=Diagnostic(
+                "capture_invalid", "The Antigravity status-line capture is invalid."
+            ),
+        )
+    if capture is None:
+        return _result(
+            run,
+            "subscription",
+            "not_configured",
+            diagnostic=Diagnostic("no_capture", "No Antigravity status-line capture yet."),
+        )
+    captured_at, windows = capture
+    age = (now - datetime.fromisoformat(captured_at)).total_seconds()
+    return replace(
+        _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
+        cached=True,
+        stale=age > antigravity_limits.DEFAULT_TTL_SECONDS,
     )
 
 
@@ -465,6 +504,8 @@ def _results(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
         return (_claude(run),)
     if account.credential == "codex_home":
         return (_codex(run),)
+    if account.credential == "antigravity_capture":
+        return (_antigravity(run),)
     if account.provider == "openrouter":
         return _openrouter(run, request)
     return (_subscription_key(run),)
@@ -472,6 +513,16 @@ def _results(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
 
 def _open_store() -> SecretStore:
     return open_store()
+
+
+def _usage_config() -> Config | None:
+    try:
+        config = load_config()
+        usage_preference("usage.cache_seconds", config.usage_cache_seconds)
+        usage_preference("usage.codex_auth", config.usage_codex_auth)
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+        return None
+    return config
 
 
 def account_document(
@@ -495,20 +546,9 @@ def account_document(
             (),
             Diagnostic("wrong_scope", f"This account has {account.scope} reports."),
         )
-    try:
-        config = load_config()
-        usage_preference("usage.cache_seconds", config.usage_cache_seconds)
-        usage_preference("usage.codex_auth", config.usage_codex_auth)
-    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
-        return AccountDocument(
-            request.kind,
-            account,
-            (),
-            Diagnostic(
-                "invalid_config",
-                "Usage configuration is invalid. Check usage.cache_seconds and config.json.",
-            ),
-        )
+    config = _usage_config()
+    if config is None:
+        return AccountDocument(request.kind, account, (), INVALID_CONFIG)
     run = _Run(
         account,
         RemoteCache(clock=clock, version=2),
@@ -532,4 +572,83 @@ def all_accounts(request: Request, *, clock: Callable[[], datetime]) -> Sequence
         account_document(account.id, request, clock=clock, context=context)
         for account in found
         if account.scope == request.kind
+    )
+
+
+@dataclass(frozen=True)
+class LimitsDocument:
+    results: tuple[ProviderResult, ...]
+    diagnostic: Diagnostic | None = None
+
+    def to_json(self) -> str:
+        diagnostic = self.diagnostic
+        return json.dumps(
+            {
+                "version": 1,
+                "kind": "usage_limits",
+                "diagnostic": None
+                if diagnostic is None
+                else {
+                    "code": diagnostic.code,
+                    "message": diagnostic.message,
+                    "retry_at": diagnostic.retry_at,
+                },
+                "results": [result_to_dict(result) for result in self.results],
+            },
+            indent=2,
+            allow_nan=False,
+        )
+
+
+def _saved_results(run: _Run) -> tuple[ProviderResult, ...]:
+    try:
+        results = _results(run, Request("subscription", ReportMode.CACHED))
+        for result in results:
+            result_to_dict(result)
+    except (
+        AttributeError,
+        KeyError,
+        OSError,
+        OverflowError,
+        RecursionError,
+        TypeError,
+        ValueError,
+    ):
+        account = run.account
+        unlabelled = replace(run, account=replace(account, label=account.id))
+        return (_result(unlabelled, "subscription", "error", diagnostic=REPORT_FAILED),)
+    return results
+
+
+def saved_limits(
+    *, clock: Callable[[], datetime], context: Context | None = None
+) -> LimitsDocument:
+    """Every subscription account's saved report, read offline and without writing."""
+    context = accounts.default_context() if context is None else context
+    try:
+        found = accounts.saved_accounts(context)
+    except AccountError as exc:
+        return LimitsDocument((), Diagnostic(exc.code, exc.message))
+    config = _usage_config()
+    if config is None:
+        return LimitsDocument((), INVALID_CONFIG)
+    cache = RemoteCache(clock=clock, version=2)
+    return LimitsDocument(
+        tuple(
+            result
+            for account in found
+            if account.scope == "subscription"
+            for result in _saved_results(
+                _Run(
+                    account,
+                    cache,
+                    ReportMode.CACHED,
+                    config,
+                    clock,
+                    remote_http.get,
+                    context,
+                    _open_store,
+                )
+            )
+        )
     )

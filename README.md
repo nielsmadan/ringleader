@@ -98,8 +98,8 @@ rl install             # skills, session-end hook, statusline capture
   `eval "$(rl shell init zsh)"` in your shell rc, "cd there" leaves your shell in its directory.
   → [Resuming sessions](docs/features/resuming-sessions.md)
 - **Prune** — remove the tiny, stale dead-ends. Previews by default; only `--delete` deletes.
-- **Usage** — local token accounting across five harnesses, Claude and Codex subscription
-  quotas, and OpenRouter spend, activity, and credits. Open Usage with `7` in the inbox.
+- **Usage** — local token accounting across five harnesses, subscription quotas for Claude,
+  Codex, Antigravity and others, and OpenRouter spend, activity, and credits. Open Usage with `7` in the inbox.
   → [Usage analytics](docs/user/usage-analytics.md)
 - **Analyze** — where sessions went wrong: retry loops, failure streaks, rewinds, cache rebuilds,
   recurring errors, scored per session and grouped by project, tool, skill and model. Reads from a
@@ -161,6 +161,7 @@ rl config connect                   # choose the OpenRouter connection compactio
 rl usage [--breakdown] [--by X]     # token usage across claude/codex/devin/droid/opencode/pi
 rl usage local windows             # captured subscription windows from disk
 rl usage subscription [--cached]   # Claude and Codex quota windows
+rl usage limits [--json]           # every subscription account's saved usage, offline
 rl usage token [--cached]          # OpenRouter key spend, activity, and credits
 rl analyze [<selector>] [--by X]    # where sessions went wrong and where tokens went, from a SQLite index
 rl analyze session <id>             # one session in detail

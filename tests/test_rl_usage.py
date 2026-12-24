@@ -591,6 +591,7 @@ def test_usage_paths_are_enumerated_and_visible_in_help(capsys):
         "usage daily",
         "usage subscription",
         "usage token",
+        "usage limits",
         "usage account",
         "usage account list",
         "usage account add",
@@ -603,7 +604,7 @@ def test_usage_paths_are_enumerated_and_visible_in_help(capsys):
         (
             [],
             (
-                "session, windows, export, local, daily, subscription, token, account, "
+                "session, windows, export, local, daily, subscription, token, limits, account, "
                 "local session, local windows, local export, account list, account add, account update, "
                 "account remove, account unhide, account sign-in"
             ),

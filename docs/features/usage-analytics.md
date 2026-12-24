@@ -53,9 +53,12 @@ windows` likewise does not cover droid: those figures exist only behind Factory'
   environment key. Local token estimates and remote quota, spend and credit figures have
   their own units and scopes.
 - Usage accounts (`rl usage account`) give each provider login or key its own reports:
-  detected ones (the Claude capture, the default Codex login, keys in the environment) and added
+  detected ones (the Claude and Antigravity captures, the default Codex login, keys in the
+  environment) and added
   ones (Codex profile folders, Factory, OpenCode Go and OpenRouter keys in the Keychain).
   `--account=<id>` reads one; the circus app shows them as cards.
+- `rl usage limits` shows every subscription account's saved usage and reset times together,
+  offline. Antigravity's figures come from a capture its status line writes.
 - `--cached` shows the last fetched scope offline. A saved snapshot carries its timestamp
   and stale status. `--refresh` requests new data and honors retry times. The CLI may
   return successful reports alongside other scopes' errors.

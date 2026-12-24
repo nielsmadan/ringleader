@@ -20,11 +20,20 @@ from ..stateio import atomic_write_bytes, sigterm_deferred
 from .remote_types import fingerprint
 from .secret_store import SecretStore, SecretStoreError, valid_secret
 
-Provider = Literal["claude", "codex", "droid", "opencode-go", "openrouter"]
+Provider = Literal["claude", "codex", "antigravity", "droid", "opencode-go", "openrouter"]
 Origin = Literal["added", "detected"]
-CredentialKind = Literal["claude_profile", "codex_home", "token", "environment"]
+CredentialKind = Literal[
+    "claude_profile", "codex_home", "antigravity_capture", "token", "environment"
+]
 AccountScope = Literal["subscription", "token"]
-PROVIDERS: tuple[Provider, ...] = ("claude", "codex", "droid", "opencode-go", "openrouter")
+PROVIDERS: tuple[Provider, ...] = (
+    "claude",
+    "codex",
+    "antigravity",
+    "droid",
+    "opencode-go",
+    "openrouter",
+)
 ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MAX_LABEL = 64
 MAX_INPUT = 8192
@@ -95,10 +104,12 @@ SETUPS: dict[Provider, ProviderSetup] = {
 }
 _DISPLAY: dict[Provider, str] = {
     "claude": "Claude",
+    "antigravity": "Antigravity",
     **{key: value.display_name for key, value in SETUPS.items()},
 }
 _SCOPES: dict[Provider, AccountScope] = {
     "claude": "subscription",
+    "antigravity": "subscription",
     **{key: value.scope for key, value in SETUPS.items()},
 }
 ENVIRONMENT_VARIABLES: frozenset[str] = frozenset(
@@ -182,11 +193,12 @@ class Context:
     environment: Mapping[str, str]
     claude_profile: Path
     capture_path: Path
+    antigravity_capture_path: Path
     default_codex_home: Path
 
 
 def default_context(environment: Mapping[str, str] | None = None) -> Context:
-    from .claude_limits import default_capture_path  # noqa: PLC0415
+    from . import antigravity_limits, claude_limits  # noqa: PLC0415
 
     env = dict(os.environ if environment is None else environment)
     root = state_dir() / "usage"
@@ -196,7 +208,8 @@ def default_context(environment: Mapping[str, str] | None = None) -> Context:
         locks=root / "locks",
         environment=env,
         claude_profile=claude_config_dir(),
-        capture_path=default_capture_path(),
+        capture_path=claude_limits.default_capture_path(),
+        antigravity_capture_path=antigravity_limits.default_capture_path(),
         default_codex_home=Path(os.path.abspath(env.get("CODEX_HOME") or Path.home() / ".codex")),
     )
 
@@ -374,13 +387,13 @@ def _added(entry: Mapping[str, object], context: Context) -> Account:
         fields=tuple(_strings(entry["fields"])),
         fingerprints=dict(cast(dict[str, str], entry["fingerprints"])),
         home=home,
-        signed_in=None if home is None else (Path(home) / "auth.json").is_file(),
+        signed_in=None if home is None else os.path.isfile(os.path.join(home, "auth.json")),
     )
 
 
 def detect(context: Context) -> list[Account]:
     found: list[Account] = []
-    if context.capture_path.is_file():
+    if os.path.lexists(context.capture_path):
         found.append(
             Account(
                 id=detected_id("claude", os.path.abspath(context.claude_profile)),
@@ -392,7 +405,7 @@ def detect(context: Context) -> list[Account]:
             )
         )
     codex_home = str(context.default_codex_home)
-    if (context.default_codex_home / "auth.json").is_file():
+    if os.path.isfile(context.default_codex_home / "auth.json"):
         found.append(
             Account(
                 id=detected_id("codex", codex_home),
@@ -402,6 +415,17 @@ def detect(context: Context) -> list[Account]:
                 credential="codex_home",
                 home=codex_home,
                 signed_in=True,
+            )
+        )
+    if os.path.lexists(context.antigravity_capture_path):
+        found.append(
+            Account(
+                id=detected_id("antigravity", "statusline"),
+                label="Antigravity",
+                provider="antigravity",
+                origin="detected",
+                credential="antigravity_capture",
+                capture=str(context.antigravity_capture_path),
             )
         )
     for provider, setup in SETUPS.items():
@@ -455,6 +479,12 @@ def list_accounts(
                 raise
     accounts = _merged(raw, context)
     return [account for account in accounts if include_hidden or not account.hidden]
+
+
+def saved_accounts(context: Context) -> list[Account]:
+    """The visible accounts, without finishing an interrupted add or remove."""
+    merged = _merged(load_list(context.store_path), context)
+    return [account for account in merged if not account.hidden]
 
 
 def find_account(context: Context, account_id: str) -> Account:
@@ -577,7 +607,7 @@ def _setup(provider: str) -> ProviderSetup:
         raise AccountError(
             "unknown_provider",
             "Accounts can be added for codex, droid, opencode-go and openrouter; "
-            "Claude Code is detected, not added.",
+            "Claude Code and Antigravity are detected, not added.",
         )
     return setup
 

@@ -602,6 +602,7 @@ rl usage account unhide --json -- ID
 rl usage account sign-in -- ID                             terminal only; no document
 rl usage subscription --json --account=ID [--cached|--refresh]
 rl usage token        --json --account=ID [--report=all|key|activity|credits] [--days=1..30] [--cached|--refresh]
+rl usage limits       --json
 rl usage local        --json [--since=YYYY-MM-DD|--all] [--until=YYYY-MM-DD] [--by=project|repo|model|day|home|session|source] [--home=...] [--breakdown]
 ```
 
@@ -616,12 +617,14 @@ with `--source` or `--home` (usage error).
 An account is `{id, label, provider, origin}` (an `AccountRef`) plus `scope`, `credential`,
 `signed_in`, `hidden` and `created_at`.
 
-- `provider`: `claude`, `codex`, `droid`, `opencode-go` or `openrouter`. A client renders an
+- `provider`: `claude`, `codex`, `antigravity`, `droid`, `opencode-go` or `openrouter`. A client renders an
   unknown provider or credential as a neutral card.
 - `origin`: `added` (made by `account add`) or `detected` (found on this machine; never stored).
-- `scope`: `subscription` for claude, codex, droid and opencode-go; `token` for openrouter.
+- `scope`: `subscription` for claude, codex, antigravity, droid and opencode-go; `token` for
+  openrouter.
 - `credential`: `claude_profile` (the default Claude Code profile, reported from its status-line
-  capture), `codex_home` (a Codex profile folder), `token` (keys in the credential store) or
+  capture), `codex_home` (a Codex profile folder), `antigravity_capture` (the Antigravity
+  status-line capture), `token` (keys in the credential store) or
   `environment` (keys in rl's own environment).
 - `signed_in`: for `codex_home`, whether the folder holds a Codex login (`auth.json`); `null`
   for every other credential.
@@ -634,14 +637,15 @@ An account is `{id, label, provider, origin}` (an `AccountRef`) plus `scope`, `c
   entries with ids of their own.
 - `label`: 1 to 64 printable characters, no leading `-`, no surrounding space, unique per
   provider ignoring case (detected labels count). Detected labels are fixed: `Claude Code`,
-  `Codex`, `<display name> (environment)`.
+  `Codex`, `Antigravity`, `<display name> (environment)`.
 
 Detection:
 
 | Account | Detected when |
 |---|---|
-| Claude Code (`claude_profile`) | `claude-limits.json` exists under the state dir |
+| Claude Code (`claude_profile`) | anything is at `claude-limits.json` under the state dir |
 | Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
+| Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir |
 | `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank |
 
 ### `usage_accounts`
@@ -650,8 +654,9 @@ Detection:
 {"version": 1, "kind": "usage_accounts", "accounts": [Account, ...], "providers": [ProviderSetup, ...]}
 ```
 
-Accounts come in provider order (claude, codex, droid, opencode-go, openrouter), detected before
-added, then by label. `providers` lists what `add` accepts, with no Claude entry:
+Accounts come in provider order (claude, codex, antigravity, droid, opencode-go, openrouter),
+detected before added, then by label. `providers` lists what `add` accepts, with no Claude or
+Antigravity entry:
 
 ```json
 {"provider": "droid", "scope": "subscription", "display_name": "Droid (Factory)",
@@ -693,7 +698,7 @@ Refusal codes (closed list):
 
 | Code | When |
 |---|---|
-| `unknown_provider` | `add` for a provider not in `providers` (Claude included) |
+| `unknown_provider` | `add` for a provider not in `providers` (Claude and Antigravity included) |
 | `invalid_label` | the label breaks the label rules |
 | `duplicate_label` | another account of the provider has that label |
 | `invalid_input` | stdin is not one JSON object of strings, or names a field the provider does not take |
@@ -749,6 +754,7 @@ identity. A subscription account yields one result; an OpenRouter account yields
 | Credential | Report |
 |---|---|
 | `claude_profile` | The status-line capture: `status: "ok"`, `cached: true`, `fetched_at` = capture time, `stale` once the capture is over 600 s old. Windows keep their values; a `resets_at` in the past marks an elapsed window. No capture file: `not_configured`, `no_capture`. `--refresh` reads the capture too; nothing is fetched. |
+| `antigravity_capture` | The [Antigravity capture](#antigravity-status-line-capture), with the same `status`, `cached`, `fetched_at`, `stale`, `no_capture` and `--refresh` behaviour as the Claude capture. |
 | `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. A folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex. The detected default home needs `usage.codex_auth agent`, else `not_configured`, `opt_in_required`. |
 | `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`. |
 | droid, opencode-go | One `subscription` result: Factory's Standard and Droid Core windows (keys `standard:fiveHour` … `core:monthly`), or OpenCode Go's `rolling`, `weekly` and `monthly` meters (plan `Go`). A monthly window has `duration_minutes: null`. |
@@ -763,8 +769,9 @@ Result diagnostic codes (closed list):
 | Code | Status | Meaning |
 |---|---|---|
 | `cache_miss` | `uncached` | no saved report for this account |
-| `no_capture` | `not_configured` | Claude has written no status-line capture yet |
-| `capture_invalid` | `error` | the capture file is unreadable |
+| `no_capture` | `not_configured` | Claude or Antigravity has written no status-line capture yet |
+| `capture_invalid` | `error` | the capture file is unreadable or invalid |
+| `report_failed` | `error` | `usage limits` only: the account's saved data could not be read for another reason |
 | `not_signed_in` | `not_configured` | the Codex profile has no login, or Codex rejected it |
 | `opt_in_required` | `not_configured` | the default Codex home is not enabled (`usage.codex_auth`) |
 | `missing_key` | `not_configured` | the account has no key for this report |
@@ -792,6 +799,74 @@ fingerprint (plus report, days and dates). `--cached --account=ID` reads that ac
 the current key fingerprint (key accounts) or its newest entry (Codex). The commands without
 `--account` keep `usage/remote-v1.json`; the files are separate, so an older rl never rewrites
 the new one.
+
+### `usage_limits`
+
+`rl usage limits --json` prints every visible subscription account's saved report:
+
+```json
+{"version": 1, "kind": "usage_limits",
+ "diagnostic": null | {"code": "…", "message": "…", "retry_at": null},
+ "results": [ProviderResult, ...]}
+```
+
+Each result carries its `account`, and is the result `rl usage subscription --account=ID --cached`
+gives for it. Results come in account order. It is always offline and writes nothing: unlike
+`account list`, it leaves an interrupted `add` or `remove` for later. It opens only the account
+list, the config file, the status-line captures and `usage/remote-v2.json`, and starts no
+process. A figure saved by `rl usage subscription` without `--account` lives in
+`usage/remote-v1.json` and does not appear.
+
+A top-level `diagnostic` (`list_unreadable` or `invalid_config`) means `results` is `[]`. An
+account whose saved data cannot be read gives an `error` result and the others are still listed.
+When nothing more specific applies the diagnostic is `report_failed` and the result's
+`account.label` is its id.
+
+### Antigravity status-line capture
+
+Ringleader reads this file; the Antigravity status line writes it. It lives at
+`${XDG_DATA_HOME:-$HOME/.local/share}/ringleader/antigravity-limits.json` (an empty
+`XDG_DATA_HOME` counts as unset), with mode 0600.
+
+```json
+{"version": 1, "captured_at": 1798113600,
+ "quota": {"gemini-weekly": {"remaining_fraction": 0.6, "reset_time": "2026-12-29T12:00:00Z"},
+           "3p-weekly": {"disabled": true}}}
+```
+
+| Field | Value |
+|---|---|
+| `version` | the integer 1 |
+| `captured_at` | integer Unix seconds when the status line wrote the file |
+| `quota` | the payload's buckets under their own names, matching `[a-z0-9][a-z0-9._-]{0,63}`, at most 32 |
+| `remaining_fraction` | number from 0 to 1; only when the payload's value is valid, never a substitute |
+| `reset_time` | ISO 8601 string with an offset or `Z`, as the payload sends it (it can carry nanoseconds); only when valid |
+| `disabled` | a disabled bucket is written as exactly `{"disabled": true}` |
+
+The file holds nothing else from the payload: no account, path, prompt, model or session ID.
+
+The writer:
+
+- includes a bucket only if it has a valid `remaining_fraction` or is disabled;
+- leaves the file alone when `quota` is missing or not an object, or no bucket qualifies;
+- leaves a file under 600 s old alone when some bucket has the same `reset_time`, compared as an
+  exact string, and the new payload shows more remaining. This catches an idle session rendering
+  an old figure, but not every time, so a later capture can briefly show less used;
+- replaces the file atomically (a uniquely named `.antigravity-limits.*` temporary file in the
+  same folder, then a rename), holding `flock` on `antigravity-limits.lock` around the comparison
+  and the write;
+- never lets a capture failure break the status line.
+
+The reader treats the file as untrusted. It reads at most 64 KiB from a regular file and does not
+follow a symlink. A file that is not JSON, has another version, a bad `captured_at` or `quota`,
+more than 32 buckets, or a `captured_at` over 60 s in the future is `capture_invalid`. A bucket
+name outside the pattern is left out. A disabled bucket, or a missing or out-of-range fraction,
+gives `used_percent: null`; a bad `reset_time` gives `resets_at: null`.
+
+Each bucket is one window: `key` is the bucket name, `label` is "Gemini weekly" for
+`gemini-weekly`, "Third-party weekly" for `3p-weekly` and otherwise the name, `used_percent` is
+`100 × (1 − remaining_fraction)` to two decimals, and `duration_minutes` is 10080 for a
+`-weekly` name, else `null`.
 
 ### `usage_local`
 

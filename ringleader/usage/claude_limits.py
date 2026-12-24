@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -90,17 +92,34 @@ class CaptureError(Exception):
 _QUOTA_WINDOWS = {"five_hour": ("5-hour", 300), "seven_day": ("Weekly", 10080)}
 
 
-def read_capture(path: Path) -> tuple[str, tuple[QuotaWindow, ...]] | None:
-    """The capture's time and windows, however old; None when there is no capture file."""
+def _read_text(path: Path) -> str | None:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError as exc:
+        if os.path.islink(path):
+            raise CaptureError from exc
         return None
     except OSError as exc:
         raise CaptureError from exc
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise CaptureError
+        with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as handle:
+            return handle.read()
+    except OSError as exc:
+        raise CaptureError from exc
+    finally:
+        os.close(fd)
+
+
+def read_capture(path: Path) -> tuple[str, tuple[QuotaWindow, ...]] | None:
+    """The capture's time and windows, however old; None when there is no capture file."""
+    text = _read_text(path)
+    if text is None:
+        return None
+    try:
         body = as_dict(json.loads(text))
-    except (json.JSONDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise CaptureError from exc
     captured = _epoch_iso(body.get("captured_at"))
     if captured is None:
