@@ -328,9 +328,10 @@ and is usable. Cold cache-only lookups carry status `uncached` and are informati
 for adding, updating, removing and hiding accounts; `account_cli.py` is `rl usage account`.
 An added account is a key account (keys in the credential store) or a Codex profile folder under
 `usage/codex-homes/<id>`. Detected accounts are computed on every call and never stored: the
-default Claude Code profile when `claude-limits.json` exists, the default Codex home when it holds
-`auth.json`, Antigravity when its capture file exists, and one account per provider whose key variable is set in rl's environment. Only
-hidden detected ids are stored. Detected ids hash what was detected, so they are stable without a
+default Claude Code profile when anything is at `claude-limits.json`, the default Codex home when it holds
+`auth.json`, Antigravity when anything is at its capture path, and one account per provider whose key
+variable is set in rl's environment. A capture that is not a readable regular file therefore stays
+listed, and its report is `capture_invalid`. Only hidden detected ids are stored. Detected ids hash what was detected, so they are stable without a
 write.
 
 `secret_store.py` writes keys to the macOS Keychain through `/usr/bin/security` only: `security

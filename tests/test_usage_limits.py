@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import signal
+import stat
 import subprocess
 import sys
 from datetime import timedelta
@@ -275,6 +278,82 @@ def test_an_unreadable_codex_profile_leaves_the_other_accounts(capsys, monkeypat
     ]
 
 
+def _locked_link(path, tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "capture.json").write_text("{}")
+    path.symlink_to(locked / "capture.json")
+    locked.chmod(0)
+
+
+_UNREADABLE = {
+    "link-into-locked-folder": _locked_link,
+    "fifo": lambda path, _: os.mkfifo(path),
+    "directory": lambda path, _: path.mkdir(),
+    "dangling-link": lambda path, tmp_path: path.symlink_to(tmp_path / "gone"),
+}
+
+
+@pytest.fixture
+def _deadline():
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("a capture read blocked"))
+    signal.alarm(20)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.usefixtures("_deadline")
+@pytest.mark.parametrize("kind", list(_UNREADABLE))
+@pytest.mark.parametrize("provider", ["claude", "antigravity"])
+def test_a_capture_that_cannot_be_read_stays_listed(capsys, monkeypatch, tmp_path, provider, kind):
+    _fleet(capsys, monkeypatch)
+    capture = state_dir() / f"{provider}-limits.json"
+    capture.unlink()
+    _UNREADABLE[kind](capture, tmp_path)
+    try:
+        results = _limits(capsys)["results"]
+        code, out, err = _run(capsys, "account", "list", "--json")
+    finally:
+        if (tmp_path / "locked").exists():
+            (tmp_path / "locked").chmod(0o700)
+    codes = {r["provider"]: (r["diagnostic"] or {}).get("code") for r in results}
+    assert codes == {
+        "claude": None,
+        "codex": None,
+        "antigravity": None,
+        "droid": "cache_miss",
+        provider: "capture_invalid",
+    }
+    assert (code, err) == (0, "")
+    assert [a["provider"] for a in json.loads(out)["accounts"]] == [
+        "claude",
+        "codex",
+        "antigravity",
+        "droid",
+    ]
+
+
+@pytest.mark.parametrize("provider", ["claude", "antigravity"])
+def test_an_absent_capture_is_no_account(capsys, monkeypatch, provider):
+    _fleet(capsys, monkeypatch)
+    (state_dir() / f"{provider}-limits.json").unlink()
+    providers = [r["provider"] for r in _limits(capsys)["results"]]
+    assert providers == [p for p in ("claude", "codex", "antigravity", "droid") if p != provider]
+
+
+def _tree(root, *, skip):
+    """Every path under root with its mode, modification time and bytes."""
+    found = {}
+    for path in sorted(root.rglob("*")):
+        if path == skip:
+            continue
+        info = path.lstat()
+        content = path.read_bytes() if stat.S_ISREG(info.st_mode) else None
+        found[str(path.relative_to(root))] = (info.st_mode, info.st_mtime_ns, content)
+    return found
+
+
 _AUDITED = """
 import json, sys
 events, watched = [], {
@@ -312,6 +391,7 @@ def test_the_combined_report_opens_only_saved_usage(capsys, monkeypatch, tmp_pat
         path.write_text("{}")
     assert (tmp_path / "world" / "secrets.json").is_file()
     log = tmp_path / "audit.json"
+    before = _tree(tmp_path, skip=log)
 
     completed = subprocess.run(
         [sys.executable, "-P", "-c", _AUDITED, str(log)],
@@ -321,6 +401,7 @@ def test_the_combined_report_opens_only_saved_usage(capsys, monkeypatch, tmp_pat
         timeout=60,
     )
 
+    assert _tree(tmp_path, skip=log) == before
     audit = json.loads(log.read_text())
     providers = [result["provider"] for result in json.loads(completed.stdout)["results"]]
     assert (audit["code"], providers) == (

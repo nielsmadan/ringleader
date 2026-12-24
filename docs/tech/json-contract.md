@@ -643,9 +643,9 @@ Detection:
 
 | Account | Detected when |
 |---|---|
-| Claude Code (`claude_profile`) | `claude-limits.json` exists under the state dir |
+| Claude Code (`claude_profile`) | anything is at `claude-limits.json` under the state dir |
 | Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
-| Antigravity (`antigravity_capture`) | `antigravity-limits.json` exists under the state dir |
+| Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir |
 | `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank |
 
 ### `usage_accounts`

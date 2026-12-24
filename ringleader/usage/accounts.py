@@ -393,7 +393,7 @@ def _added(entry: Mapping[str, object], context: Context) -> Account:
 
 def detect(context: Context) -> list[Account]:
     found: list[Account] = []
-    if context.capture_path.is_file():
+    if os.path.lexists(context.capture_path):
         found.append(
             Account(
                 id=detected_id("claude", os.path.abspath(context.claude_profile)),
@@ -417,7 +417,7 @@ def detect(context: Context) -> list[Account]:
                 signed_in=True,
             )
         )
-    if context.antigravity_capture_path.is_file():
+    if os.path.lexists(context.antigravity_capture_path):
         found.append(
             Account(
                 id=detected_id("antigravity", "statusline"),
