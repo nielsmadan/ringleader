@@ -100,7 +100,7 @@ def read_capture(path: Path) -> tuple[str, tuple[QuotaWindow, ...]] | None:
         raise CaptureError from exc
     try:
         body = as_dict(json.loads(text))
-    except (json.JSONDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise CaptureError from exc
     captured = _epoch_iso(body.get("captured_at"))
     if captured is None:

@@ -21,13 +21,44 @@ full report.
 ### Usage accounts
 
 An account is one place usage is read from. Some are detected: Claude Code (from the status-line
-capture, after `rl install statusline`), your default Codex login, and `FACTORY_API_KEY`,
-`OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
+capture, after `rl install statusline`), Antigravity (from [its capture](#antigravity)), your
+default Codex login, and `FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
+`OPENROUTER_MANAGEMENT_KEY` in your environment. Add
 more with `rl usage account add`: a Codex profile (`--provider codex`, then
 `rl usage account sign-in <id>` to log it in), or a Factory, OpenCode Go or OpenRouter key, which
 rl prompts for and keeps in the macOS Keychain. `rl usage account remove <id>` deletes an added
 account and its key, or hides a detected one (`unhide` brings it back). Read one account with
 `rl usage subscription --account=<id>` or `rl usage token --account=<id>`.
+
+### Every account at once
+
+```sh
+rl usage limits
+rl usage limits --json
+```
+
+One block for each subscription account: how much of each window is used and when it resets.
+It only reads saved data: it contacts no provider and opens no transcript, credential file or
+keychain.
+Each account's figures are the ones `rl usage subscription --account=<id> --cached` shows:
+
+- Claude Code and Antigravity come from their status-line captures. A capture over ten minutes
+  old is marked stale.
+- Codex and key accounts show the last report fetched for that account. Fetch one with
+  `rl usage subscription --account=<id> --refresh`, or press `r` in the inbox. A figure saved by
+  `rl usage subscription` without `--account` does not appear here.
+- Your default Codex login also needs `rl config set usage.codex_auth agent`.
+
+An account with no saved figures, or with saved data that can't be read, says so. A reset time
+that has passed reads as expired.
+
+### Antigravity
+
+Antigravity's status line receives its quota, and Ringleader reads it from a capture file that the
+status line writes. `rl install statusline` does not set this up; the status line has to write the
+file as the [capture contract](../tech/json-contract.md#antigravity-status-line-capture) describes.
+The account appears once the file exists. A disabled quota, or one without a usable figure, reads
+as unknown.
 
 The CLI and inbox automatically save and reuse local usage results. Each report still checks
 which session files are present. It rereads new and edited files in range, including old

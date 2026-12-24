@@ -37,6 +37,13 @@ The running server inherits the user's `CODEX_HOME` and configuration. It can lo
 plugins and refresh its existing sign-in as part of normal Codex startup and account
 access. The version probe and app-server exchange share a 20-second budget.
 
+## Antigravity
+
+Antigravity passes its status line a JSON payload with `quota.<bucket>`, each holding
+`remaining_fraction` (0 to 1), `reset_time` (ISO 8601) and sometimes `disabled`. The known
+buckets are `gemini-weekly` and `3p-weekly`. Ringleader reads only the
+[capture file](../tech/json-contract.md#antigravity-status-line-capture) written from it.
+
 ## OpenRouter
 
 | Report | GET endpoint at `https://openrouter.ai` | Credential and scope |

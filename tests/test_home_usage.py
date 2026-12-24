@@ -13,6 +13,7 @@ from ringleader.devtools.tui_fixture import build_fixture
 from ringleader.home.app import InboxApp
 from ringleader.home.screens.output import run_commands
 from ringleader.home.screens.usage import UsageScreen, UsageView
+from ringleader.paths import state_dir
 from ringleader.tui import runner
 from ringleader.tui.background import CancelToken
 from ringleader.tui.runner import CommandRun
@@ -746,3 +747,26 @@ async def test_no_accounts_says_how_to_add_one(tmp_path, monkeypatch):
         await pilot.press("7", "tab")
         await until(pilot, lambda: "Saved reports" in screen_text(app))
         assert "No usage accounts. Add one with rl usage account add." in screen_text(app)
+
+
+async def test_subscription_view_lists_the_antigravity_account(tmp_path, monkeypatch):
+    now = datetime.now(UTC)
+    state_dir().mkdir(parents=True, exist_ok=True)
+    bucket = {"remaining_fraction": 0.6, "reset_time": (now + timedelta(days=5)).isoformat()}
+    (state_dir() / "antigravity-limits.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "captured_at": int(now.timestamp()),
+                "quota": {"gemini-weekly": bucket},
+            }
+        )
+    )
+    app = _app(build_fixture(tmp_path, threads=5, now=NOW_DT).registry_path)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await until(pilot, lambda: app.idle)
+        await pilot.press("7", "tab")
+        await until(pilot, lambda: "Saved reports" in screen_text(app), timeout=SPAWN_DEADLINE)
+        lines = app.screen.query_one("#output-log", Log).lines
+        assert lines[:3] == ["Antigravity", "===========", "Antigravity subscription"]
+        assert lines[4].startswith("  Gemini weekly (10,080 min)   40% used   resets ")

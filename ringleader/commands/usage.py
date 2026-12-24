@@ -551,6 +551,28 @@ def _cmd_subscription(argv: list[str], prog: str) -> int:
     )
 
 
+def _cmd_limits(argv: list[str], prog: str) -> int:
+    from ..usage.account_reports import saved_limits  # noqa: PLC0415
+    from ..usage.remote_cache import utc_now  # noqa: PLC0415
+    from ..usage.remote_render import limits_text  # noqa: PLC0415
+
+    parser = argparse.ArgumentParser(
+        prog=f"{prog} limits",
+        description="Saved subscription usage of every account. Reads only saved data.",
+    )
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    document = saved_limits(clock=utc_now)
+    if args.json:
+        print(document.to_json())
+        return 0
+    if document.diagnostic is not None:
+        print(document.diagnostic.message, file=sys.stderr)
+        return 1
+    print(limits_text(document.results, utc_now()))
+    return 0
+
+
 def _cmd_token(argv: list[str], prog: str) -> int:
     from ..usage.openrouter import SCOPES  # noqa: PLC0415
     from ..usage.remote_cache import MAX_ACTIVITY_DAYS, utc_now  # noqa: PLC0415
@@ -639,6 +661,7 @@ _ACTIONS = {
     "daily": _cmd_daily,
     "subscription": _cmd_subscription,
     "token": _cmd_token,
+    "limits": _cmd_limits,
     "account": _cmd_account,
 }
 ACCOUNT_ACTIONS = ("list", "add", "update", "remove", "unhide", "sign-in")

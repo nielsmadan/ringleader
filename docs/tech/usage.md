@@ -226,6 +226,7 @@ twice. `rl usage --merge <dir>` is the consumer.
 - `usage/aggregate.py` — `READERS`, `rollup()`, `in_window()`.
 - `usage/pricing.py` — `PRICES`, `estimate()`.
 - `usage/claude_limits.py` — `read_windows()`, `default_capture_path()`.
+- `usage/antigravity_limits.py` — `read_capture()`, `default_capture_path()`.
 - `commands/usage.py` — local accounting and remote command routing.
 
 ### Remote reporting foundations
@@ -328,7 +329,7 @@ for adding, updating, removing and hiding accounts; `account_cli.py` is `rl usag
 An added account is a key account (keys in the credential store) or a Codex profile folder under
 `usage/codex-homes/<id>`. Detected accounts are computed on every call and never stored: the
 default Claude Code profile when `claude-limits.json` exists, the default Codex home when it holds
-`auth.json`, and one account per provider whose key variable is set in rl's environment. Only
+`auth.json`, Antigravity when its capture file exists, and one account per provider whose key variable is set in rl's environment. Only
 hidden detected ids are stored. Detected ids hash what was detected, so they are stable without a
 write.
 
@@ -361,6 +362,15 @@ app-server client as the legacy report with `CODEX_HOME` passed explicitly, whil
 folder's lock from `accounts.home_lock`, so two rl processes never share one profile's refresh
 token. Key accounts go through `_keyed`, which mirrors the legacy OpenRouter flow (snapshot reuse,
 endpoint backoff, stale data after a failure, secret scrubbing) but keys the cache by account.
+The Antigravity account reads `antigravity_limits.read_capture()` the same way. Its detected id
+hashes a constant, so a later on-demand read can report under the same account. See the
+[capture contract](json-contract.md#antigravity-status-line-capture).
+
+`account_reports.saved_limits()` is `rl usage limits`: it lists accounts with
+`accounts.saved_accounts()`, which never finishes an interrupted add or remove, and runs the same
+report code as `--account=ID --cached` for each subscription account. One account's failure is
+caught there and becomes that account's error result.
+
 `--cached` uses the fingerprint stored in the list (or derived from the environment value), so
 an offline read never touches the Keychain.
 

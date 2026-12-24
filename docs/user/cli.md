@@ -20,6 +20,7 @@ rl
 ├── usage                       token usage across claude/codex/devin/droid/opencode/pi
 │   ├── local [session|windows|export] explicit local accounting and nested aliases
 │   ├── subscription            Claude and Codex quota windows
+│   ├── limits                  every subscription account's saved usage, offline
 │   ├── token                   OpenRouter key spend, activity, and credits
 │   ├── account <list|add|update|remove|unhide|sign-in>  usage accounts and their keys
 │   ├── session <id>            where one session's tokens went
@@ -56,8 +57,9 @@ rl
 | `rl usage` | Token usage from local transcript files and agent databases. | `--by day\|home\|model\|project\|repo\|session\|source`, `--breakdown`, `--source`, `--home <source[:label]=path\|label>`, `--days`/`--since`/`--until` (`YYYY-MM-DD`), `--all`, `--archived` (compacted sessions are not counted), `--limit`, `--merge`, `--json` |
 | `rl usage local` | Explicit local accounting; same output and flags as bare `rl usage`. Nested `local session`, `local windows` and `local export` accept their root aliases' arguments. | Same flags as `rl usage` |
 | `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--home <source[:label]=path\|label>`, `--account ID` (one usage account), `--cached\|--refresh`, `--json` |
+| `rl usage limits` | Every subscription account's saved usage and reset times. Offline: reads status-line captures and saved reports, and contacts no provider. | `--json` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--account ID` (one usage account), `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
-| `rl usage account list` | Usage accounts: added keys and Codex profiles, plus detected ones (the Claude Code capture, a signed-in default Codex home, provider keys in the environment). | `--all` (include hidden), `--json` |
+| `rl usage account list` | Usage accounts: added keys and Codex profiles, plus detected ones (the Claude Code and Antigravity captures, a signed-in default Codex home, provider keys in the environment). | `--all` (include hidden), `--json` |
 | `rl usage account add` | Add a Codex profile or a key account. Keys are read as one JSON object on stdin, or prompted for on a terminal, and kept in the Keychain. | `--provider codex\|droid\|opencode-go\|openrouter`, `--label`, `--json` |
 | `rl usage account update <id>` | Replace an added key account's secrets (stdin, as for `add`). | `--json` |
 | `rl usage account remove <id>` | Delete an added account with its keys and profile folder; hide a detected one. | `--json` |
