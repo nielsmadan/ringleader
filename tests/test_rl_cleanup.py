@@ -1835,12 +1835,79 @@ def test_last_look_catches_companion_or_switch_off_in_hide_from_picker(
     ("row", "should_block"),
     [
         ({"type": "queue-operation", "operation": "enqueue", "content": "queued text"}, True),
+        (
+            {
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "content": [{"type": "image", "source": {"data": "x"}}],
+            },
+            True,
+        ),
+        ({"type": "queue-operation", "operation": "enqueue", "prompt": "queued text"}, True),
         ({"type": "queue-operation", "operation": "dequeue"}, False),
         ({"type": "progress", "data": {"type": "bash_progress", "output": "cmd output"}}, True),
+        (
+            {
+                "type": "progress",
+                "data": {"message": {"content": [{"type": "image", "source": {"data": "x"}}]}},
+            },
+            True,
+        ),
         ({"type": "progress", "data": {"type": "hook_progress", "unknownNote": "extra"}}, True),
         ({"type": "progress", "data": {"type": "hook_progress"}}, False),
         ({"type": "last-prompt", "lastPrompt": "unshown prompt"}, True),
-        ({"type": "last-prompt", "lastPrompt": "hello"}, False),
+        ({"type": "last-prompt", "lastPrompt": ["list prompt"]}, True),
+        ({"type": "last-prompt"}, False),
+        (
+            {
+                "type": "user",
+                "isMeta": True,
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "image", "source": {"data": "x"}}],
+                },
+            },
+            True,
+        ),
+        (
+            {
+                "type": "user",
+                "isMeta": True,
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "document", "source": {"data": "x"}}],
+                },
+            },
+            True,
+        ),
+        (
+            {
+                "type": "user",
+                "isMeta": True,
+                "message": {"role": "user", "content": "injected text"},
+            },
+            False,
+        ),
+        (
+            {
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "text", "text": {"value": "bad"}}],
+                },
+            },
+            True,
+        ),
+        (
+            {
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "text", "content": "missing text"}],
+                },
+            },
+            True,
+        ),
     ],
 )
 def test_claude_conditional_empty_rows(row, should_block, tmp_path, capsys):
@@ -1869,6 +1936,16 @@ def test_claude_conditional_empty_rows(row, should_block, tmp_path, capsys):
     listed = allow(tmp_path, ("claude-code", sid))
     name = f"claude-code:{sid}"
     code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    if isinstance(row.get("message", {}).get("content"), list) and any(
+        isinstance(b, dict)
+        and b.get("type") == "text"
+        and not isinstance(b.get("text"), str)
+        and b.get("text") is not None
+        for b in row["message"]["content"]
+    ):
+        assert code == 1
+        assert cleanup._read_counts({"source": "claude-code", "file": str(path)}) == (1, 0, 0)
+        return
     assert code == 0
     if should_block:
         assert doc["leftOutItems"] == 1
@@ -2186,3 +2263,145 @@ def test_read_reports_omitted_tool_items_for_claude_codex_and_pi(tmp_path, capsy
         assert code == 0 and doc["omittedToolItems"] == 2
         code, out, _err = rl(capsys, "cleanup", "read", qual, "--sessions", listed)
         assert code == 0 and "[2 tool call/output items not shown]" in out
+
+
+def test_pi_error_message_and_non_string_text_block_block_worthless(tmp_path, capsys):
+    for name_suffix, extra in [
+        (
+            "pi_err",
+            {
+                "type": "message",
+                "id": "z",
+                "message": {"role": "assistant", "content": [], "errorMessage": "boom"},
+            },
+        ),
+        (
+            "pi_bad_text",
+            {
+                "type": "message",
+                "id": "z",
+                "message": {"role": "user", "content": [{"type": "text", "text": ["not str"]}]},
+            },
+        ),
+    ]:
+        sid = session_id("pi", name_suffix)
+        path = (
+            Path(os.environ["PI_SESSIONS_DIR"])
+            / "-work-app"
+            / f"2026-09-01T10-00-00-000Z_{sid}.jsonl"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "session",
+                            "id": sid,
+                            "timestamp": "2026-09-01T10:00:00Z",
+                            "cwd": "/work/app",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "message",
+                            "id": "m1",
+                            "timestamp": "2026-09-01T10:00:01Z",
+                            "message": {
+                                "role": "user",
+                                "content": [{"type": "text", "text": "hello"}],
+                            },
+                        }
+                    ),
+                    json.dumps(extra),
+                ]
+            )
+            + "\n"
+        )
+        world.age(path, 30)
+        listed = allow(tmp_path, ("pi", sid))
+        name = f"pi:{sid}"
+        if name_suffix == "pi_bad_text":
+            with pytest.raises(TypeError):
+                rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+            assert cleanup._read_counts({"source": "pi", "file": str(path)}) == (1, 0, 0)
+            continue
+        code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+        assert code == 0 and doc["leftOutItems"] == 1
+        code, err = rl_json(
+            capsys,
+            "cleanup",
+            "record",
+            name,
+            "--sessions",
+            listed,
+            "--outcome",
+            "worthless",
+            "--if-fingerprint",
+            doc["fingerprint"],
+        )
+        assert code == 1 and "unshown items" in err["message"]
+
+
+def test_codex_injected_with_image_blocks_worthless(tmp_path, capsys):
+    sid = session_id("codex", "inj_img")
+    path = (
+        Path(os.environ["CODEX_SESSIONS_DIR"])
+        / "2026"
+        / "09"
+        / "01"
+        / f"rollout-2026-09-01T10-00-00-{sid}.jsonl"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "session_meta",
+                        "payload": {
+                            "id": sid,
+                            "cwd": "/work/app",
+                            "timestamp": "2026-09-01T10:00:00Z",
+                            "source": "cli",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "input_text",
+                                    "text": "<environment_context>a</environment_context>",
+                                },
+                                {"type": "input_image", "image_url": "https://example.com/a.png"},
+                            ],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    world.age(path, 30)
+    listed = allow(tmp_path, ("codex", sid))
+    name = f"codex:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0 and doc["leftOutItems"] == 1
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        name,
+        "--sessions",
+        listed,
+        "--outcome",
+        "worthless",
+        "--if-fingerprint",
+        doc["fingerprint"],
+    )
+    assert code == 1 and "unshown items" in err["message"]

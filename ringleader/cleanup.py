@@ -45,7 +45,6 @@ from .sources.base import (
     StoredSource,
     stat_fingerprint,
 )
-from .transcript import text_blocks
 
 VERSION: Final = 1
 LIST_KIND: Final = "cleanup_sessions"
@@ -286,6 +285,8 @@ def _classify_blocks(content: object) -> tuple[int, int, int]:
             continue
         btype = block.get("type")
         if btype == "text":
+            if not isinstance(block.get("text"), str):
+                left_out += 1
             continue
         if btype in _TOOL_BLOCK_TYPES:
             tools += 1
@@ -296,6 +297,11 @@ def _classify_blocks(content: object) -> tuple[int, int, int]:
     return left_out, tools, thinking
 
 
+_QUEUE_OP_EMPTY_KEYS: Final = frozenset({"type", "operation", "timestamp", "sessionId"})
+_LAST_PROMPT_EMPTY_KEYS: Final = frozenset({"type", "sessionId", "timestamp"})
+_PROGRESS_EMPTY_KEYS: Final = frozenset(
+    {"type", "data", "timestamp", "uuid", "parentUuid", "sessionId", "toolUseID", "parentToolUseID"}
+)
 _PROGRESS_EMPTY_DATA_KEYS: Final = frozenset(
     {
         "type",
@@ -309,10 +315,13 @@ _PROGRESS_EMPTY_DATA_KEYS: Final = frozenset(
         "status",
     }
 )
+_PI_MESSAGE_KEYS: Final = frozenset(
+    {"role", "content", "timestamp", "api", "provider", "model", "usage", "stopReason"}
+)
 
 
 def _is_empty_progress(record: dict[str, Any]) -> bool:
-    if record.get("content") is not None:
+    if not (record.keys() <= _PROGRESS_EMPTY_KEYS):
         return False
     data = record.get("data")
     if data is None:
@@ -324,45 +333,25 @@ def _is_empty_progress(record: dict[str, Any]) -> bool:
     )
 
 
-def _has_text_field(value: object) -> bool:
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, list):
-        return any(_has_text_field(item) for item in value)
-    if isinstance(value, dict):
-        return any(
-            _has_text_field(value.get(key))
-            for key in ("content", "text", "message", "messages", "output", "fullOutput")
-        )
-    return False
+def _is_empty_metadata_row(record: dict[str, Any], allowed_keys: frozenset[str]) -> bool:
+    return record.keys() <= allowed_keys and all(
+        v is None or isinstance(v, str | int | float | bool) for v in record.values()
+    )
 
 
-def _classify_claude_record(
-    record: dict[str, Any], shown_user_texts: set[str]
-) -> tuple[int, int, int]:
+def _classify_claude_record(record: dict[str, Any]) -> tuple[int, int, int]:
     t = record.get("type")
     if t in ("user", "assistant"):
         msg = record.get("message")
         if not isinstance(msg, dict):
             return 1, 0, 0
-        if t == "user":
-            text = text_blocks(msg).strip()
-            if text:
-                shown_user_texts.add(text)
         return _classify_blocks(msg.get("content"))
     if t == "queue-operation":
-        return (1, 0, 0) if _has_text_field(record.get("content")) else (0, 0, 0)
+        return (0, 0, 0) if _is_empty_metadata_row(record, _QUEUE_OP_EMPTY_KEYS) else (1, 0, 0)
     if t == "progress":
         return (0, 0, 0) if _is_empty_progress(record) else (1, 0, 0)
     if t == "last-prompt":
-        prompt = (
-            record.get("lastPrompt")
-            if isinstance(record.get("lastPrompt"), str)
-            else record.get("content")
-        )
-        if not isinstance(prompt, str) or not prompt.strip():
-            return 0, 0, 0
-        return (0, 0, 0) if prompt.strip() in shown_user_texts else (1, 0, 0)
+        return (0, 0, 0) if _is_empty_metadata_row(record, _LAST_PROMPT_EMPTY_KEYS) else (1, 0, 0)
     return (0, 0, 0) if t in _CLAUDE_EMPTY_TYPES else (1, 0, 0)
 
 
@@ -415,12 +404,16 @@ def _classify_pi_record(record: dict[str, Any]) -> tuple[int, int, int]:
         if role in ("toolResult", "bashExecution"):
             return 0, 1, 0
         if role in ("user", "assistant"):
-            return _classify_blocks(msg.get("content"))
+            lo, tl, th = _classify_blocks(msg.get("content"))
+            if not (msg.keys() <= _PI_MESSAGE_KEYS):
+                lo += 1
+            return lo, tl, th
         return 1, 0, 0
     return 1, 0, 0
 
 
 _CLASSIFIERS: Final[dict[str, Callable[[dict[str, Any]], tuple[int, int, int]]]] = {
+    "claude-code": _classify_claude_record,
     "codex": _classify_codex_record,
     "pi": _classify_pi_record,
 }
@@ -428,19 +421,12 @@ _CLASSIFIERS: Final[dict[str, Callable[[dict[str, Any]], tuple[int, int, int]]]]
 
 def _read_counts(thread: Mapping[str, Any]) -> tuple[int | None, int | None, int | None]:
     """Return (leftOutItems, omittedToolItems, omittedThinkingItems) for `thread`."""
-    source = str(thread.get("source") or "")
-    classifier = _CLASSIFIERS.get(source)
+    classifier = _CLASSIFIERS.get(str(thread.get("source") or ""))
     file_path = thread.get("file")
-    if (
-        (classifier is None and source != "claude-code")
-        or not isinstance(file_path, str)
-        or not file_path
-    ):
+    if classifier is None or not isinstance(file_path, str) or not file_path:
         return None, None, None
-    from .compaction.render import is_injected_record  # noqa: PLC0415
 
     left_out = tools = thinking = 0
-    shown_user_texts: set[str] = set()
     try:
         with open_text(file_path, errors="replace") as fh:
             for raw in fh:
@@ -455,13 +441,7 @@ def _read_counts(thread: Mapping[str, Any]) -> tuple[int | None, int | None, int
                 if not isinstance(record, dict):
                     left_out += 1
                     continue
-                if is_injected_record(record):
-                    continue
-                if source == "claude-code":
-                    lo, tl, th = _classify_claude_record(record, shown_user_texts)
-                else:
-                    assert classifier is not None
-                    lo, tl, th = classifier(record)
+                lo, tl, th = classifier(record)
                 left_out += lo
                 tools += tl
                 thinking += th
