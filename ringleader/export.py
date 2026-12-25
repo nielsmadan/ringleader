@@ -44,7 +44,9 @@ def _codex_text(payload: dict[str, Any]) -> str:
     content = payload.get("content")
     if not isinstance(content, list):
         return ""
-    return " ".join(c.get("text", "") for c in content if isinstance(c, dict)).strip()
+    return " ".join(
+        text for c in content if isinstance(c, dict) and isinstance(text := c.get("text"), str)
+    ).strip()
 
 
 def _cursor_chunks(o: dict[str, Any]) -> list[str]:

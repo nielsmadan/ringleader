@@ -1969,16 +1969,6 @@ def test_claude_conditional_empty_rows(row, should_block, tmp_path, capsys):
     listed = allow(tmp_path, ("claude-code", sid))
     name = f"claude-code:{sid}"
     code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
-    if isinstance(row.get("message", {}).get("content"), list) and any(
-        isinstance(b, dict)
-        and b.get("type") == "text"
-        and not isinstance(b.get("text"), str)
-        and b.get("text") is not None
-        for b in row["message"]["content"]
-    ):
-        assert code == 1
-        assert cleanup._read_counts({"source": "claude-code", "file": str(path)}) == (1, 0, 0)
-        return
     assert code == 0
     if should_block:
         assert doc["leftOutItems"] == 1
@@ -2354,11 +2344,6 @@ def test_pi_error_message_and_non_string_text_block_block_worthless(tmp_path, ca
         world.age(path, 30)
         listed = allow(tmp_path, ("pi", sid))
         name = f"pi:{sid}"
-        if name_suffix == "pi_bad_text":
-            with pytest.raises(TypeError):
-                rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
-            assert cleanup._read_counts({"source": "pi", "file": str(path)}) == (1, 0, 0)
-            continue
         code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
         assert code == 0 and doc["leftOutItems"] == 1
         code, err = rl_json(
@@ -2709,6 +2694,67 @@ def test_read_shows_and_marks_all_new_row_kinds_and_preserves_export_default(tmp
             "pi",
             {"type": "custom_message", "content": "note", "unknownExtra": 1},
         ),
+        (
+            "claude-code",
+            {
+                "type": "attachment",
+                "attachment": {
+                    "type": "queued_command",
+                    "prompt": "queued",
+                    "origin": {"kind": "human", "body": "hidden"},
+                },
+            },
+        ),
+        (
+            "claude-code",
+            {
+                "type": "attachment",
+                "origin": {"kind": "human", "body": "hidden"},
+                "attachment": {"type": "queued_command", "prompt": "queued"},
+            },
+        ),
+        (
+            "claude-code",
+            {
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "origin": {"kind": "human", "body": "hidden"},
+                "content": "queued",
+            },
+        ),
+        (
+            "claude-code",
+            {
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "content": [{"type": "text", "text": "queued", "body": "hidden"}],
+            },
+        ),
+        (
+            "pi",
+            {
+                "type": "custom_message",
+                "content": [{"type": "text", "text": "note", "body": "hidden"}],
+            },
+        ),
+        (
+            "codex",
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "agent_message",
+                    "author": "worker",
+                    "content": [{"type": "output_text", "text": "ok", "body": "hidden"}],
+                },
+            },
+        ),
+        (
+            "pi",
+            {
+                "type": "custom_message",
+                "content": [{"type": "text", "text": "note", "textSignature": 123}],
+            },
+        ),
     ],
 )
 def test_new_row_kinds_with_image_or_unknown_key_still_block_worthless(
@@ -2821,3 +2867,83 @@ def test_injected_queued_messages_stay_left_out_and_new_text_counts_towards_max_
     assert "HEAD_START" in doc["untrustedText"]
     assert "TAIL_END" in doc["untrustedText"]
     assert "characters left out]" in doc["untrustedText"]
+
+
+def test_pi_custom_message_text_signature_and_list_type_or_text_blocks(tmp_path, capsys):
+    ok_sid = session_id("pi", "text_sig")
+    _write_pi(
+        ok_sid,
+        [
+            {"type": "session", "id": ok_sid, "timestamp": "2026-09-01T10:00:00Z", "cwd": "/work"},
+            {
+                "type": "custom_message",
+                "content": [{"type": "text", "text": "signed note", "textSignature": "sig-1"}],
+            },
+        ],
+    )
+    bad_type_sid = session_id("claude-code", "list_type")
+    _write_claude(
+        bad_type_sid,
+        [
+            {
+                "sessionId": bad_type_sid,
+                "cwd": "/work/app",
+                "timestamp": "2026-09-01T10:00:00Z",
+                "type": "user",
+                "uuid": "u1",
+                "message": {"role": "user", "content": [{"type": ["text"], "text": "x"}]},
+            }
+        ],
+    )
+    listed = allow(tmp_path, ("pi", ok_sid), ("claude-code", bad_type_sid))
+    code, ok_doc = rl_json(capsys, "cleanup", "read", f"pi:{ok_sid}", "--sessions", listed)
+    assert code == 0 and ok_doc["leftOutItems"] == 0
+    assert "signed note" in ok_doc["untrustedText"]
+
+    code, bad_doc = rl_json(
+        capsys, "cleanup", "read", f"claude-code:{bad_type_sid}", "--sessions", listed
+    )
+    assert code == 0 and bad_doc["leftOutItems"] == 1
+
+
+def test_queued_command_with_unallowed_delivery_keys_shows_prompt_and_blocks(tmp_path, capsys):
+    sid = session_id("claude-code", "qc_delivery")
+    _write_claude(
+        sid,
+        [
+            {
+                "sessionId": sid,
+                "cwd": "/work/app",
+                "timestamp": "2026-09-01T10:00:00Z",
+                "type": "user",
+                "uuid": "u1",
+                "message": {"role": "user", "content": "hello"},
+            },
+            {
+                "type": "attachment",
+                "delivery_id": "d1",
+                "source_uuid": "u1",
+                "rowSource": "queue",
+                "rendered": [{"content": "rendered"}],
+                "attachment": {"type": "queued_command", "prompt": "visible queued prompt"},
+            },
+        ],
+    )
+    listed = allow(tmp_path, ("claude-code", sid))
+    name = f"claude-code:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0 and doc["leftOutItems"] == 1
+    assert "visible queued prompt" in doc["untrustedText"]
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        name,
+        "--sessions",
+        listed,
+        "--outcome",
+        "worthless",
+        "--if-fingerprint",
+        doc["fingerprint"],
+    )
+    assert code == 1 and "unshown items" in err["message"]

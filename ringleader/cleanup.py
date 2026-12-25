@@ -284,6 +284,9 @@ def _classify_blocks(content: object) -> tuple[int, int, int]:
             left_out += 1
             continue
         btype = block.get("type")
+        if not isinstance(btype, str):
+            left_out += 1
+            continue
         if btype == "text":
             if not isinstance(block.get("text"), str):
                 left_out += 1
@@ -371,15 +374,41 @@ _PI_CUSTOM_MESSAGE_KEYS: Final = frozenset(
 )
 
 
+_ORIGIN_KEYS: Final = frozenset({"kind", "from", "msg_id", "producer"})
+_PI_CUSTOM_TEXT_BLOCK_EXTRAS: Final = frozenset({"textSignature"})
+
+
 def _is_primitive(value: object) -> bool:
     return value is None or isinstance(value, str | int | float | bool)
 
 
-def _is_primitive_dict(value: object) -> bool:
+def _is_origin(value: object) -> bool:
     return value is None or (
         isinstance(value, dict)
-        and all(isinstance(k, str) and _is_primitive(v) for k, v in value.items())
+        and value.keys() <= _ORIGIN_KEYS
+        and all(_is_primitive(v) for v in value.values())
     )
+
+
+def _strict_text_blocks_ok(
+    content: object,
+    *,
+    block_types: frozenset[str],
+    extra_keys: frozenset[str] = frozenset(),
+) -> bool:
+    if isinstance(content, str):
+        return True
+    if not isinstance(content, list):
+        return False
+    allowed = frozenset({"type", "text"}) | extra_keys
+    for block in content:
+        if not isinstance(block, dict) or not (block.keys() <= allowed):
+            return False
+        if block.get("type") not in block_types or not isinstance(block.get("text"), str):
+            return False
+        if any(k in block and not isinstance(block[k], str) for k in extra_keys):
+            return False
+    return True
 
 
 def _is_empty_progress(record: dict[str, Any]) -> bool:
@@ -408,11 +437,10 @@ def _is_claude_queue_operation(record: dict[str, Any]) -> bool:
         _is_primitive(v) for k, v in record.items() if k not in ("content", "prompt", "origin")
     ):
         return False
-    if not _is_primitive_dict(record.get("origin")):
+    if not _is_origin(record.get("origin")):
         return False
     if "content" in record:
-        lo, tl, th = _classify_blocks(record["content"])
-        return lo == 0 and tl == 0 and th == 0
+        return _strict_text_blocks_ok(record["content"], block_types=frozenset({"text"}))
     return "prompt" in record and isinstance(record["prompt"], str)
 
 
@@ -421,14 +449,14 @@ def _is_claude_queued_command(record: dict[str, Any]) -> bool:
         return False
     if not all(_is_primitive(v) for k, v in record.items() if k not in ("attachment", "origin")):
         return False
-    if not _is_primitive_dict(record.get("origin")):
+    if not _is_origin(record.get("origin")):
         return False
     att = record.get("attachment")
     if not isinstance(att, dict) or att.get("type") != "queued_command":
         return False
     if not (att.keys() <= _CLAUDE_QUEUED_COMMAND_KEYS) or not isinstance(att.get("prompt"), str):
         return False
-    return all(_is_primitive(v) for k, v in att.items() if k != "origin") and _is_primitive_dict(
+    return all(_is_primitive(v) for k, v in att.items() if k != "origin") and _is_origin(
         att.get("origin")
     )
 
@@ -472,16 +500,10 @@ def _classify_codex_agent_message(
     content = payload.get("content")
     if not isinstance(content, list):
         return 1, 0, 0
-    left_out = sum(
-        1
-        for c in content
-        if not (
-            isinstance(c, dict)
-            and c.get("type") in ("text", "input_text", "output_text")
-            and isinstance(c.get("text"), str)
-        )
+    ok = _strict_text_blocks_ok(
+        content, block_types=frozenset({"text", "input_text", "output_text"})
     )
-    return left_out, 0, 0
+    return (0, 0, 0) if ok else (1, 0, 0)
 
 
 def _classify_codex_compacted(record: dict[str, Any]) -> tuple[int, int, int]:
@@ -589,8 +611,12 @@ def _classify_pi_record(record: dict[str, Any]) -> tuple[int, int, int]:
             _is_primitive(v) for k, v in record.items() if k != "content"
         ):
             return 1, 0, 0
-        lo, tl, th = _classify_blocks(record.get("content"))
-        return (0, 0, 0) if lo == 0 and tl == 0 and th == 0 else (1, 0, 0)
+        ok = _strict_text_blocks_ok(
+            record.get("content"),
+            block_types=frozenset({"text"}),
+            extra_keys=_PI_CUSTOM_TEXT_BLOCK_EXTRAS,
+        )
+        return (0, 0, 0) if ok else (1, 0, 0)
     if t == "message":
         return _classify_pi_message(record.get("message"))
     return 1, 0, 0
