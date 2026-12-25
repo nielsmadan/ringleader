@@ -989,7 +989,7 @@ def test_converted_target_survives_codex_migrate_rollouts(tmp_path):
     snapshot = CodexAdapter(executable, (record,)).snapshot(
         SourceRequest(first.target, target, first.source_ref)
     )
-    expected = worker().store.artifacts(worker().transactions()[0]).conversation
+    expected = worker().store.artifacts(worker().list_transactions()[0]).conversation
     authored = [
         item for item in snapshot.conversation.history if item.provenance.origin == "authored"
     ]

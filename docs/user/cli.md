@@ -795,6 +795,14 @@ original `--registry` override when recovering an operation: journals bind the
 resolved registry path, and a mismatch fails with the required path before any
 publication or cleanup.
 
+`rl data transaction list` reads every conversion journal without modifying or
+removing files. If a journal cannot be read or decoded, the readable transactions
+are still listed, the unreadable one is reported with its ID, path, and error,
+and the command exits `1` (`0` when all journals are readable). With `--json`,
+an unreadable entry has only `id`, `path`, `state: "unreadable"`, and `error`
+(omitting the other fields of a readable operation). `resume` and `rollback`
+still refuse unreadable journals.
+
 All these commands accept `--json`, `--registry PATH` (default
 `$XDG_DATA_HOME/ringleader/registry.json`, or `~/.local/share/ringleader/registry.json`),
 `--operations PATH` (default `conversion/` under the ringleader data directory,

@@ -34,6 +34,13 @@ OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True)
+class UnreadableOperation:
+    id: str
+    path: Path
+    error: str
+
+
+@dataclass(frozen=True)
 class StoredRoots:
     home: str
     store: str
@@ -401,6 +408,21 @@ class OperationStore:
         ):
             raise PreservationError("Unknown conversion boundary")
         return operation
+
+    def list_operations(self) -> tuple[Operation | UnreadableOperation, ...]:
+        entries: list[Operation | UnreadableOperation] = []
+        for operation_id in self.ids():
+            try:
+                entries.append(self.load(operation_id))
+            except (OSError, ValueError, RuntimeError, TypeError, LookupError) as exc:
+                entries.append(
+                    UnreadableOperation(
+                        id=operation_id,
+                        path=self.directory(operation_id) / "journal.json",
+                        error=str(exc),
+                    )
+                )
+        return tuple(entries)
 
     def artifacts(self, operation: Operation) -> Artifacts:
         data = self._path(operation.id, "artifacts.json").read_bytes()

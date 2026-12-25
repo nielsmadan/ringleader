@@ -227,3 +227,28 @@ def test_a_transcript_compressed_since_the_last_scan_still_renders(tmp_path):
     compress_like_codex(f)
 
     assert render_conversation({"source": "codex", "sessionId": "s", "file": str(f)}) == plain
+
+
+def test_render_conversation_codex_skips_non_object_payloads(tmp_path):
+    f = tmp_path / "rollout.jsonl"
+    _write(
+        f,
+        [
+            {"type": "session_meta", "payload": {"session_id": "s", "cwd": "/p"}},
+            {"type": "response_item", "payload": ["unexpected", "list"]},
+            {"type": "response_item", "payload": "unexpected string"},
+            {"type": "response_item", "payload": 42},
+            {"type": "response_item", "payload": None},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "still readable"}],
+                },
+            },
+        ],
+    )
+    out = render_conversation(f)
+    assert "## USER" in out
+    assert "still readable" in out

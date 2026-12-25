@@ -75,7 +75,9 @@ def record_chunks(o: dict[str, Any], *, include_cleanup_extras: bool = False) ->
     if t is None and o.get("role") in ("user", "assistant"):
         return _cursor_chunks(o)
     if (
-        t == "response_item" and (payload := o.get("payload") or {}).get("type") == "message"
+        t == "response_item"
+        and isinstance(payload := o.get("payload"), dict)
+        and payload.get("type") == "message"
     ):  # codex
         return [c for c in (_turn(payload.get("role"), _codex_text(payload)),) if c]
     if include_cleanup_extras:

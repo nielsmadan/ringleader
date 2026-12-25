@@ -1021,3 +1021,55 @@ def test_a_compacted_archived_source_is_refused_naming_its_digest(environment, c
         in printed.out + printed.err
     )
     assert tree(environment) == before
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_transaction_list_reports_unreadable_journals_alongside_good_ones(
+    environment, capsys, json_output
+):
+    path, reg = seed(environment)
+    identifier = reg["threads"][0]["sessionId"]
+    assert invoke(path, "session", "convert", identifier, "--to", "pi", "--json") == 0
+    good_id = output(capsys)["results"][0]["operation_id"]
+
+    ops_root = conversion.conversion_operations_dir()
+    bad_json_id = "1" * 32
+    bad_json_dir = ops_root / bad_json_id
+    bad_json_dir.mkdir(parents=True)
+    bad_json_path = bad_json_dir / "journal.json"
+    bad_json_path.write_text("{not valid json", encoding="utf-8")
+
+    unreadable_id = "2" * 32
+    unreadable_dir = ops_root / unreadable_id
+    unreadable_dir.mkdir(parents=True)
+    unreadable_path = unreadable_dir / "journal.json"
+    unreadable_path.write_text("{}", encoding="utf-8")
+    unreadable_path.chmod(0o000)
+
+    try:
+        flags = ["--json"] if json_output else []
+        assert invoke(path, "data", "transaction", "list", *flags) == 1
+        out = capsys.readouterr().out
+        if json_output:
+            rows = json.loads(out)
+            by_id = {row["id"]: row for row in rows}
+            assert good_id in by_id and by_id[good_id]["state"] == "complete"
+            assert by_id[bad_json_id]["state"] == "unreadable"
+            assert by_id[bad_json_id]["path"] == str(bad_json_path)
+            assert by_id[bad_json_id]["error"]
+            assert by_id[unreadable_id]["state"] == "unreadable"
+            assert by_id[unreadable_id]["path"] == str(unreadable_path)
+            assert by_id[unreadable_id]["error"]
+        else:
+            assert f"{good_id}: complete" in out
+            assert bad_json_id in out and str(bad_json_path) in out
+            assert unreadable_id in out and str(unreadable_path) in out
+
+        assert bad_json_path.read_text(encoding="utf-8") == "{not valid json"
+        assert unreadable_path.exists()
+        assert invoke(path, "data", "transaction", "resume", bad_json_id, "--json") == 1
+        assert invoke(path, "data", "transaction", "rollback", bad_json_id, "--json") == 1
+        assert invoke(path, "data", "transaction", "resume", unreadable_id, "--json") == 1
+        assert invoke(path, "data", "transaction", "rollback", unreadable_id, "--json") == 1
+    finally:
+        unreadable_path.chmod(0o600)

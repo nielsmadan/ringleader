@@ -145,10 +145,10 @@ def _message_stats(path: Path) -> tuple[str | None, str | None, int]:
                 o = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if o.get("type") != "response_item":
+            if not isinstance(o, dict) or o.get("type") != "response_item":
                 continue
-            p = o.get("payload", {})
-            if p.get("type") != "message":
+            p = o.get("payload")
+            if not isinstance(p, dict) or p.get("type") != "message":
                 continue
             role = p.get("role")
             if role == "assistant":
@@ -156,8 +156,13 @@ def _message_stats(path: Path) -> tuple[str | None, str | None, int]:
                 continue
             if role != "user":
                 continue
+            content = p.get("content")
+            if not isinstance(content, list):
+                continue
             text = " ".join(
-                c.get("text", "") for c in p.get("content", []) if isinstance(c, dict)
+                c.get("text", "")
+                for c in content
+                if isinstance(c, dict) and isinstance(c.get("text"), str)
             ).strip()
             if not text:
                 continue
@@ -177,8 +182,9 @@ def _meta(path: Path) -> dict[str, Any]:
             if not line.strip():
                 continue
             o = json.loads(line)
-            if o.get("type") == "session_meta":
-                return cast(dict[str, Any], o.get("payload", {}))
+            if isinstance(o, dict) and o.get("type") == "session_meta":
+                payload = o.get("payload")
+                return cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
             return {}
     return {}
 

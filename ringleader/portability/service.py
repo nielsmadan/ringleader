@@ -36,6 +36,7 @@ from .operations import (
     Step,
     StoredRoots,
     StoredStage,
+    UnreadableOperation,
     digest,
     durable_directory,
     encode,
@@ -540,8 +541,8 @@ class ConversionService:
             self._check_excluded(operation)
             return self._run(operation, self.store.artifacts(operation), reused=True)
 
-    def transactions(self) -> tuple[Operation, ...]:
-        return tuple(self.store.load(key) for key in self.store.ids())
+    def list_transactions(self) -> tuple[Operation | UnreadableOperation, ...]:
+        return self.store.list_operations()
 
     def lineage(self, identity: Identity) -> tuple[dict[str, Any], ...]:
         return registry.conversion_lineage(
