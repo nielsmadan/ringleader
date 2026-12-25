@@ -161,7 +161,7 @@ class OpenCodeUsageReader:
 
 
 def _visible(excluded: tuple[str, ...]) -> str:
-    return f"m.session_id NOT IN ({', '.join('?' * len(excluded))})"
+    return f"m.session_id COLLATE NOCASE NOT IN ({', '.join('?' * len(excluded))})"
 
 
 def _wal(path: Path) -> Path:

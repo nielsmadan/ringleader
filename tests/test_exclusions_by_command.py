@@ -2,6 +2,7 @@
 checkpoints, Codex memories, forks, archived companions and an old analysis index."""
 
 import json
+import os
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,10 +22,10 @@ from tests.portability.test_service import Crash
 import cleanup_world as world
 import memory_helpers
 import test_rl_mem
-from cleanup_world import add, rl, rl_json, session_id
+from cleanup_world import AGENTS, add, canary, rl, rl_json, session_id
 from memory_helpers import KEY
 from memory_helpers import OTHER as KEPT
-from publish_worktree_helpers import git, queue, write_harvest
+from publish_worktree_helpers import git, queue
 from test_publish_worktree import template  # noqa: F401 -- a fixture
 from test_publish_worktree import world as repository  # noqa: F401 -- a fixture
 from test_rl_mem import _guard, pinned_codex_cli  # noqa: F401 -- a fixture
@@ -256,9 +257,11 @@ def test_a_removed_memory_of_an_excluded_session_is_not_put_back(
         assert KEY in _threads(capsys, "refresh")
 
 
+@pytest.mark.parametrize("named", [False, True])
 @pytest.mark.parametrize("end", ["sessions", "folders"])
 def test_a_fork_of_an_excluded_session_is_excluded_too(
     end,
+    named,
     environment,  # noqa: F811
     tmp_path,
     capsys,
@@ -275,17 +278,19 @@ def test_a_fork_of_an_excluded_session_is_excluded_too(
     known = registry.load_registry(path)["threads"]
     assert len(known) == 3
     paths.default_registry().parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(path, paths.default_registry())
-    named = {"sessions": [(row["source"], row["sessionId"])], "folders": [row["file"]]}
-    world.exclude(tmp_path, **{end: named[end]})
+    if not named:
+        shutil.copy(path, paths.default_registry())
+    entries = {"sessions": [(row["source"], row["sessionId"])], "folders": [row["file"]]}
+    world.exclude(tmp_path, **{end: entries[end]})
 
     for thread in known:
         capsys.readouterr()
         with world.opened_files() as opened:
-            code = cli.main(["data", "export", f"pi:{thread['sessionId']}"])
+            at = ("--registry", str(path)) if named else ()
+            code = cli.main(["data", "export", f"pi:{thread['sessionId']}", *at])
         assert (code, capsys.readouterr().out) == (1, "")
         assert [name for name in opened if thread["file"] in name] == []
-        assert exclusions.current().covers(thread["file"])
+        assert exclusions.current(path).covers(thread["file"])
 
 
 def test_a_transcript_named_after_another_id_is_covered_by_its_session_id(tmp_path, capsys):
@@ -311,8 +316,15 @@ def test_a_transcript_named_after_another_id_is_covered_by_its_session_id(tmp_pa
     assert [name for name in opened if other in name] == []
 
 
+@pytest.mark.parametrize("behind_a_link", [False, True])
 @pytest.mark.parametrize("excluded", [False, True])
-def test_a_companion_excluded_by_path_stays_closed_in_the_archive(excluded, tmp_path, capsys):
+def test_a_companion_excluded_by_path_stays_closed_in_the_archive(
+    excluded, behind_a_link, tmp_path, capsys, monkeypatch
+):
+    if behind_a_link:
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+        monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(tmp_path / "link"))
     side = add("claude-code", "s").with_suffix("") / "subagents" / "agent-a1.jsonl"
     rl(capsys, "session", "refresh")
     who = f"claude-code:{session_id('claude-code', 's')}"
@@ -321,7 +333,7 @@ def test_a_companion_excluded_by_path_stays_closed_in_the_archive(excluded, tmp_
     moved = Path(row["archivePath"]).with_suffix("") / "subagents" / side.name
     assert moved.is_file()
     if excluded:
-        world.exclude(tmp_path, folders=[side])
+        world.exclude(tmp_path, folders=[Path(os.path.realpath(side.parent)) / side.name])
 
     with world.opened_files() as opened:
         rl(capsys, "usage", "local", "--all", "--archived")
@@ -382,20 +394,43 @@ def test_a_config_link_that_leads_nowhere_stops_every_command(tmp_path, capsys):
     assert "links to a file that is gone" in err
 
 
-HIDDEN_ID = "3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b11"
+def _harvested(capsys, checkout, agent, name, text, *, then=None):
+    """A harvest as the commands leave it, of a session that worked in the checkout."""
+    path = add(agent, name, cwd=str(checkout.main))
+    at = ("--registry", str(checkout.registry))
+    assert rl(capsys, "session", "refresh", *at)[0] == 0
+    notes = checkout.root / "notes.md"
+    notes.write_text(f"{text}\n")
+    who = f"{agent}:{session_id(agent, name)}"
+    assert rl(capsys, "session", "harvest", who, "--from-file", str(notes), *at)[0] == 0
+    if then:
+        assert rl(capsys, "session", then, who, *at)[0] == 0
+    [item] = [item for item in harvests.load_harvests() if text in item.content]
+    return path, item
 
 
-@pytest.mark.parametrize("excluded", [False, True])
+def _exclude(tmp_path, by, agent, name, path):
+    if by == "id":
+        world.exclude(tmp_path, sessions=[(agent, session_id(agent, name))])
+    elif by == "path":
+        world.exclude(tmp_path, folders=[path])
+
+
+@pytest.mark.parametrize("then", [None, "archive", "delete"])
+@pytest.mark.parametrize("by", [None, "id", "path"])
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
 def test_a_harvest_of_an_excluded_session_is_not_published(
-    excluded,
+    agent,
+    by,
+    then,
     repository,  # noqa: F811
     tmp_path,
     capsys,
 ):
-    hidden, other = write_harvest(HIDDEN_ID, "private text"), write_harvest("s2", "cache the token")
-    if excluded:
-        world.exclude(tmp_path, sessions=[("codex", HIDDEN_ID)])
-    expected = {other.harvest_id} if excluded else {hidden.harvest_id, other.harvest_id}
+    path, hidden = _harvested(capsys, repository, agent, "hidden", "private text", then=then)
+    _path, other = _harvested(capsys, repository, "pi", "open", "cache the token")
+    _exclude(tmp_path, by, agent, "hidden", path)
+    expected = {other.harvest_id} if by else {hidden.harvest_id, other.harvest_id}
     at = ("--registry", str(repository.registry))
 
     items = json.loads(rl(capsys, "harvests", "snapshot", "--json", *at)[1])["items"]
@@ -409,8 +444,8 @@ def test_a_harvest_of_an_excluded_session_is_not_published(
     )
 
     assert {item["harvestId"] for item in items} == expected
-    assert ("private text" in listed, code) == ((False, 1) if excluded else (True, 0))
-    if excluded:
+    assert ("private text" in listed, code) == ((False, 1) if by else (True, 0))
+    if by:
         assert "harvest of an excluded session" in err
         taken = repository.begin()["publication"]["harvests"]
         assert {item["harvestId"] for item in taken} == expected
@@ -418,17 +453,19 @@ def test_a_harvest_of_an_excluded_session_is_not_published(
         assert queue() == {hidden.harvest_id, other.harvest_id}
 
 
+@pytest.mark.parametrize("by", ["id", "path"])
 @pytest.mark.parametrize("verb", ["commit", "prepare"])
 def test_a_publication_begun_before_the_exclusion_makes_no_commit(
     verb,
+    by,
     repository,  # noqa: F811
     tmp_path,
     capsys,
 ):
-    item = write_harvest(HIDDEN_ID, "private text")
+    path, item = _harvested(capsys, repository, "codex", "hidden", "private text")
     receipt = repository.begin()["publication"]
     repository.edit()
-    world.exclude(tmp_path, sessions=[("codex", HIDDEN_ID)])
+    _exclude(tmp_path, by, "codex", "hidden", path)
     argv = {
         "commit": ("worktree", "commit", receipt["receiptId"], "--report", str(repository.report)),
         "prepare": ("prepare", receipt["receiptId"], "--outcome", "no-change"),
@@ -471,3 +508,117 @@ def test_the_harvest_of_an_excluded_codex_memory_is_not_published(
 
     assert len(shown) == (1 if excluded else 2)
     assert sum("excluded session" in error for error in errors) == (1 if excluded else 0)
+
+
+@pytest.mark.parametrize("extra", [1, 22, 57, 113])
+@pytest.mark.parametrize("route", ["forget", "analyze"])
+def test_no_byte_of_an_excluded_session_stays_in_the_index(
+    route, extra, tmp_path, capsys, monkeypatch
+):
+    """The length of the paths decides how the index is laid out, and so what is left over."""
+    base = tmp_path / ("d" * extra)
+    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(base / "claude"))
+    monkeypatch.setenv("PI_SESSIONS_DIR", str(base / "pi"))
+    for name in ("open", "hidden", "filed"):
+        for agent in AGENTS:
+            add(agent, name, cwd="/work/app" if name == "open" else str(base / "project"))
+    assert rl(capsys, "analyze", "--all", "--label", "none")[0] == 0
+
+    def stored(name):
+        raw = [p.read_bytes() for p in paths.analysis_dir().glob("index-v*.sqlite*")]
+        marks = [mark(a, name).encode() for a in AGENTS for mark in (session_id, canary)]
+        return sum(mark in text for mark in marks for text in raw)
+
+    assert stored("hidden") > 0
+    world.exclude(tmp_path, sessions=[(agent, session_id(agent, "hidden")) for agent in AGENTS])
+
+    if route == "forget":
+        assert rl(capsys, "data", "exclusions", "--forget")[0] == 0
+    else:
+        rl(capsys, "analyze", "--all", "--no-refresh", "--label", "none")
+
+    assert (stored("hidden"), stored("open") > 0) == (0, True)
+
+
+def test_an_empty_index_file_is_no_index(tmp_path, capsys):
+    add("codex", "s")
+    world.exclude(tmp_path, sessions=[("codex", session_id("codex", "other"))])
+    assert rl(capsys, "analyze", "--all", "--label", "none")[0] == 0
+    [index] = paths.analysis_dir().glob("index-v*.sqlite")
+    index.write_bytes(b"")
+
+    assert rl(capsys, "analyze", "--all", "--label", "none")[0] == 0
+
+
+@pytest.mark.parametrize("folder", ["sessions", "archived_sessions"])
+@pytest.mark.parametrize("excluded", [False, True])
+def test_the_memory_of_a_thread_in_an_excluded_folder_is_left_alone(
+    excluded, folder, memories, tmp_path, capsys, monkeypatch
+):
+    """Ringleader never scanned the thread, so only the rollout's name says where it lies."""
+    mem_world, _db = memories
+    monkeypatch.delenv("CODEX_SESSIONS_DIR", raising=False)
+    day = mem_world.source.codex_home / folder / "2026" / "09" / "01"
+    day.mkdir(parents=True)
+    rollout = day / f"rollout-2026-09-01T10-00-00-{KEY}.jsonl"
+    rollout.write_text("not to be read\n")
+    ids = {r["sourceRef"]: r["memoryId"] for r in rl_json(capsys, "mem", "refresh")[1]["records"]}
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Notes\n")
+    assert rl(capsys, "mem", "harvest", ids[KEY], "--from-file", str(notes))[0] == 0
+    if excluded:
+        world.exclude(tmp_path, folders=[day])
+    prompts = _asked(monkeypatch)
+
+    with world.opened_files() as opened:
+        seen = _threads(capsys, "overview"), _threads(capsys, "overview", "--no-scan")
+        rl(capsys, "mem", "harvest", ids[KEY], "--dry-run")
+        queued = json.loads(rl(capsys, "harvests", "snapshot", "--json")[1])["items"]
+
+    left = {KEPT} if excluded else {KEY, KEPT}
+    assert (seen, bool(prompts), len(queued)) == ((left, left), not excluded, 0 if excluded else 1)
+    assert [name for name in opened if rollout.name in name] == []
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_the_recovery_list_does_not_name_the_memory_of_an_excluded_session(
+    excluded, memories, tmp_path, capsys
+):
+    rows = rl_json(capsys, "mem", "refresh")[1]["records"]
+    [row] = [row for row in rows if row["sourceRef"] == KEY]
+    guard = ("--if-fingerprint", row["fingerprint"], "--if-incarnation", row["incarnation"])
+    assert rl(capsys, "mem", "delete", row["memoryId"], *guard)[0] == 0
+    if excluded:
+        world.exclude(tmp_path, sessions=[("codex", KEY)])
+
+    listed = rl_json(capsys, "mem", "recovery")[1]["records"]
+
+    assert len(listed) == (0 if excluded else 1)
+
+
+def test_a_legacy_archive_is_not_moved_after_its_registry_was(tmp_path, capsys):
+    path = add("codex", "s")
+    rl(capsys, "session", "refresh")
+    who = f"codex:{session_id('codex', 's')}"
+    assert rl(capsys, "session", "archive", who)[0] == 0
+    old = tmp_path / "old"
+    old.mkdir()
+    paths.archive_root().rename(old / "archive")
+    world.exclude(tmp_path, folders=[path.parent])
+
+    code, _out, err = rl(capsys, "data", "migrate", str(old))
+
+    assert (code, (old / "archive").is_dir(), paths.archive_root().exists()) == (1, True, False)
+    assert "belongs to an excluded session" in err
+
+
+def test_a_setting_that_is_given_twice_is_not_read_as_none(tmp_path, capsys):
+    path = add("codex", "s")
+    target = world.exclude(tmp_path, sessions=[("codex", session_id("codex", "s"))])
+    paths.config_path().write_text(f'{{"exclude_file": "{target}", "exclude_file": null}}')
+
+    with world.opened_files() as opened:
+        code, _out, err = rl(capsys, "session", "refresh")
+
+    assert (code, str(path) in opened) == (1, False)
+    assert "exclude_file appears twice" in err

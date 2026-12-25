@@ -57,7 +57,7 @@ WITH node_state AS (
         MAX(created_at) AS node_updated,
         SUM({_PAYLOAD_BYTES}) AS node_bytes
     FROM message_nodes
-    WHERE session_id NOT IN ({{excluded}})
+    WHERE session_id COLLATE NOCASE NOT IN ({{excluded}})
     GROUP BY session_id
 )
 SELECT
@@ -74,7 +74,7 @@ SELECT
     COALESCE(n.node_bytes, 0) AS node_bytes
 FROM sessions AS s
 LEFT JOIN node_state AS n ON n.session_id = s.id
-WHERE s.id NOT IN ({{excluded}})
+WHERE s.id COLLATE NOCASE NOT IN ({{excluded}})
 ORDER BY s.last_activity_at, s.id
 """
 

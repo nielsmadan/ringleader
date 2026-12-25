@@ -525,10 +525,10 @@ class ConversionService:
     def _check_excluded(self, operation: Operation) -> None:
         reg = registry.load_registry(self.registry_path)
         for end in (operation.source, operation.target):
-            exclusions.check_session(end.agent, end.native_id)
+            exclusions.check_session(end.agent, end.native_id, self.registry_path)
             _, record = registry.session_lifecycle(reg, end.native_id, source=end.agent)
             if record is not None:
-                exclusions.check_record(record)
+                exclusions.check_record(record, self.registry_path)
 
     def resume(self, operation_id: str) -> ConversionResult:
         with self._lock():

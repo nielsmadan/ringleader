@@ -74,11 +74,14 @@ def _tokens(doc):
     return {row["key"]: row["tokens"] for row in doc["rows"]}
 
 
-def test_totals_follow_the_list_although_earlier_runs_saved_their_figures(store, tmp_path, capsys):
+@pytest.mark.parametrize("spelled", [str, str.upper])
+def test_totals_follow_the_list_although_earlier_runs_saved_their_figures(
+    spelled, store, tmp_path, capsys
+):
     everything = rl_json(capsys, *BY_SOURCE)
     assert set(_tokens(everything[1]).values()) == {107}
     assert len(everything[1]["rows"]) == len(HIDDEN)
-    world.exclude(tmp_path, sessions=HIDDEN)
+    world.exclude(tmp_path, sessions=[(agent, spelled(sid)) for agent, sid in HIDDEN])
 
     with world.opened_files() as opened:
         first, second = rl_json(capsys, *BY_SOURCE), rl_json(capsys, *BY_SOURCE)

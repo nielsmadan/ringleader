@@ -461,6 +461,8 @@ def drop_excluded(path: Path, excluded: exclusions.Exclusions) -> None:
         conn.execute("PRAGMA secure_delete = ON")
         with store.transaction(conn):
             store.drop_transcripts(conn, excluded_transcripts(conn, excluded))
+        # secure_delete leaves copies behind in pages that were rebalanced
+        conn.execute("VACUUM")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
@@ -468,7 +470,7 @@ def _leave_out_excluded(index_dir: Path, path: Path) -> None:
     """An index built before a session was excluded still holds its text. Whatever reads
     the index next, with or without a refresh, must not find it."""
     excluded = exclusions.current()
-    if not excluded or not path.is_file():
+    if not excluded or not path.is_file() or not path.stat().st_size:
         return
     try:
         with closing(store.connect(path, read_only=True)) as conn:

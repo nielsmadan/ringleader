@@ -717,3 +717,22 @@ def test_a_line_written_while_the_picker_is_updated_wins(delete, tmp_path, capsy
     assert _result(capsys, listed) == ("skipped", "changed")
     assert '"new"' in path.read_text()
     assert shown == [str(path)]
+
+
+def test_a_last_look_that_fails_lists_the_session_again(tmp_path, capsys, monkeypatch):
+    path, listed = _judged(capsys, tmp_path, turns=30)
+    shown = []
+
+    def broken(*_args):
+        raise OSError("the disk is gone")
+
+    def hide(_thread):
+        monkeypatch.setattr(cleanup, "_quiet", broken)
+        return IndexUpdate.UPDATED
+
+    monkeypatch.setattr(scanner, "hide_from_picker", hide)
+    monkeypatch.setattr(scanner, "show_in_picker", lambda _thread, file: shown.append(file))
+
+    result, _reason = _result(capsys, listed)
+
+    assert (result, shown, path.exists()) == ("failed", [str(path)], True)

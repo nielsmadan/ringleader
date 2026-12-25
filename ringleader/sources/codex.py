@@ -87,6 +87,24 @@ def stored_rollouts(root: Path) -> Iterator[Path]:
     return (p for p in root.glob("**/*.jsonl*") if is_transcript(p))
 
 
+def excluded_threads(registry: str | Path | None = None) -> exclusions.Exclusions:
+    """The exclusions, with the threads whose rollouts lie in an excluded folder. Codex keeps
+    what it remembers under the thread's ID alone, and the names of the rollouts hold it."""
+    excluded = exclusions.current(registry)
+    if not excluded.paths:
+        return excluded
+    live = default_codex_dir()
+    stored = (
+        p for root in (live, live.parent / "archived_sessions") for p in stored_rollouts(root)
+    )
+    return excluded.including("codex", exclusions.ids_in_names(excluded.hidden(stored)))
+
+
+def check_thread(thread_id: str) -> None:
+    if excluded_threads().covers_session("codex", thread_id):
+        raise exclusions.SessionExcluded(f"codex:{thread_id} is an excluded session")
+
+
 def rollout_files(root: Path) -> list[Path]:
     return prefer_plain(exclusions.current().visible(stored_rollouts(root)))
 

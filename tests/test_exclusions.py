@@ -45,8 +45,20 @@ BULK = [
     ("session", "enrich"),
     ("session", "name"),
     ("session", "search", "canary"),
+    ("session", "search", "canary", "--json"),
+    ("session", "search", "canary", "--archived", "--json"),
+    ("session", "search", "harvested"),
     ("overview",),
+    ("overview", "--json"),
+    ("overview", "--no-scan"),
+    ("overview", "--sessions", "--all"),
+    ("overview", "--sessions", "--all", "--json"),
+    ("overview", "--archived"),
+    ("overview", "--kept"),
+    ("overview", "{cwd}"),
+    ("triage", "--no-scan", "--json"),
     ("triage",),
+    ("triage", "--json"),
     ("prune",),
     ("prune", "--delete"),
     ("roundup", "--yes"),
@@ -64,6 +76,9 @@ BULK = [
     ("doctor",),
     ("mem", "refresh"),
     ("resume", "--last"),
+    ("harvests",),
+    ("harvests", "--json"),
+    ("harvests", "snapshot", "--json"),
     ("usage", "--json"),
     ("usage", "local", "--all", "--archived", "--json"),
     ("usage", "local", "session", "", "--json"),
@@ -191,6 +206,12 @@ UNTOUCHED = {
 }
 # which of them reach an ordinary session here, so the list above is known to bite
 REACHES = {
+    "session search canary",
+    "session search canary --archived",
+    "overview --sessions --all",
+    "overview --archived",
+    "triage --json",
+    "harvests",
     "session refresh",
     "session enrich",
     "session name",
@@ -290,6 +311,12 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
     given = _stubbed(monkeypatch, tmp_path)
     ids = [(a, session_id(a, kind)) for a in AGENTS for kind in ("hidden", "filed")]
     traces = [sid for _a, sid in ids] + [canary(a, k) for a in AGENTS for k in ("hidden", "filed")]
+    private = [
+        text(a, k)
+        for text in (canary, _note, _given_name)
+        for a in AGENTS
+        for k in ("hidden", "filed")
+    ]
     allowed = world.allow(tmp_path, *ids)
     notes, new = tmp_path / "notes.md", tmp_path / "new"
     notes.write_text("# Notes\n")
@@ -330,6 +357,8 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
                 or Path(path).read_bytes() != content
             }
             touched |= {trace for trace in traces if any(trace in text for text in given)}
+            if isinstance(result, tuple):
+                touched |= {f"shown {text}" for text in private if text in "".join(result[1:])}
             if touched:
                 name = " ".join(part for part in argv if "{" not in part)
                 reached.setdefault(name, set()).update(touched)
@@ -339,16 +368,32 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
     return reached
 
 
-def _known(capsys):
-    """The registry and the analysis hold every session. Of each agent, one to exclude is
+def _note(agent, kind):
+    return f"harvested-{agent}-{kind}"
+
+
+def _given_name(agent, kind):
+    return f"named-{agent}-{kind}"
+
+
+def _known(capsys, tmp_path):
+    """Ringleader's own commands stored what they store about a session: the registry row,
+    a harvest, an export for a handoff and the analysis. Of each agent, one to exclude is
     archived, and one is finished and has a name waiting to be applied."""
     rl(capsys, "session", "refresh")
+    for agent, kind in ((a, k) for a in AGENTS for k in ("hidden", "filed", "open")):
+        notes = tmp_path / "harvest.md"
+        notes.write_text(f"# Notes\n\n{_note(agent, kind)}\n")
+        who = f"{agent}:{session_id(agent, kind)}"
+        assert rl(capsys, "session", "harvest", who, "--from-file", str(notes))[0] == 0
     for agent in AGENTS:
+        for kind in ("hidden", "filed", "open"):
+            who = f"{agent}:{session_id(agent, kind)}"
+            name = _given_name(agent, kind)
+            named = ("--status", "unfinished", "--what", name, "--name", name)
+            assert rl(capsys, "session", "set", "--session", who, *named)[0] == 0
         filed = f"{agent}:{session_id(agent, 'filed')}"
         assert rl(capsys, "session", "archive", filed)[0] == 0
-        who = f"{agent}:{session_id(agent, 'hidden')}"
-        named = ("--status", "unfinished", "--what", "x", "--name", f"named-{agent}")
-        assert rl(capsys, "session", "set", "--session", who, *named)[0] == 0
 
     def finish(reg):
         for row in reg["threads"]:
@@ -374,7 +419,7 @@ def test_every_command_is_tried_on_an_excluded_session_or_says_why_not():
 def test_the_command_list_reaches_sessions_that_are_not_excluded(
     store, tmp_path, capsys, monkeypatch
 ):
-    _known(capsys)
+    _known(capsys, tmp_path)
 
     reached = _reaching(capsys, monkeypatch, tmp_path, store, first_agent_only=True)
 
@@ -385,7 +430,7 @@ def test_the_command_list_reaches_sessions_that_are_not_excluded(
 
 @pytest.mark.parametrize("by", ["id", "path"])
 def test_no_command_opens_or_changes_an_excluded_session(by, store, tmp_path, capsys, monkeypatch):
-    _known(capsys)
+    _known(capsys, tmp_path)
     if by == "id":
         both = [(a, session_id(a, kind)) for a in AGENTS for kind in ("hidden", "filed")]
         world.exclude(tmp_path, sessions=both)
@@ -400,7 +445,7 @@ def test_no_command_opens_or_changes_an_excluded_session(by, store, tmp_path, ca
 
     reached = _reaching(capsys, monkeypatch, tmp_path, store)
 
-    assert reached == {}
+    assert sorted(reached) == []
     rows = {registry.identity(r): r for r in json.loads(before)["threads"]}
     rl(capsys, "session", "refresh")
     after = registry.load_registry(paths.default_registry())["threads"]

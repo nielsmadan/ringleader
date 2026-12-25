@@ -7,7 +7,7 @@ from enum import Enum
 from functools import cached_property
 from typing import Any, Literal
 
-from .. import overview, registry, resume, roundup_clock
+from .. import exclusions, overview, registry, resume, roundup_clock
 from ..agents import source_of
 from ..revalidate import Identity
 from .views import (
@@ -174,7 +174,7 @@ def _by_mtime(threads: list[dict[str, Any]], *, newest_first: bool) -> list[dict
 
 
 def visible_threads(reg: dict[str, Any]) -> list[dict[str, Any]]:
-    return [t for t in reg["threads"] if not overview.is_filtered(t)]
+    return [t for t in exclusions.shown(reg)["threads"] if not overview.is_filtered(t)]
 
 
 def is_woke(thread: dict[str, Any], now_iso: str) -> bool:

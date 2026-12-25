@@ -5,9 +5,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import exclusions
 from .memory_sources.base import digest, memory_id
 from .memory_types import MemoryObservation, MemoryRecord, MemoryRef, MemoryScan
+from .sources.codex import excluded_threads
 
 
 def normalize_entry(row: dict[str, Any]) -> dict[str, Any]:
@@ -77,7 +77,7 @@ class UnknownMemoryEntry(ValueError):
 
 
 def visible(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    excluded = exclusions.current()
+    excluded = excluded_threads()
     return [row for row in rows if not (excluded and excluded.covers_memory(row))]
 
 

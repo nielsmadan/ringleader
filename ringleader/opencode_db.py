@@ -17,10 +17,8 @@ def stored_ids(path: Path, table: str, ids: Sequence[str]) -> set[str]:
     """Which of `ids` the store holds; reads no other column."""
     connection = connect_read_only(path)
     try:
-        wanted = ", ".join("?" * len(ids))
-        return {
-            i for (i,) in connection.execute(f"SELECT id FROM {table} WHERE id IN ({wanted})", ids)
-        }
+        wanted = f"id COLLATE NOCASE IN ({', '.join('?' * len(ids))})"
+        return {i for (i,) in connection.execute(f"SELECT id FROM {table} WHERE {wanted}", ids)}
     finally:
         connection.close()
 

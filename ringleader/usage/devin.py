@@ -30,7 +30,7 @@ SELECT
     json_extract(m.chat_message, '$.metadata.created_at') AS stamp
 FROM message_nodes AS m
 JOIN sessions AS s ON s.id = m.session_id
-WHERE m.session_id NOT IN ({excluded})
+WHERE m.session_id COLLATE NOCASE NOT IN ({excluded})
   AND json_valid(m.chat_message) AND json_extract(m.chat_message, '$.role') = 'assistant'
 ORDER BY s.created_at, s.id, m.node_id
 """

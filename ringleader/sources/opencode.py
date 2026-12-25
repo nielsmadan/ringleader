@@ -65,7 +65,7 @@ WITH message_state AS (
             AS message_updated,
         SUM({_PAYLOAD_BYTES}) AS message_bytes
     FROM message
-    WHERE session_id NOT IN ({{excluded}})
+    WHERE session_id COLLATE NOCASE NOT IN ({{excluded}})
     GROUP BY session_id
 ),
 part_state AS (
@@ -78,7 +78,7 @@ part_state AS (
             AS part_updated,
         SUM({_PAYLOAD_BYTES}) AS part_bytes
     FROM part
-    WHERE session_id NOT IN ({{excluded}})
+    WHERE session_id COLLATE NOCASE NOT IN ({{excluded}})
     GROUP BY session_id
 )
 SELECT
@@ -104,7 +104,7 @@ SELECT
 FROM session AS s
 LEFT JOIN message_state AS m ON m.session_id = s.id
 LEFT JOIN part_state AS p ON p.session_id = s.id
-WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND s.id NOT IN ({{excluded}})
+WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND s.id COLLATE NOCASE NOT IN ({{excluded}})
 ORDER BY s.time_updated, s.id
 """
 

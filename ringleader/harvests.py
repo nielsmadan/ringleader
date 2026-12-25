@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import exclusions, publish_state, registry
+from . import publish_state, registry
 from .gitinfo import normalize_remote, public_routing
 from .memory import parse_frontmatter
 from .memory_sources.base import memory_id
@@ -24,6 +24,7 @@ from .memory_types import (
     parse_origin,
 )
 from .paths import default_registry, state_dir
+from .sources.codex import excluded_threads
 from .stateio import atomic_write_bytes, publish_lock
 
 if TYPE_CHECKING:
@@ -416,7 +417,7 @@ def of_excluded_sessions(
     items: Iterable[Harvest | publish_state.ReceiptItem], registry_path: str | Path
 ) -> frozenset[str]:
     """The IDs of the harvests that hold text of an excluded session."""
-    excluded = exclusions.current()
+    excluded = excluded_threads(registry_path)
     if not excluded:
         return frozenset()
     stores = registry.load_registry(registry_path).get("memoryStores", {}).values()
@@ -432,7 +433,7 @@ def of_excluded_sessions(
         if (
             item.origin.memory_id in memories
             if isinstance(item.origin, MemoryOrigin)
-            else excluded.covers_native_id(item.origin.session_id)
+            else excluded.covers_session(None, item.origin.session_id)
         )
     )
 

@@ -7,7 +7,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import contentsearch, jsonout, registry, search, searchview, slimetrail, tty
+from .. import contentsearch, exclusions, jsonout, registry, search, searchview, slimetrail, tty
 from ..agents import canonical_agent
 from . import default_registry
 
@@ -89,7 +89,7 @@ def cmd_search(argv: list[str]) -> int:
     reg = registry.load_registry(args.registry)
     if args.content:
         return _content(args, reg, scope_choice, now)
-    matches = search.search(reg, args.query, scope=scope_choice)
+    matches = search.search(exclusions.shown(reg), args.query, scope=scope_choice)
 
     if args.json:
         print(json.dumps(jsonout.search_json(matches, now, limit=args.limit), indent=2))

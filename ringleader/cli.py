@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 import threading
+from pathlib import Path
 from typing import Any, TextIO
 
 from . import errorlog, exclusions, registry, session_env
@@ -142,9 +144,12 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
         if not callable(entry):
             raise TypeError("invalid command table")
         try:
-            if tuple(crumbs[:2]) not in _WITHOUT_EXCLUSIONS and not {"-h", "--help"} & set(rest):
-                exclusions.current()
-            return entry(rest) or 0
+            with exclusions.consulting(_named_registry(rest)):
+                if tuple(crumbs[:2]) not in _WITHOUT_EXCLUSIONS and not {"-h", "--help"} & set(
+                    rest
+                ):
+                    exclusions.current()
+                return entry(rest) or 0
         except exclusions.ExclusionError as error:
             return _refuse_exclusions(error, rest)
         except (
@@ -160,6 +165,16 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
             return 1
     _group_usage(crumbs, node, sys.stdout)
     return 0
+
+
+def _named_registry(argv: list[str]) -> Path | None:
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    parser.add_argument("--registry", type=Path)
+    try:
+        named: Path | None = parser.parse_known_args(argv)[0].registry
+    except argparse.ArgumentError:
+        return None
+    return named
 
 
 def main(argv: list[str] | None = None) -> int:

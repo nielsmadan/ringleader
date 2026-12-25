@@ -288,11 +288,14 @@ def hide_for_good(
     """Hide the thread, then ask once more whether its transcript may go. On a refusal it
     is listed again and this raises, so nothing may come between this and the move."""
     hidden = hide_from_picker(thread)
-    if (reason := last_look(thread)) is None:
-        return
-    if hidden is IndexUpdate.UPDATED:
-        show_in_picker(thread, thread["file"])
-    raise RuntimeError(reason)
+    reason: str | None = "the last check did not finish"
+    try:
+        reason = last_look(thread)
+    finally:
+        if reason is not None and hidden is IndexUpdate.UPDATED:
+            show_in_picker(thread, thread["file"])
+    if reason is not None:
+        raise RuntimeError(reason)
 
 
 def show_in_picker(thread: dict[str, Any], original_path: str) -> IndexUpdate:

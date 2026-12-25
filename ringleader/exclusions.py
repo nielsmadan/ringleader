@@ -11,7 +11,8 @@ import json
 import os
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -29,6 +30,7 @@ _BUCKETS: Final = ("threads", "archived", "deleted")
 _FIELDS: Final = frozenset({"version", "sessions", "paths"})
 # the format's own agent names; ringleader reads no antigravity sessions
 _AGENTS: Final = (*map(display_agent, SESSION_AGENTS), "antigravity")
+_CANONICAL: Final = frozenset(map(canonical_agent, _AGENTS))
 # no dot, so a file name is not taken for an ID it would never match
 _ID: Final = re.compile(r"[A-Za-z0-9_-]+")
 _DEVIN_ID: Final = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)?")
@@ -80,6 +82,17 @@ def _identity(session: Session) -> Session:
     return canonical_agent(session[0]), _key(session[1])
 
 
+def _named(name: str, source: str | None = None) -> tuple[str | None, str]:
+    """The agent, if one is known, and the ID of `<agent>:<id>` or of a bare ID."""
+    agent, colon, native = name.partition(":")
+    known = colon and canonical_agent(agent) in _CANONICAL
+    return _identity((agent, native)) if known else (source and canonical_agent(source), _key(name))
+
+
+def ids_in_names(paths: Iterable[str | Path]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(i for p in paths for i in _UUID.findall(_key(Path(p).name))))
+
+
 def _row_session(record: Mapping[str, Any]) -> Session:
     return source_of(record), str(record.get("sessionId"))
 
@@ -105,6 +118,7 @@ class Exclusions:
     derived: tuple[Session, ...] = ()
     files: tuple[Path, ...] = ()
     _identities: frozenset[Session] = frozenset()
+    _transcripts: tuple[str, ...] = ()
     _ids: frozenset[str] = frozenset()
     _whole: frozenset[str] = frozenset()
     _prefixes: tuple[str, ...] = ()
@@ -113,10 +127,11 @@ class Exclusions:
         whole = frozenset(form for path in (*self.paths, *self.files) for form in _forms(path))
         # a transcript named by path takes its other forms, sidecars and copies with it
         stems = [head for form in whole for head, dot, _ in [form.partition(".jsonl")] if dot]
-        named = [found for stem in stems for found in _UUID.findall(stem.rpartition("/")[2])]
+        named = ids_in_names(stems)
         prefixes = (*(f"{w}/" for w in whole), *(f"{s}{end}" for s in stems for end in "./"))
         identities = frozenset(map(_identity, (*self.sessions, *self.derived)))
         object.__setattr__(self, "_identities", identities)
+        object.__setattr__(self, "_transcripts", named)
         object.__setattr__(self, "_ids", frozenset([*(i for _, i in identities), *named]))
         object.__setattr__(self, "_whole", whole | frozenset(stems))
         object.__setattr__(self, "_prefixes", prefixes)
@@ -134,12 +149,16 @@ class Exclusions:
             for form in _forms(path)
         )
 
-    def covers_session(self, source: str, native_id: str) -> bool:
-        return _identity((source, native_id)) in self._identities
+    def covers_session(self, source: str | None, name: str) -> bool:
+        """`name` is a bare ID or `<agent>:<id>`. Without any agent, the ID alone decides."""
+        agent, native = _named(name, source)
+        if agent is None:
+            return native in self._ids
+        return (agent, native) in self._identities or native in self._transcripts
 
-    def covers_native_id(self, native_id: str) -> bool:
-        """For a place that records a session's ID without its agent."""
-        return _key(native_id) in self._ids
+    def including(self, source: str, native_ids: Iterable[str]) -> Exclusions:
+        found = tuple((source, native) for native in native_ids)
+        return replace(self, derived=(*self.derived, *found)) if found else self
 
     def covers_record(self, record: Mapping[str, Any]) -> bool:
         if not self:
@@ -162,7 +181,9 @@ class Exclusions:
         return (path for path in paths if self.covers(path)) if self else ()
 
     def native_ids(self, source: str) -> tuple[str, ...]:
-        return tuple(native for agent, native in (*self.sessions, *self.derived) if agent == source)
+        """For a query, which must compare them without regard to case."""
+        known = (native for agent, native in (*self.sessions, *self.derived) if agent == source)
+        return tuple(dict.fromkeys((*known, *self._transcripts)))
 
 
 def _array(data: dict[str, Any], field: str) -> list[object]:
@@ -202,7 +223,11 @@ def _load(path: Path, _seen: _Stamp) -> Exclusions:
 
 @lru_cache(maxsize=4)
 def _setting(path: Path, _seen: _Stamp) -> object:
-    return _parse(path).get("exclude_file")
+    value = _parse(path).get("exclude_file")
+    pairs = json.loads(path.read_bytes(), object_pairs_hook=list)
+    if [key for key, _ in pairs].count("exclude_file") > 1:
+        raise ConfigError("exclude_file appears twice")
+    return value
 
 
 def configured_file() -> Path | None:
@@ -233,20 +258,35 @@ def read(path: Path) -> Exclusions:
         ) from error
 
 
-def _derived(listed: Exclusions, reg: Mapping[str, Any]) -> tuple[Session, ...]:
-    """Every session the registry ties to an excluded one: by path, or as a fork of it."""
-    rows = [row for bucket in _BUCKETS for row in reg.get(bucket) or []]
-    lineages = [
-        *(reg.get("conversionLineage") or {}).values(),
-        *(made for row in rows if (made := session_lineage(row)) is not None),
-    ]
-    forks = [(_identity(_end(made, "source")), _end(made, "target")) for made in lineages]
-    covered = [_row_session(row) for row in rows if listed.covers_record(row)]
+@dataclass(frozen=True)
+class _Registered:
+    """What the registries say about sessions, their files and where forks came from."""
+
+    rows: tuple[Mapping[str, Any], ...]
+    archived: tuple[Mapping[str, Any], ...]
+    lineages: tuple[Mapping[str, Any], ...]
+
+
+def _registered(registries: Iterable[Mapping[str, Any]]) -> _Registered:
+    registries = tuple(registries)
+    rows = tuple(row for reg in registries for name in _BUCKETS for row in reg.get(name) or [])
+    recorded = (
+        made for reg in registries for made in (reg.get("conversionLineage") or {}).values()
+    )
+    own = (made for row in rows if (made := session_lineage(row)) is not None)
+    archived = tuple(row for reg in registries for row in reg.get("archived") or [])
+    return _Registered(rows, archived, (*recorded, *own))
+
+
+def _derived(listed: Exclusions, known: _Registered) -> tuple[Session, ...]:
+    """Every session the registries tie to an excluded one: by path, or as a fork of it."""
+    forks = [(_identity(_end(made, "source")), _end(made, "target")) for made in known.lineages]
+    covered = [_row_session(row) for row in known.rows if listed.covers_record(row)]
     found = {_identity(session): session for session in (*listed.sessions, *covered)}
     while fresh := {
         _identity(fork): fork
         for origin, fork in forks
-        if origin in found and _identity(fork) not in found
+        if (origin in found or listed.covers_session(*origin)) and _identity(fork) not in found
     }:
         found |= fresh
     return tuple(sorted(set(found.values()) - set(listed.sessions)))
@@ -257,51 +297,85 @@ def _moved(path: Path, row: Mapping[str, Any]) -> Path | None:
     old, new = row.get("originalPath"), row.get("archivePath")
     if not (isinstance(old, str) and isinstance(new, str)):
         return None
-    before, after = (_key(name).partition(".jsonl")[0] for name in (old, new))
-    rest = _key(path).removeprefix(before)
-    return Path(after + rest) if rest != _key(path) and rest.startswith(("/", ".")) else None
+    after = _key(new).partition(".jsonl")[0]
+    rests = (
+        form.removeprefix(before)
+        for before in (name.partition(".jsonl")[0] for name in _forms(old))
+        for form in _forms(path)
+        if form.startswith(before)
+    )
+    return next((Path(after + rest) for rest in rests if rest.startswith(("/", "."))), None)
 
 
 @lru_cache(maxsize=4)
-def _with_registry(path: Path, seen: _Stamp, registry: Path, _registry_seen: _Stamp) -> Exclusions:
+def _with_registries(
+    path: Path, seen: _Stamp, registries: tuple[tuple[Path, _Stamp], ...]
+) -> Exclusions:
     listed = _load(path, seen)
-    reg = json.loads(registry.read_bytes())
-    known = replace(listed, derived=_derived(listed, reg))
-    rows = [row for bucket in _BUCKETS for row in reg.get(bucket) or []]
+    known = _registered(json.loads(registry.read_bytes()) for registry, _ in registries)
+    excluded = replace(listed, derived=_derived(listed, known))
     # a transcript may be named after another ID than the one its session goes by
     own = [
         Path(name)
-        for row in rows
-        if known.covers_session(*_row_session(row))
+        for row in known.rows
+        if excluded.covers_session(*_row_session(row))
         for name in _row_paths(row)
         if ".jsonl" in name
     ]
     copies = [
         moved
-        for row in reg.get("archived") or []
+        for row in known.archived
         for place in listed.paths
         if (moved := _moved(place, row)) is not None
     ]
-    return replace(known, files=tuple(dict.fromkeys((*own, *copies))))
+    return replace(excluded, files=tuple(dict.fromkeys((*own, *copies))))
 
 
-def current(registry: Path | None = None) -> Exclusions:
+# not a context variable, because the threads a command starts must see it too
+_consulted: list[Path] = []
+
+
+@contextmanager
+def consulting(registry: Path | None) -> Iterator[None]:
+    """Every check inside also asks `registry`, the one a command was told to use."""
+    named = [registry] if registry else []
+    _consulted.extend(named)
+    try:
+        yield
+    finally:
+        del _consulted[len(_consulted) - len(named) :]
+
+
+def current(registry: str | Path | None = None) -> Exclusions:
     path = configured_file()
     if path is None:
         return Exclusions()
     listed = read(path)
     if not listed:
         return listed
-    registry = registry or default_registry()
+    asked = (default_registry(), *_consulted, *([Path(registry)] if registry else []))
     try:
-        return _with_registry(path, _stamp(path.stat()), registry, _stamp(registry.stat()))
-    except FileNotFoundError:
-        return read(path)
+        found = {Path(place).resolve(): _stamp(place.stat()) for place in asked if place.exists()}
+        return _with_registries(path, _stamp(path.stat()), tuple(found.items()))
     except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        names = " or ".join(str(place) for place in asked)
         raise ExclusionError(
-            f"cannot tell which sessions in {registry} are excluded: {error}; "
+            f"cannot tell which sessions in {names} are excluded: {error}; "
             "nothing was read or changed"
         ) from error
+
+
+def shown(reg: Mapping[str, Any]) -> dict[str, Any]:
+    """`reg` for a command that prints rows: without those of excluded sessions, whose text
+    was stored before the exclusion."""
+    excluded = current()
+    if not excluded:
+        return dict(reg)
+    rows = {name: reg[name] for name in ("threads", "archived") if name in reg}
+    return dict(reg) | {
+        name: [row for row in found if not excluded.covers_session(*_row_session(row))]
+        for name, found in rows.items()
+    }
 
 
 def check(path: str | Path) -> None:
@@ -309,13 +383,13 @@ def check(path: str | Path) -> None:
         raise SessionExcluded(f"{Path(path).name} belongs to an excluded session")
 
 
-def check_session(source: str, native_id: str) -> None:
-    if current().covers_session(source, native_id):
+def check_session(source: str, native_id: str, registry: str | Path | None = None) -> None:
+    if current(registry).covers_session(source, native_id):
         raise SessionExcluded(f"{source}:{native_id} is an excluded session")
 
 
-def check_record(record: Mapping[str, Any]) -> None:
-    if current().covers_record(record):
+def check_record(record: Mapping[str, Any], registry: str | Path | None = None) -> None:
+    if current(registry).covers_record(record):
         raise SessionExcluded(
             f"{source_of(record)}:{record.get('sessionId')} is an excluded session"
         )
