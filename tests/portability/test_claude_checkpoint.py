@@ -12,7 +12,13 @@ import pytest
 from ringleader.cli import main
 from ringleader.config import Config, save_config
 from ringleader.paths import error_log_path
-from ringleader.portability import checkpoint, claude_checkpoint, operations, pi_checkpoint
+from ringleader.portability import (
+    checkpoint,
+    claude_checkpoint,
+    operations,
+    pi_checkpoint,
+    private,
+)
 from ringleader.portability.capabilities import RunRequest, RunResult
 from ringleader.portability.diagnostics import unfinished_rows
 from ringleader.portability.native import jsonl, records
@@ -742,10 +748,15 @@ def test_discard_deletes_the_copy_of_an_interrupted_fork(
     assert discard() == {**result, "status": "already_discarded"}
     refuse("operation_discarded")
     assert world.children() == children
+    assert len(unfinished_rows(_service(world))) == len(unproven)
 
 
 def test_an_interrupted_discard_already_blocks_the_id_and_can_be_repeated(
-    world: World, refuse: Call, discard: Call, monkeypatch: pytest.MonkeyPatch
+    world: World,
+    refuse: Call,
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     with monkeypatch.context() as patch:
         _crash_at(patch, "before:file:0:action", OSError)
@@ -759,9 +770,51 @@ def test_an_interrupted_discard_already_blocks_the_id_and_can_be_repeated(
         error = discard(exit_code=1)["error"]
         assert error["code"] == "discard_failed"
         assert str(world.journal / OPERATION) in error["message"]
+    assert _require_listed(world) in _transactions(world, capsys)
     refuse("operation_discarded")
     assert discard()["status"] == "already_discarded"
     assert (world.copies(), world.private()) == ([], [])
+    assert unfinished_rows(_service(world)) == []
+
+
+def _transactions(world: World, capsys: pytest.CaptureFixture[str]) -> str:
+    assert main(["data", "transaction", "list", "--operations", str(world.journal)]) == 0
+    return capsys.readouterr().out
+
+
+def _require_listed(world: World) -> str:
+    [row] = unfinished_rows(_service(world))
+    problem = (
+        "discarded, but private files are left; end it with: rl session fork-checkpoint-discard "
+        f"--operations {world.journal} --operation-id {OPERATION}"
+    )
+    assert row["error"] == problem
+    return problem
+
+
+def test_a_discard_interrupted_after_the_copy_stays_listed(
+    world: World,
+    refuse: Call,
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action", OSError)
+        refuse("publication_failed")
+    with monkeypatch.context() as patch:
+
+        def interrupt(*_: Any) -> None:
+            raise KeyboardInterrupt
+
+        patch.setattr(private, "_discard_publishers", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            discard()
+    assert (world.copies(), len(world.private())) == ([], 1)
+    assert _require_listed(world) in _transactions(world, capsys)
+    assert discard()["unverified_files"] == []
+    assert (world.private(), unfinished_rows(_service(world))) == ([], [])
+    assert _transactions(world, capsys) == "No conversion transactions.\n"
 
 
 def _damage(path: Path, how: str) -> None:
@@ -779,18 +832,22 @@ def test_discard_deletes_the_copy_when_the_journal_cannot_be_read(
         _crash_at(patch, "before:file:0:action", OSError)
         refuse("publication_failed")
     _damage(world.journal / OPERATION / "journal.json", how)
-    [private] = world.private()
+    [pending] = world.private()
     result = discard()
     assert result == {
         "status": "discarded",
         "operation_id": OPERATION,
         "session_id": None,
         "native_path": None,
-        "unverified_files": [str(private)],
+        "unverified_files": [str(pending)],
     }
-    assert (world.copies(), world.private()) == ([], [private])
+    assert (world.copies(), world.private()) == ([], [pending])
     assert discard() == {**result, "status": "already_discarded"}
     refuse("operation_discarded")
+    _require_listed(world)
+    pending.unlink()
+    assert discard()["unverified_files"] == []
+    assert unfinished_rows(_service(world)) == []
 
 
 def test_discard_reports_a_session_it_cannot_prove_and_an_unreadable_receipt(
@@ -800,6 +857,7 @@ def test_discard_reports_a_session_it_cannot_prove_and_an_unreadable_receipt(
     folder = world.journal / OPERATION
     _damage(folder / "journal.json", "version")
     assert discard()["unverified_files"] == [session]
+    assert unfinished_rows(_service(world)) == []
     _damage(folder / "receipt.json", "broken")
     assert discard()["unverified_files"] == [str(folder / "receipt.json")]
     assert world.children() == [Path(session)]
@@ -834,8 +892,7 @@ def test_doctor_lists_a_private_fork_until_it_is_finished_or_discarded(
     assert row["error"].startswith("OSError; repeat the fork, or end it with: ")
     discard(second)
     assert unfinished_rows(service) == []
-    assert main(["data", "transaction", "list", "--operations", str(world.journal)]) == 0
-    listed = capsys.readouterr().out
+    listed = _transactions(world, capsys)
     assert OPERATION in listed
     assert second not in listed
 

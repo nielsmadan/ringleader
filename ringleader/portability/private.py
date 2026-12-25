@@ -222,12 +222,13 @@ def _begun(store: OperationStore, operation_id: str) -> tuple[Operation, Receipt
     return (operation, receipt) if receipt is not None else None
 
 
-def _left_behind(store: OperationStore, operation_id: str) -> tuple[str, ...]:
-    """What may belong to an operation whose journal cannot be read."""
+def _left_behind(store: OperationStore, operation_id: str) -> tuple[tuple[str, ...], ...]:
+    """Private and published files that may belong to an operation with an unreadable journal."""
     try:
         receipt = store.read_receipt(operation_id)
     except UNREADABLE:
-        return (str(store.directory(operation_id) / "receipt.json"),)
+        path = store.directory(operation_id) / "receipt.json"
+        return ((str(path),) if path.exists() else ()), ()
     targets = [Path(receipt.destination_home) / item.relative_path for item in receipt.files]
     private = {
         path
@@ -235,7 +236,12 @@ def _left_behind(store: OperationStore, operation_id: str) -> tuple[str, ...]:
         for path in target.parent.glob(f".ringleader-{operation_id}-*.pending")
     }
     published = {path for path in targets if path.exists() or path.is_symlink()}
-    return tuple(str(path) for path in sorted(private | published))
+    return tuple(map(str, sorted(private))), tuple(map(str, sorted(published)))
+
+
+def _record(store: OperationStore, operation_id: str, *, finished: bool) -> None:
+    now = datetime.now(UTC).isoformat()
+    store.record_discard(DiscardRecord(OPERATION_VERSION, operation_id, now, finished))
 
 
 def discard(store: OperationStore, operation_id: str) -> Discard | Receipt:
@@ -252,25 +258,26 @@ def discard(store: OperationStore, operation_id: str) -> Discard | Receipt:
             return begun[1]
         repeated = store.is_discarded(operation_id)
         if not repeated:
-            store.record_discard(
-                DiscardRecord(OPERATION_VERSION, operation_id, datetime.now(UTC).isoformat())
-            )
+            _record(store, operation_id, finished=False)
         try:
             store.delete_copy(operation_id)
         except OSError as exc:
             raise DiscardIncomplete(
                 f"The operation is blocked, but its {_not_deleted(store, operation_id, exc)}"
             ) from exc
+        private: tuple[str, ...] = ()
+        published: tuple[str, ...] = ()
+        session: Receipt | None = None
         if not readable:
-            return Discard(repeated, unverified_files=_left_behind(store, operation_id))
-        if begun is None:
-            return Discard(repeated)
-        operation, receipt = begun
-        unverified = _discard_publishers(operation, receipt)
-        visible = _visible(operation, receipt)
+            private, published = _left_behind(store, operation_id)
+        elif begun is not None:
+            private = _discard_publishers(*begun)
+            session = begun[1] if _visible(*begun) else None
+        if not private:
+            _record(store, operation_id, finished=True)
         return Discard(
             repeated,
-            receipt.session_id if visible else None,
-            receipt.native_path if visible else None,
-            unverified,
+            session.session_id if session else None,
+            session.native_path if session else None,
+            (*private, *published),
         )

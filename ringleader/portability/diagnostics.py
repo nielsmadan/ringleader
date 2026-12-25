@@ -45,12 +45,19 @@ def compatibility_rows(worker: ConversionService, cwd: Path) -> list[dict[str, A
 
 
 def _private_problem(store: OperationStore, identifier: str, state: str, error: str | None) -> str:
-    problem = "a finished fork's private copy is still stored" if state == "complete" else error
+    discarded = store.is_discarded(identifier)
+    if discarded:
+        problem: str | None = "discarded, but private files are left"
+    else:
+        problem = "a finished fork's private copy is still stored" if state == "complete" else error
+    advice = (
+        "end it with" if discarded or state == "unreadable" else "repeat the fork, or end it with"
+    )
     command = (
         f"rl session fork-checkpoint-discard --operations {shlex.quote(str(store.root))} "
         f"--operation-id {identifier}"
     )
-    return "; ".join(filter(None, (problem, f"repeat the fork, or end it with: {command}")))
+    return "; ".join(filter(None, (problem, f"{advice}: {command}")))
 
 
 def unfinished_rows(worker: ConversionService) -> list[dict[str, Any]]:

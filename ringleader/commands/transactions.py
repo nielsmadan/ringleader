@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
+from ..portability.diagnostics import unfinished_rows
 from .conversion import parser, render_error, render_result, service
 
 
@@ -13,16 +14,18 @@ def cmd_list(argv: list[str]) -> int:
     )
     args = ap.parse_args(argv)
     try:
-        operations = service(args).transactions()
+        worker = service(args)
+        operations = worker.transactions()
         if args.json:
             print(json.dumps([asdict(operation) for operation in operations], indent=2))
         else:
+            problems = {row["id"]: row["error"] for row in unfinished_rows(worker)}
             for operation in operations:
                 print(
                     f"{operation.id}: {operation.state}; {operation.source.agent}:{operation.source.native_id} → {operation.target.agent}:{operation.target.native_id}"
                 )
-                if operation.last_error:
-                    print(f"  {operation.last_error}")
+                if problem := problems.get(operation.id, operation.last_error):
+                    print(f"  {problem}")
             if not operations:
                 print("No conversion transactions.")
         return 0

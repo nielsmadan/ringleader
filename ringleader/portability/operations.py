@@ -219,7 +219,8 @@ class Receipt:
 class DiscardRecord:
     version: int
     operation_id: str
-    discarded_at: str
+    recorded_at: str
+    finished: bool
 
 
 def publisher_path(operation: Operation, target: Path, index: int) -> Path:
@@ -323,9 +324,15 @@ class OperationStore:
                 for path in self.root.iterdir()
                 if OPERATION_ID.fullmatch(path.name)
                 and (path / "journal.json").exists()
-                and not (path / "discarded.json").exists()
+                and not self._discard_finished(path)
             )
         )
+
+    def _discard_finished(self, directory: Path) -> bool:
+        try:
+            return decode((directory / "discarded.json").read_bytes(), DiscardRecord).finished
+        except (OSError, PreservationError):
+            return False
 
     def _stored_index(self) -> dict[str, dict[str, Any]] | None:
         path = self.root / "index.json"

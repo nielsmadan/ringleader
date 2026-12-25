@@ -255,14 +255,17 @@ operation:
 The operations directory must exist. Pass the same one as for the fork: with another folder
 the answer is `discarded` too, because an ID can be blocked before its first use, and the
 copy stays where it is. `unverified_files` lists files that the journal cannot prove to be
-its own; they are left alone. If the journal cannot be read, the private copy is still deleted
-and the ID blocked, and the list also names the session if one exists at the recorded path. A crash at the
-moment such a file is created can leave one, and it is then empty. `discard_failed` means:
-repeat the command; if the copy could not be deleted, the message names its folder.
+its own; they are left alone. If the journal cannot be read, the private copy is still
+deleted and the ID blocked, and the list also names the session if one exists at the
+recorded path. A crash at the moment such a file is created can leave one, and it is then
+empty. `discard_failed` means: repeat the command; if the copy could not be deleted, the
+message names its folder.
+
 `rl data transaction resume` and `rollback` refuse these operations. With `--operations`,
-`rl doctor` lists an unfinished fork, or a finished one whose copy is still stored, with the
-command that ends it. Discarded operations no longer appear there or in
-`rl data transaction list`.
+`rl doctor` and `rl data transaction list` show the command that ends an unfinished fork, or
+a finished one whose copy is still stored. A discarded operation disappears from both once
+no private file of it is left. If `unverified_files` names a `.pending` file, delete it by
+hand and repeat the discard; it can hold the converted session.
 
 On a Mac Studio, a synthetic 127 MiB session with 15 compactions forked in about 11 s with
 a peak of 1.0 GiB of memory.
