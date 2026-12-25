@@ -270,26 +270,32 @@ class PiSource:
             raise RuntimeError(
                 f"{src} also holds sessions launched elsewhere ({', '.join(strays)})"
             )
-        for p, header in headers.items():
-            _rewrite_header(p, {"cwd": new, **_reparented(header, src, dst)})
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
+        for p, header in headers.items():
+            _rewrite_header(dst / p.name, {"cwd": new, **_reparented(header, src, dst)})
         return {str(p): str(dst / p.name) for p in headers}
 
     def relocate_session(self, file_path: str, new_cwd: str) -> str:
-        """The header goes first, so re-running after a failed move finishes the job."""
+        """The header goes last: a scan reads the old cwd until the session is complete."""
         src = Path(file_path)
         dst_dir = self.storage_for(new_cwd)
         dst = dst_dir / src.name
         runs = self.companion_paths(file_path)[0]
+        if src == dst:
+            header = _header(dst)
+            was = self.storage_for(_recorded_cwd(header) or new_cwd)
+            _rewrite_header(dst, {"cwd": _physical(new_cwd), **_reparented(header, was, dst_dir)})
+            return str(dst)
         targets = [dst, *([dst_dir / runs.name] if runs.is_dir() else [])]
         if taken := [p for p in targets if p.exists()]:
             raise RuntimeError(f"{taken[0]} already exists")
-        _rewrite_header(src, {"cwd": _physical(new_cwd)})
+        _header(src)
         dst_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
         if runs.is_dir():
             shutil.move(str(runs), str(dst_dir / runs.name))
+        shutil.move(str(src), str(dst))
+        _rewrite_header(dst, {"cwd": _physical(new_cwd)})
         return str(dst)
 
     def discover(self) -> Iterator[RawRef]:

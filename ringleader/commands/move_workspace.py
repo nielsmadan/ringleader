@@ -462,18 +462,6 @@ def _whole_moved_map(
     return moved
 
 
-def _move_remaining_companions(source: str, transcript: Path, dst: Path, stored: Path) -> None:
-    for companion, companion_dst in scanner.companion_moves(source, transcript, dst):
-        if (
-            companion.exists()
-            and companion != companion_dst
-            and companion.is_relative_to(stored)
-            and not companion_dst.exists()
-        ):
-            companion_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(companion), str(companion_dst))
-
-
 def _relocate_storage(
     plan: _Plan,
     srcs: _Sources,
@@ -496,7 +484,11 @@ def _relocate_storage(
             and (src == dst or not src.is_dir())
             and _whole_already_moved(plan, relocating, source, old_cwd, new_cwd)
         ):
-            moved.update(_whole_moved_map(plan, relocating, source, src, dst))
+            members = _whole_moved_map(plan, relocating, source, src, dst)
+            projects = {t.get("file"): p for t, p in plan.threads}
+            for file, destination in members.items():
+                relocating.relocate_session(destination, projects[file])
+            moved.update(members)
             continue
         try:
             moved.update(relocating.relocate_storage(old_cwd, new_cwd))
@@ -514,7 +506,7 @@ def _relocate_storage(
             if allow_already_moved and _session_already_moved(
                 relocating, transcript, dst, thread["sessionId"]
             ):
-                _move_remaining_companions(source, transcript, dst, stored)
+                relocating.relocate_session(str(dst), new_project)
                 moved[thread["file"]] = str(dst)
             else:
                 moved[thread["file"]] = relocating.relocate_session(thread["file"], new_project)

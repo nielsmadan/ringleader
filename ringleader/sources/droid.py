@@ -217,13 +217,16 @@ class DroidSource:
         src = Path(file_path)
         dst_dir = self.storage_for(new_cwd)
         dst = dst_dir / src.name
+        if src == dst:
+            return str(dst)
         sidecars = [p for p in self.companion_paths(file_path) if p.is_file()]
         if dst.exists() or any((dst_dir / p.name).exists() for p in sidecars):
             raise RuntimeError(f"{dst} already exists")
         dst_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
+        # the transcript goes last: until it moves, a scan still finds the session at the old place
         for sidecar in sidecars:
             shutil.move(str(sidecar), str(dst_dir / sidecar.name))
+        shutil.move(str(src), str(dst))
         return str(dst)
 
     def excludes_session(self, file: str) -> bool:

@@ -853,9 +853,7 @@ def test_retarget_allows_new_session_started_at_destination(tmp_path, monkeypatc
     assert threads["fresh"]["project"] == str(new)
 
 
-def test_retarget_skips_already_moved_session_with_companion_and_moves_remaining_companion(
-    tmp_path, monkeypatch
-):
+def test_retarget_skips_already_moved_session_with_companion(tmp_path, monkeypatch):
     ws, new, reg, projects, transcript = _world(tmp_path, monkeypatch, drifted=True)
     sidecar = transcript.with_suffix("")
     sidecar.mkdir()
@@ -864,14 +862,10 @@ def test_retarget_skips_already_moved_session_with_companion_and_moves_remaining
     shutil.move(str(ws), str(new))
     dst_dir = projects / slugify(str(new))
     dst_dir.mkdir(parents=True)
+    shutil.move(str(sidecar), str(dst_dir / sidecar.name))
     shutil.move(str(transcript), str(dst_dir / transcript.name))
 
-    assert (
-        move_workspace.cmd_retarget(
-            [str(ws), str(new), "--registry", str(reg), "--yes", "--no-scan"]
-        )
-        == 0
-    )
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
 
     assert (dst_dir / transcript.name).exists()
     assert (dst_dir / sidecar.name / "subagent.jsonl").exists()
@@ -1163,6 +1157,7 @@ def test_real_rl_move_defers_signal_between_storage_and_registry(tmp_path, sig):
     assert thread["project"] == str(new)
     assert thread["file"] == str(moved_file)
     assert thread["locationPinned"] is True
+
     assert thread["decision"] == "keep-going"
     assert thread["note"] == "important note"
     assert saved["archived"][0]["project"] == str(new)
@@ -1220,6 +1215,7 @@ def test_real_rl_move_survives_closed_terminal_between_storage_and_registry(tmp_
     assert thread["project"] == str(new)
     assert thread["file"] == str(moved_file)
     assert thread["locationPinned"] is True
+
     assert thread["decision"] == "keep-going"
     assert thread["note"] == "important note"
 
@@ -1283,3 +1279,329 @@ def test_real_rl_move_cut_during_workspace_move_finishes_with_retarget(tmp_path)
     assert thread["project"] == str(new)
     assert thread["file"] == str(moved_file)
     assert thread["locationPinned"] is True
+
+
+def test_pi_append_during_move_stops_unfinished_and_retarget_completes(tmp_path, monkeypatch):
+    from ringleader.sources import pi as pi_mod
+
+    ws, stranger, new = tmp_path / "a" / "b", tmp_path / "a-b", tmp_path / "moved"
+    store, reg = _pi_world(tmp_path, monkeypatch, [("p1", ws), ("p2", stranger)])
+    dst = store / pi_slug(str(new)) / "2026-12-01T00-00-00-000Z_p1.jsonl"
+    appended = json.dumps({"type": "message", "id": "m2", "message": {"content": "late"}}) + "\n"
+    real_copy = pi_mod.shutil.copyfileobj
+
+    def copy_then_append(src, out):
+        real_copy(src, out)
+        with dst.open("a", encoding="utf-8") as fh:
+            fh.write(appended)
+
+    monkeypatch.setattr(pi_mod.shutil, "copyfileobj", copy_then_append)
+    assert move_workspace.cmd_move([str(ws), str(new), "--registry", str(reg), "--yes"]) == 1
+    assert dst.read_text(encoding="utf-8").count(appended) == 1
+    assert json.loads(dst.read_text(encoding="utf-8").splitlines()[0])["cwd"] == str(ws)
+
+    monkeypatch.setattr(pi_mod.shutil, "copyfileobj", real_copy)
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+    lines = dst.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[0])["cwd"] == str(new)
+    assert len(lines) == 2
+    assert json.loads(lines[1])["id"] == "m2"
+    threads = {t["sessionId"]: t for t in json.loads(reg.read_text())["threads"]}
+    assert (threads["p1"]["file"], threads["p1"]["project"], threads["p1"]["locationPinned"]) == (
+        str(dst),
+        str(new),
+        True,
+    )
+
+
+def test_pi_fork_cut_between_transcript_and_header_repoints_parent_on_retarget(
+    tmp_path, monkeypatch
+):
+    from ringleader.devtools.isolation import agent_store_env
+    from ringleader.sources import pi as pi_mod
+
+    for k, v in agent_store_env(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(move_workspace, "_git_for", lambda p: None)
+    store = tmp_path / "_pi"
+
+    ws, new = tmp_path / "ws", tmp_path / "moved"
+    ws.mkdir()
+    old_dir = store / pi_slug(str(ws))
+    old_dir.mkdir(parents=True)
+    parent = old_dir / "2026-08-29T00-00-00-000Z_parent.jsonl"
+    fork = old_dir / "2026-08-29T00-00-01-000Z_fork.jsonl"
+    msg = json.dumps({"type": "message", "id": "m1", "message": {"role": "user", "content": "hi"}})
+    parent.write_text(
+        json.dumps({"type": "session", "id": "parent", "cwd": str(ws)}) + "\n" + msg + "\n"
+    )
+    fork.write_text(
+        json.dumps({"type": "session", "id": "fork", "cwd": str(ws), "parentSession": str(parent)})
+        + "\n"
+        + msg
+        + "\n"
+    )
+    reg = tmp_path / "registry.json"
+    reg.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "threads": [
+                    {
+                        "sessionId": "parent",
+                        "file": str(parent),
+                        "project": str(ws),
+                        "source": "pi",
+                        "mtime": "2026-08-29T00:00:00+00:00",
+                    },
+                    {
+                        "sessionId": "fork",
+                        "file": str(fork),
+                        "project": str(ws),
+                        "source": "pi",
+                        "mtime": "2026-08-29T00:00:01+00:00",
+                    },
+                ],
+                "archived": [],
+                "deleted": [],
+            }
+        )
+    )
+
+    real_rewrite = pi_mod._rewrite_header
+
+    def fail_rewrite(*_args, **_kwargs):
+        raise OSError("simulated cut before header rewrite")
+
+    monkeypatch.setattr(pi_mod, "_rewrite_header", fail_rewrite)
+    assert move_workspace.cmd_move([str(ws), str(new), "--registry", str(reg), "--yes"]) == 1
+
+    new_dir = store / pi_slug(str(new))
+    moved_parent = new_dir / parent.name
+    moved_fork = new_dir / fork.name
+    assert moved_parent.exists() and moved_fork.exists()
+
+    monkeypatch.setattr(pi_mod, "_rewrite_header", real_rewrite)
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+
+    fork_header = json.loads(moved_fork.read_text().splitlines()[0])
+    assert fork_header["cwd"] == str(new)
+    assert fork_header["parentSession"] == str(moved_parent)
+
+
+_AUDIT_EVENTS = {"os.rename", "os.mkdir", "os.remove", "sqlite3.connect"}
+
+
+def _shared_world(root, monkeypatch, kind):
+    from ringleader.devtools.isolation import agent_store_env
+    from ringleader.slug import droid_slug
+
+    root.mkdir()
+    for k, v in agent_store_env(root).items():
+        monkeypatch.setenv(k, v)
+    for k, d in (("XDG_DATA_HOME", "_data"), ("XDG_STATE_HOME", "_state"), ("HOME", "_home")):
+        monkeypatch.setenv(k, str(root / d))
+    monkeypatch.setattr(move_workspace, "_git_for", lambda p: None)
+    projects = root / "_claude"
+    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(projects))
+
+    ws, stranger = (
+        (root / "my-app", root / "my_app") if kind == "cursor" else (root / "a" / "b", root / "a-b")
+    )
+    new = root / "moved"
+    ws.mkdir(parents=True)
+    stranger.mkdir(parents=True)
+    ts = "2026-12-01T00:00:00+00:00"
+    rows = []
+
+    def put(p, *lines):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+    def add(sid, source, file, project):
+        rows.append(
+            {
+                "sessionId": sid,
+                "file": str(file),
+                "project": str(project),
+                "source": source,
+                "mtime": ts,
+                "decision": f"d-{sid}",
+                "note": f"n-{sid}",
+            }
+        )
+
+    for n, cwd in (("1", ws), ("9", stranger)):
+        if kind == "claude":
+            f = projects / slugify(str(cwd)) / f"c{n}.jsonl"
+            put(f, {"type": "user", "cwd": str(cwd), "sessionId": f"c{n}", "timestamp": ts})
+            put(f.with_suffix("") / "sub.jsonl", {"x": 1})
+            add(f"c{n}", "claude-code", f, cwd)
+        elif kind == "droid":
+            f = (
+                Path(os.environ["FACTORY_HOME_OVERRIDE"])
+                / ".factory"
+                / "sessions"
+                / droid_slug(str(cwd))
+                / f"q{n}.jsonl"
+            )
+            put(f, {"type": "session_start", "id": f"q{n}", "cwd": str(cwd)})
+            f.with_suffix(".settings.json").write_text("{}")
+            add(f"q{n}", "droid", f, cwd)
+        elif kind == "pi":
+            f = root / "_pi" / pi_slug(str(cwd)) / f"2026-12-01T00-00-00-000Z_p{n}.jsonl"
+            put(f, {"type": "session", "id": f"p{n}", "cwd": str(cwd)})
+            put(f.with_suffix("") / "run.jsonl", {"x": 1})
+            add(f"p{n}", "pi", f, cwd)
+        elif kind == "cursor":
+            chat = root / "_cursor" / "chats" / cursor_chat_key(str(cwd)) / f"u{n}"
+            put(chat / "meta.json", {"hasConversation": True, "cwd": str(cwd)})
+            f = (
+                root
+                / "_cursor"
+                / "projects"
+                / cursor_slug(str(cwd))
+                / "agent-transcripts"
+                / f"u{n}"
+                / f"u{n}.jsonl"
+            )
+            put(f, {"role": "user", "message": {"content": [{"type": "text", "text": "hi"}]}})
+            add(f"u{n}", "cursor", f, cwd)
+        elif kind == "codex":
+            home = root / "codexh"
+            home.mkdir(exist_ok=True)
+            monkeypatch.setenv("CODEX_HOME", str(home))
+            monkeypatch.setenv("CODEX_SESSIONS_DIR", str(home / "sessions"))
+            monkeypatch.setenv("CODEX_SQLITE_HOME", str(home))
+            con = sqlite3.connect(home / "state_5.sqlite")
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, cwd TEXT)"
+            )
+            f = home / "sessions/2026/08/29" / f"rollout-x{n}.jsonl"
+            put(f, {"type": "session_meta", "payload": {"id": f"x{n}", "cwd": str(cwd)}})
+            con.execute("INSERT INTO threads VALUES (?, ?, ?)", (f"x{n}", str(f), str(cwd)))
+            con.commit()
+            con.close()
+            add(f"x{n}", "codex", f, cwd)
+
+    reg = root / "registry.json"
+    reg.write_text(json.dumps({"version": 2, "threads": rows, "archived": [], "deleted": []}))
+    return ws, new, reg
+
+
+def _fork_run(fn, count_path=None, cut=None):
+    pid = os.fork()
+    if pid == 0:
+        code = 70
+        try:
+            devnull = os.open("/dev/null", os.O_RDWR)
+            os.dup2(devnull, 1)
+            os.dup2(devnull, 2)
+            os.close(devnull)
+            count = [0]
+
+            def hook(ev, _args):
+                if ev in _AUDIT_EVENTS:
+                    count[0] += 1
+                    if cut is not None and count[0] == cut:
+                        os._exit(99)
+
+            sys.addaudithook(hook)
+            code = fn()
+            code = 0 if code is None else code
+            if count_path is not None:
+                count_path.write_text(str(count[0]))
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+        finally:
+            os._exit(code)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+def _snapshot(root, reg):
+    from ringleader.slug import droid_slug
+
+    raw = reg.read_text()
+    for pat, rep in (
+        (str(root), "ROOT"),
+        (cursor_slug(str(root)), "CSLUG"),
+        (slugify(str(root)), "SLUG"),
+        (droid_slug(str(root)), "DSLUG"),
+    ):
+        raw = raw.replace(pat, rep)
+    r = json.loads(raw)
+    threads = {
+        t["sessionId"]: {
+            k: v
+            for k, v in t.items()
+            if v is not None
+            and k
+            not in (
+                "deletedAt",
+                "mtime",
+                "fileFingerprint",
+                "gitCheckedAt",
+                "updatedAt",
+                "gitRoot",
+                "sizeBytes",
+            )
+            and not (k == "locationPinned" and t.get("source") in ("pi", "cursor"))
+        }
+        for t in r["threads"]
+    }
+    files = []
+    for base in ("_claude", "_pi", "_cursor", "_factory", "codexh"):
+        if (root / base).exists():
+            for p in (root / base).rglob("*"):
+                if p.is_file() and p.suffix in (".jsonl", ".json"):
+                    rel = str(p).replace(str(root), "ROOT")
+                    for pat, rep in (
+                        (cursor_slug(str(root)), "CSLUG"),
+                        (slugify(str(root)), "SLUG"),
+                        (droid_slug(str(root)), "DSLUG"),
+                    ):
+                        rel = rel.replace(pat, rep)
+                    for d in ("moved", "my-app", "my_app"):
+                        rel = rel.replace(cursor_chat_key(str(root / d)), f"K<{d}>")
+                    files.append((rel, p.read_text().replace(str(root), "ROOT")))
+    idx = []
+    if (root / "codexh/state_5.sqlite").exists():
+        con = sqlite3.connect(root / "codexh/state_5.sqlite")
+        idx = [
+            (a, b.replace(str(root), "ROOT"))
+            for a, b in con.execute("SELECT id, cwd FROM threads ORDER BY id")
+        ]
+        con.close()
+    return {"threads": threads, "files": sorted(files), "index": idx}
+
+
+@pytest.mark.parametrize("kind", ["claude", "droid", "pi", "cursor", "codex"])
+def test_shared_folder_cut_at_every_step_recovers_without_no_scan(tmp_path, monkeypatch, kind):
+    base = tmp_path.resolve()
+    gold_root = base / "gold"
+    ws, new, reg = _shared_world(gold_root, monkeypatch, kind)
+    count_file = base / "count"
+    assert (
+        _fork_run(
+            lambda: move_workspace.cmd_move([str(ws), str(new), "--registry", str(reg), "--yes"]),
+            count_path=count_file,
+        )
+        == 0
+    )
+    total = int(count_file.read_text())
+    gold = _snapshot(gold_root, reg)
+
+    for step in range(1, total + 1):
+        root = base / f"cut-{step:03d}"
+        ws, new, reg = _shared_world(root, monkeypatch, kind)
+        args = [str(ws), str(new), "--registry", str(reg), "--yes"]
+        assert _fork_run(lambda a=args: move_workspace.cmd_move(a), cut=step) == 99
+        fn = (
+            move_workspace.cmd_retarget
+            if new.exists() and not ws.exists()
+            else move_workspace.cmd_move
+        )
+        assert _fork_run(lambda f=fn, a=args: f(a)) == 0
+        assert _snapshot(root, reg) == gold, f"{kind} diverged at step {step}/{total}"
