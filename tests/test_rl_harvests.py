@@ -570,3 +570,54 @@ def test_cli_assign_session_harvest_and_refusals(tmp_path, monkeypatch, capsys):
         == 1
     )
     assert "claimed" in capsys.readouterr().err
+
+
+def test_assign_and_rewrite_refuse_malformed_receipt_and_concurrent_edit(
+    tmp_path, monkeypatch, capsys
+):
+    import pytest
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from ringleader import harvests, registry
+    from ringleader.commands import harvests as cmd
+    from ringleader.paths import publish_receipts_dir
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    checkout, _branch, _base = _clean_checkout(tmp_path, "target-repo")
+    reg_path = tmp_path / "registry.json"
+    registry.commit_registry(str(reg_path), registry.load_registry(str(reg_path)))
+
+    path = harvests.write_harvest(
+        session_id="codex:s-race",
+        name="n",
+        folder_path=str(parent),
+        repo_url=None,
+        harvested_at="2026-09-01T10:00:00Z",
+        content="original body",
+    )
+    item = next(i for i in harvests.snapshot_harvests().items if i.path == path)
+
+    # 1. Malformed publish receipt causes assign_harvest to refuse.
+    bad = publish_receipts_dir() / "bad.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{not valid json")
+    assert (
+        cmd.cmd_harvests(
+            ["assign", item.token, "--project", str(checkout), "--registry", str(reg_path)]
+        )
+        == 1
+    )
+    assert "malformed publish receipt requires recovery" in capsys.readouterr().err
+    bad.unlink()
+
+    # 2. rewrite_session_harvest_unlocked refuses when the file changed between snapshot and write.
+    path.write_text(path.read_text() + "concurrent edit\n")
+    with pytest.raises(ValueError, match="session harvest changed"):
+        harvests.rewrite_session_harvest_unlocked(
+            item,
+            folder_path=str(checkout.resolve()),
+            repo_url=None,
+            clone_url=None,
+        )

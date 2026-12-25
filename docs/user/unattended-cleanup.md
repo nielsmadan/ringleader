@@ -40,7 +40,7 @@ rl cleanup apply  --sessions mine.json --json                 # archive, and rep
 
 `list` gives the oldest sessions first, 20 at a time (`--limit`). `read` leaves out injected
 instructions (such as Codex's `AGENTS.md` block, environment context, and skills, and Claude
-Code's `isMeta` rows) so the `--max-chars` space goes to the conversation, and says how much it
+Code's `isMeta` rows without `origin`) so the `--max-chars` space goes to the conversation, and says how much it
 left out. It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
 re-judge a session whose current content already has the outcome `nothing` or `unfinished`;
 `harvested` stays final. `record` takes one of three outcomes:

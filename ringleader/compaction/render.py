@@ -200,7 +200,7 @@ def is_codex_injected(text: str) -> bool:
 def is_injected_record(record: dict[str, Any]) -> bool:
     kind = record.get("type")
     if kind in ("user", "assistant"):
-        return bool(record.get("isMeta"))
+        return bool(record.get("isMeta")) and not record.get("origin")
     if kind == "response_item":
         payload = record.get("payload")
         if (

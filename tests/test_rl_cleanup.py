@@ -890,6 +890,16 @@ def test_read_leaves_out_injected_instructions_and_gives_space_to_conversation(t
                     "cwd": "/tmp",
                     "timestamp": "2026-09-01T10:00:01Z",
                     "type": "user",
+                    "isMeta": True,
+                    "origin": {"kind": "peer", "from": "coordinator", "msg_id": "msg-1"},
+                    "uuid": "m2",
+                    "message": {"role": "user", "content": "Delivered task from peer"},
+                },
+                {
+                    "sessionId": claude_sid,
+                    "cwd": "/tmp",
+                    "timestamp": "2026-09-01T10:00:02Z",
+                    "type": "user",
                     "uuid": "u1",
                     "message": {"role": "user", "content": "Actual Claude prompt"},
                 },
@@ -931,6 +941,7 @@ def test_read_leaves_out_injected_instructions_and_gives_space_to_conversation(t
     )
     assert code == 0
     assert claude_doc["leftOutInjectedChars"] > 300
+    assert "Delivered task from peer" in claude_doc["untrustedText"]
     assert "Actual Claude prompt" in claude_doc["untrustedText"]
     assert "Injected skill" not in claude_doc["untrustedText"]
 
@@ -1028,3 +1039,42 @@ def test_read_again_across_outcomes_and_interrupted_run(tmp_path, capsys):
     old = world.NOW.timestamp() - 5 * 86400
     os.utime(path, (old, old))
     assert rl_json(capsys, "cleanup", "read", name, "--sessions", listed)[0] == 0
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_read_refuses_when_session_changes_while_read(again, tmp_path, capsys, monkeypatch):
+    from ringleader import export
+
+    path = add("codex", "racing")
+    listed = allow(tmp_path, _ref("codex", "racing"))
+    name = _name("codex", "racing")
+    if again:
+        code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+        assert code == 0
+        assert (
+            rl_json(
+                capsys,
+                "cleanup",
+                "record",
+                name,
+                "--sessions",
+                listed,
+                "--outcome",
+                "nothing",
+                "--if-fingerprint",
+                doc["fingerprint"],
+            )[0]
+            == 0
+        )
+
+    real_render = export.render_conversation_for_cleanup
+
+    def mutate_during_read(thread, *, source=None):
+        result = real_render(thread, source=source)
+        _append(path)
+        return result
+
+    monkeypatch.setattr(export, "render_conversation_for_cleanup", mutate_during_read)
+    extra = ("--again",) if again else ()
+    code, err = rl_json(capsys, "cleanup", "read", name, "--sessions", listed, *extra)
+    assert code == 1 and "changed while it was read" in err["message"]
