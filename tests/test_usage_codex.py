@@ -646,7 +646,7 @@ def test_replay_logic_is_pinned_to_the_replay_version():
 
     assert (REPLAY_VERSION, hashlib.sha256(material.encode()).hexdigest()[:16]) == (
         4,
-        "71bad96ff76ed25b",
+        "b551f895c28cd110",
     )
 
 

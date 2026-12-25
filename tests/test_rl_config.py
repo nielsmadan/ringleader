@@ -83,6 +83,10 @@ def test_config_set_and_show_roundtrip(tmp_path):
         "usage_codex_auth": "disabled",
         "usage_cache_seconds": 60,
         "usage_homes": {},
+        "exclude_file": None,
+        "cleanup_delete": False,
+        "cleanup_quiet_for": "1d",
+        "cleanup_never_delete": [],
         "debug": False,
     }
 

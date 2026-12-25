@@ -7,6 +7,7 @@ from datetime import date
 from functools import partial
 from pathlib import Path
 
+from .. import exclusions
 from ..sources.pi import default_sessions_dir as pi_sessions_dir
 from .base import (
     UsageRecord,
@@ -46,11 +47,15 @@ class PiUsageReader:
     def available(self) -> bool:
         return self.sessions_dir.exists()
 
+    def _stored(self) -> Iterator[Path]:
+        patterns = ("*/*.jsonl", "*/*/*/run-*/session.jsonl")
+        return (p for pattern in patterns for p in self.sessions_dir.glob(pattern))
+
     def _files(self) -> list[Path]:
-        return [
-            *self.sessions_dir.glob("*/*.jsonl"),
-            *self.sessions_dir.glob("*/*/*/run-*/session.jsonl"),
-        ]
+        return list(exclusions.current().visible(self._stored()))
+
+    def excluded_sessions(self) -> set[str]:
+        return {session_of(f) for f in exclusions.current().hidden(self._stored())}
 
     def records(
         self, since: date | None = None, session_prefix: str | None = None

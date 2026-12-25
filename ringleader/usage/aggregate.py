@@ -102,6 +102,10 @@ def collect_archived(sources: Iterable[str], root: Path) -> list[UsageRecord]:
     return records
 
 
+def excluded_sessions(found: Iterable[UsageReader]) -> int:
+    return len({(reader.name, i) for reader in found for i in reader.excluded_sessions()})
+
+
 def latest_day(found: Iterable[UsageReader]) -> str | None:
     return max((d for reader in found if (d := reader.latest_day())), default=None)
 

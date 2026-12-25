@@ -5,7 +5,7 @@ import sys
 import threading
 from typing import Any, TextIO
 
-from . import errorlog, registry, session_env
+from . import errorlog, exclusions, registry, session_env
 from .config import ConfigError
 
 _FLAT = (
@@ -26,8 +26,17 @@ _FLAT = (
     "update",
     "uninstall",
 )
-_GROUPS = ("session", "mem", "data", "workspace", "shell", "handoff")
+_GROUPS = ("cleanup", "session", "mem", "data", "workspace", "shell", "handoff")
 _RESERVED: set[str] = set()
+# these repair or report the setup, so an unreadable exclusion list must not stop them
+_WITHOUT_EXCLUSIONS = {
+    ("data", "exclusions"),
+    ("doctor",),
+    ("config",),
+    ("install",),
+    ("update",),
+    ("uninstall",),
+}
 
 
 def _table() -> dict[str, Any]:
@@ -92,6 +101,16 @@ def _quiet_stdout() -> None:
         os.close(devnull)
 
 
+def _refuse_exclusions(error: exclusions.ExclusionError, argv: list[str]) -> int:
+    if "--json" in argv:
+        from . import contract, contract_io  # noqa: PLC0415 -- keeps importing cli light
+
+        contract_io.emit(contract.error_payload(str(error)))
+    else:
+        print(f"rl: {error}", file=sys.stderr)
+    return 1
+
+
 def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
     while rest:
         tok, rest = rest[0], rest[1:]
@@ -123,8 +142,17 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
         if not callable(entry):
             raise TypeError("invalid command table")
         try:
+            if tuple(crumbs[:2]) not in _WITHOUT_EXCLUSIONS and not {"-h", "--help"} & set(rest):
+                exclusions.current()
             return entry(rest) or 0
-        except (registry.RegistryConflict, registry.AmbiguousSession, ConfigError) as error:
+        except exclusions.ExclusionError as error:
+            return _refuse_exclusions(error, rest)
+        except (
+            registry.RegistryConflict,
+            registry.AmbiguousSession,
+            ConfigError,
+            exclusions.SessionExcluded,
+        ) as error:
             print(f"rl: {error}", file=sys.stderr)
             return 1
         except BrokenPipeError:

@@ -171,3 +171,6 @@ ceiling.
 
 Deleting leaves a tombstone in `deleted` with the reason and any `harvestPath`, so a pruned
 session's knowledge outlives its transcript and a later scan won't re-register it as new.
+
+For a daily run with nobody watching, use `rl cleanup` instead: it touches only sessions you name
+and deletes only behind its own switch. See [Unattended clean-up](unattended-cleanup.md).

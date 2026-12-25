@@ -40,7 +40,7 @@ symbol-first, not a usage tutorial. For human how-to walkthroughs see
 | [views-and-triage](views-and-triage.md) | [scanning-and-refresh](../tech/scanning-and-refresh.md), [inbox](../tech/inbox.md), `overview.py` |
 | [harvest-and-publish](harvest-and-publish.md) | [publish](../tech/publish.md), [models](../tech/models.md) |
 | [resuming-sessions](resuming-sessions.md) | [resume](../tech/resume.md), [sources](../tech/sources.md) |
-| [pruning-and-retention](pruning-and-retention.md) | [registry](../tech/registry.md), `prune.py` |
+| [pruning-and-retention](pruning-and-retention.md) | [registry](../tech/registry.md), `prune.py`, `cleanup.py` |
 | [usage-analytics](usage-analytics.md) | [usage](../tech/usage.md) |
 | [analysis](analysis.md) | [analysis](../tech/analysis.md) ([calibration](../tech/analysis.md#calibration)), [ADR 0015](../decisions/0015-sqlite-analysis-index.md), `commands/analyze.py`, `analysis/` |
 | [session-portability](session-portability.md) | [session-portability internals](../tech/session-portability.md), `portability/`, `commands/conversion.py` |

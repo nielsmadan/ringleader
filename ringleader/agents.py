@@ -5,6 +5,7 @@ from typing import Any
 
 CLAUDE_CODE = "claude-code"
 CLAUDE_ALIAS = "claude"
+SESSION_AGENTS = (CLAUDE_CODE, "codex", "cursor", "devin", "droid", "opencode", "pi")
 
 
 def canonical_agent(name: str) -> str:

@@ -8,13 +8,14 @@ import sqlite3
 import stat
 import sys
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
+from .. import exclusions
 from ..paths import cursor_dir
 from ..slug import cursor_chat_key, cursor_slug, normalize
 from ..stateio import atomic_write_text
@@ -266,16 +267,35 @@ class CursorSource:
             self._subagents[chat.name] = _is_subagent(chat)
         return self._subagents[chat.name]
 
+    def _user_excluded(self, chat: Path) -> bool:
+        excluded = exclusions.current()
+        if not excluded:
+            return False
+        rendered = self.projects_dir.glob(f"*/agent-transcripts/{chat.name}/{chat.name}.jsonl")
+        return any(map(excluded.covers, (chat, *rendered)))
+
     def discover(self) -> Iterator[RawRef]:
-        if not self.chats_dir.is_dir():
-            return
+        if self.chats_dir.is_dir():
+            yield from self._refs(p.parent for p in sorted(self.chats_dir.glob("*/*/meta.json")))
+
+    def files_named(self, session_id: str) -> list[Path]:
+        return sorted(
+            self.projects_dir.glob(f"*/agent-transcripts/{session_id}/{session_id}.jsonl")
+        )
+
+    def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
+        chats = (self.chat_dir(p.stem) for p in files)
+        return self._refs(chat for chat in chats if chat is not None)
+
+    def _refs(self, chats: Iterable[Path]) -> Iterator[RawRef]:
         seen: set[str] = set()
-        for meta_path in sorted(self.chats_dir.glob("*/*/meta.json")):
-            chat = meta_path.parent
+        for chat in chats:
+            if self._user_excluded(chat):
+                continue
             try:
                 meta = read_meta(chat)
             except (OSError, ValueError) as e:
-                print(f"skipped {meta_path}: {e}", file=sys.stderr)
+                print(f"skipped {chat / 'meta.json'}: {e}", file=sys.stderr)
                 continue
             if not meta.get("hasConversation") or chat.name in seen or self._excluded(chat):
                 continue

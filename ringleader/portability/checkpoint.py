@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import exclusions
 from .capabilities import Adapter, AdapterRegistry, NativeRoots, Runner, SourceRequest
 from .model import Identity, PreservationError
 from .operations import OPERATION_ID, digest
@@ -124,6 +125,8 @@ def _source_path(request: CheckpointRequest, name: str, store_parts: frozenset[s
             "unsafe_path",
             f"Source must be a relative JSONL in detached staging, outside a {name} session store",
         )
+    exclusions.check(home / relative)
+    exclusions.check_session(request.source_agent, request.source_id)
     return home / relative
 
 

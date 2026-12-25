@@ -18,14 +18,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from . import bundled, overview, paths, presence
-from .agents import CLAUDE_CODE, canonical_agent, display_agent
+from . import bundled, exclusions, overview, paths, presence
+from .agents import SESSION_AGENTS, canonical_agent, display_agent
 from .presence import Runner, RunResult
 
 PROTOCOL = 1
 TIMEOUT_SECONDS = 300
 VERSION_TIMEOUT_SECONDS = 10
-AGENTS = (CLAUDE_CODE, "codex", "cursor", "devin", "droid", "opencode", "pi")
+AGENTS = SESSION_AGENTS
 _INFORMATIONAL = frozenset(
     {
         "search_coverage",
@@ -328,6 +328,11 @@ def parse_search(result: RunResult, *, limit: int) -> SearchOutcome:
     return SearchOutcome(hits, incomplete, diagnostics, limited=len(results) >= limit)
 
 
+def _refuse_with_exclusions() -> None:
+    if reason := exclusions.whole_store_refusal("transcript search", "slimetrail"):
+        raise SlimetrailUnavailable(reason)
+
+
 def index_dir() -> Path:
     return paths.data_home() / "slimetrail"
 
@@ -338,6 +343,7 @@ def search(
     binary: Path | None = None,
     runner: Runner | None = None,
 ) -> SearchOutcome:
+    _refuse_with_exclusions()
     executable = binary if binary is not None else staged_binary()
     run = runner if runner is not None else presence.subprocess_runner(TIMEOUT_SECONDS)
     try:
@@ -359,6 +365,7 @@ def start_index(
     """Build the index in a detached process: a search killed by its timeout never gets
     to schedule slimetrail's own background update, so the next one would be as slow.
     Waits `settle` seconds so a build that fails at once is reported, not promised."""
+    _refuse_with_exclusions()
     executable = binary if binary is not None else staged_binary()
     try:
         process = (spawn or _detached)(index_argv(executable, agents))

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .. import (
     errorlog,
+    exclusions,
     export,
     gitinfo,
     launchers,
@@ -359,6 +360,7 @@ def _digest_pick(args: argparse.Namespace, reg: dict[str, Any]) -> _Pick | None:
     record = _archived_record(reg, args.query)
     if record is None or not (record.get("compactedAt") and record.get("originalsRemovedAt")):
         return None
+    exclusions.check_record(record)
     digest = compaction.archived_digest(record, paths.archive_root())
     if digest is None:
         raise _Abort(f"{record['sessionId']} was compacted but its digest cannot be found")
@@ -1048,6 +1050,7 @@ def _resolve(
     pick = _choose(args, reg, cwd, picker, refreshers, requested)
     if pick is None:
         return None
+    exclusions.check_record(pick.thread)
     if args.worktree or args.fork:
         action: SessionAction = "worktree" if args.worktree else "fork"
         pick = replace(pick, action=action, target=source_of(pick.thread))

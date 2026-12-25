@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import UUID, uuid4
 
+from .. import exclusions
 from ..slug import droid_slug
 from . import native
 from .capabilities import (
@@ -483,7 +484,8 @@ def local_owner(sessions: Path) -> str | None:
         except OSError:
             return 0.0
 
-    for path in sorted(session_files(sessions), key=modified, reverse=True):
+    readable = exclusions.current().visible(session_files(sessions))
+    for path in sorted(readable, key=modified, reverse=True):
         start = _first_record(path)
         if (
             start is not None

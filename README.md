@@ -122,7 +122,7 @@ read natively in Claude Code, Codex, Droid, OpenCode, Pi and Cursor CLI:
 | `ringleader-init` | onboard a machine, then run a bounded first triage pass |
 | `ringleader-overview` | the morning read: what's in flight, stale, or snoozed |
 | `ringleader-triage` | recurring cleanup of the last few days |
-| `ringleader-cleanup` | the same over the entire backlog; resumable across runs |
+| `ringleader-cleanup` | the same over the entire backlog; resumable across runs, with an unattended mode for sessions you name |
 | `ringleader-finish` | finish the session you're *in*, harvesting from live context — or nothing, when there was nothing to keep |
 | `ringleader-usage` | explain where tokens went and how to spend fewer |
 | `ringleader-publish` | drain pending harvests into the living docs of matching repos |
@@ -157,6 +157,7 @@ rl overview [<selector>] [--json]   # the view; project rollup by default
 rl triage [--json]                  # sessions awaiting a decision
 rl prune [--delete]                 # delete tiny + stale sessions
 rl retention [--apply]              # delete old archives, compact mid-age ones into digests (previews)
+rl cleanup list|read|record|apply --sessions FILE # unattended clean-up of the sessions you name
 rl config connect                   # choose the OpenRouter connection compaction uses
 rl usage [--breakdown] [--by X]     # token usage across claude/codex/devin/droid/opencode/pi
 rl usage local windows             # captured subscription windows from disk
@@ -176,7 +177,7 @@ rl handoff triage --project K --agent A # an agent triages one project; --dry-ru
 rl doctor                           # what's linked, registered, and how retention is set
 rl session <sub>                    # session plumbing: refresh, harvest, finish, archive, ...
 rl mem <sub>                        # native memory review and recovery
-rl data <sub>                       # export, tokens, migrate, presence
+rl data <sub>                       # export, tokens, migrate, presence, exclusions
 rl data presence status [--json]    # is live-session presence wired up
 rl workspace move <old> <new>       # move a checkout without stranding its sessions
 rl shell init zsh                   # the rl shell function: lets rl resume cd your shell
@@ -313,6 +314,7 @@ Guides for **using** ringleader live in [`docs/user/`](docs/user/index.md):
 - [The triage workflow](docs/user/triage-workflow.md) — the recurring loop.
 - [Finishing a session](docs/user/finishing-a-session.md) — harvesting, and why finish ≠ archive.
 - [Archives and retention](docs/user/archives-and-retention.md) — including a manual restore.
+- [Unattended clean-up](docs/user/unattended-cleanup.md) — clean up named sessions, and exclude others from every command.
 - [Usage analytics](docs/user/usage-analytics.md) — local tokens, quotas, OpenRouter, and multi-machine merge.
 - [CLI reference](docs/user/cli.md) — every command at a glance.
 

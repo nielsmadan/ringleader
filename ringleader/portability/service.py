@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .. import registry
+from .. import exclusions, registry
 from ..paths import conversion_operations_dir, default_registry
 from .capabilities import (
     AdapterRegistry,
@@ -209,6 +209,7 @@ class ConversionService:
     def prepare(
         self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
     ) -> PreparedConversion:
+        exclusions.check_session(request.source.identity.agent, request.source.identity.native_id)
         source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
         if snapshot is None:
             snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
@@ -429,6 +430,7 @@ class ConversionService:
     def reusable(
         self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
     ) -> ConversionResult | None:
+        exclusions.check_session(request.source.identity.agent, request.source.identity.native_id)
         source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
         if snapshot is None:
             snapshot = self.adapters.reader(source.identity.agent).snapshot(source)

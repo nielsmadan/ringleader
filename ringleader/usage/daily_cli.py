@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -20,6 +21,7 @@ from slugline.usage import (
 )
 from slugline.usage import UsageFact as NativeFact
 
+from .. import exclusions as exclusion_list
 from .export_core import CounterSeries, UsageFact, partition_day
 
 _KINDS: dict[UsageKind, Literal["incremental", "cumulative", "whole_session"]] = {
@@ -253,6 +255,9 @@ def cmd_daily(argv: list[str], prog: str) -> int:
         if args.repo is not None
         else None
     )
+    if reason := exclusion_list.whole_store_refusal("`rl usage daily`", "slugline"):
+        print(f"rl: {reason}", file=sys.stderr)
+        return 1
     document = _document(sources, exclusions, scope, day, zone, zone_name)
     print(json.dumps(document))
     return 0 if document["complete"] else 1

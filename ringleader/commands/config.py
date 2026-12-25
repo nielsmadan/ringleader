@@ -1,23 +1,28 @@
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from .. import launchers, namefilter, paths, registry
+from .. import exclusions, launchers, namefilter, paths, registry
 from ..agents import display_agent
 from ..camlock_connection import camlock_client, connection_settings, inference_model_id
 from ..compaction.engine import EFFORTS
 from ..config import (
+    DEFAULT_CLEANUP_QUIET,
     DEFAULT_COMPACT_EFFORT,
     DEFAULT_COMPACT_MODEL,
     USAGE_DEFAULTS,
     Config,
     check_order,
+    cleanup_switch,
     debug_setting,
     key_preset,
     load_config,
+    never_delete,
+    quiet_for,
     save_config,
     usage_preference,
 )
@@ -38,6 +43,12 @@ _ARCHIVE_DURATIONS = {
     "archive.delete_after": "archive_delete_after",
 }
 _COMPACT_KEYS = ("compact.model", "compact.effort")
+_SESSION_KEYS = (
+    exclusions.SETTING,
+    "cleanup.delete",
+    "cleanup.quiet_for",
+    "cleanup.never_delete",
+)
 _REPLACED_KEYS = {"archive.retention_days": "archive.compact_after and archive.delete_after"}
 
 
@@ -69,6 +80,10 @@ def _show() -> int:
     print(f"memory.recovery_retention_days: {cfg.memory_recovery_retention_days}")
     for label, field in _MEMORY_PATHS.items():
         print(f"{label}: {getattr(cfg, field) or 'default'}")
+    print(f"{exclusions.SETTING}: {cfg.exclude_file or 'none'}")
+    print(f"cleanup.delete: {'on' if cfg.cleanup_delete is True else 'off'}")
+    print(f"cleanup.quiet_for: {cfg.cleanup_quiet_for}")
+    print(f"cleanup.never_delete: {os.pathsep.join(cfg.cleanup_never_delete) or 'none'}")
     print(f"session.filters: {', '.join(cfg.session_filters) or 'none'}")
     configured, problems = launchers.parse(cfg.launchers, _launcher_agents())
     invalid = f" (invalid: {'; '.join(problems)})" if problems else ""
@@ -204,6 +219,8 @@ def _set_storage(cfg: Config, key: str, value: str) -> None:
         setattr(cfg, _MEMORY_PATHS[key], _memory_path(value))
     elif key in _ARCHIVE_DURATIONS:
         _archive_duration(cfg, key, value)
+    elif key in _SESSION_KEYS:
+        _set_session(cfg, key, value)
     else:
         cfg.memory_recovery_retention_days = _retention_days(value)
 
@@ -222,6 +239,23 @@ def _set_preference(cfg: Config, key: str, value: str) -> None:
         except ValueError:
             raise ValueError("usage.cache_seconds must be an integer from 0 to 3600") from None
     setattr(cfg, key.replace(".", "_"), usage_preference(key, parsed))
+
+
+def _set_session(cfg: Config, key: str, value: str) -> None:
+    if key == exclusions.SETTING:
+        path = None if value == "none" else Path(value).expanduser().absolute()
+        if path is not None:
+            exclusions.read(path)
+        cfg.exclude_file = None if path is None else str(path)
+    elif key == "cleanup.delete":
+        cfg.cleanup_delete = cleanup_switch(value)
+    elif key == "cleanup.quiet_for":
+        cfg.cleanup_quiet_for = DEFAULT_CLEANUP_QUIET if value == "default" else value
+        quiet_for(cfg)
+    else:
+        folders = [] if value == "none" else value.split(os.pathsep)
+        cfg.cleanup_never_delete = [str(Path(folder).expanduser()) for folder in folders]
+        never_delete(cfg)
 
 
 def _pinned(key: str, value: str) -> list[str]:
@@ -269,6 +303,7 @@ def _set(args: list[str]) -> int:
         key in _ARCHIVE_DURATIONS
         or key in _MEMORY_PATHS
         or key in _COMPACT_KEYS
+        or key in _SESSION_KEYS
         or key == "memory.recovery_retention_days"
     ):
         try:

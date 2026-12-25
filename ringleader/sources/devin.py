@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
+from .. import exclusions
 from ..devin_db import default_devin_db
 from ..opencode_db import connect_read_only
 from .base import NormalizedSession, RawRef, SourceUnavailableError
@@ -46,7 +47,7 @@ _PAYLOAD_BYTES = (
     else "length(CAST(chat_message AS BLOB))"
 )
 
-_SESSION_STATES = f"""
+_SESSION_STATES_SQL = f"""
 WITH node_state AS (
     SELECT
         session_id,
@@ -56,6 +57,7 @@ WITH node_state AS (
         MAX(created_at) AS node_updated,
         SUM({_PAYLOAD_BYTES}) AS node_bytes
     FROM message_nodes
+    WHERE session_id NOT IN ({{excluded}})
     GROUP BY session_id
 )
 SELECT
@@ -72,6 +74,7 @@ SELECT
     COALESCE(n.node_bytes, 0) AS node_bytes
 FROM sessions AS s
 LEFT JOIN node_state AS n ON n.session_id = s.id
+WHERE s.id NOT IN ({{excluded}})
 ORDER BY s.last_activity_at, s.id
 """
 
@@ -140,7 +143,9 @@ def _feed(digest: hashlib._Hash, *values: object) -> None:
 
 def _ref_states(connection: sqlite3.Connection) -> list[tuple[sqlite3.Row, str, int, int]]:
     states = []
-    for row in connection.execute(_SESSION_STATES):
+    excluded = exclusions.current().native_ids("devin")
+    query = _SESSION_STATES_SQL.format(excluded=", ".join("?" * len(excluded)))
+    for row in connection.execute(query, excluded * query.count("NOT IN")):
         digest = hashlib.sha256()
         _feed(digest, *row)
         updated = max(
@@ -300,6 +305,7 @@ class DevinSource:
             )
 
     def _read(self, source_ref: str) -> tuple[sqlite3.Row, list[tuple[str, str]], int]:
+        exclusions.check_session(self.name, source_ref)
         try:
             connection = connect_read_only(self.db_path)
             connection.row_factory = sqlite3.Row

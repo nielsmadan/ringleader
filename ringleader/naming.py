@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import namefilter, overview, search
+from . import exclusions, namefilter, overview, search
 from .agents import canonical_agent, display_agent
 
 ACTIVE_WINDOW_MINUTES = 10
@@ -98,9 +98,10 @@ def select_eligible(
     # up — intentional: global uniqueness, no ordering dependence (spec-compliant).
     taken = {t["title"] for t in reg["threads"] if t.get("title")}
     out: list[tuple[dict[str, Any], str, str]] = []
+    excluded = exclusions.current()
     for t in sorted(reg["threads"], key=lambda t: t["mtime"]):
         kind = candidate_kind(t, now_iso, active_window_minutes)
-        if kind is None:
+        if kind is None or excluded.covers_record(t):
             continue
         final = unique_name(t["suggestedName"], t["sessionId"], taken)
         taken.add(final)

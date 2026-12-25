@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable, Iterator
@@ -10,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple, cast
 
+from .. import exclusions
 from ..compressed import (
     is_transcript,
     is_zstd,
@@ -80,9 +82,13 @@ def default_codex_dir() -> Path:
     )
 
 
-def rollout_files(root: Path) -> list[Path]:
+def stored_rollouts(root: Path) -> Iterator[Path]:
     """Every rollout under `root`, plain or compressed in place to `.jsonl.zst`."""
-    return prefer_plain(p for p in root.glob("**/*.jsonl*") if is_transcript(p))
+    return (p for p in root.glob("**/*.jsonl*") if is_transcript(p))
+
+
+def rollout_files(root: Path) -> list[Path]:
+    return prefer_plain(exclusions.current().visible(stored_rollouts(root)))
 
 
 def _forms(path: Path) -> Iterator[Path]:
@@ -242,6 +248,20 @@ class CodexSource:
     def discover(self) -> Iterator[RawRef]:
         return self._refs(lambda _: True, lambda _p, _cwd: True)
 
+    def files_named(self, session_id: str) -> list[Path]:
+        named = re.compile(
+            rf"rollout-\d{{4}}(?:-\d\d){{2}}T\d\d(?:-\d\d){{2}}-{re.escape(session_id)}"
+        )
+        found = self.sessions_dir.glob(f"**/rollout-*-{session_id}.jsonl*")
+        return prefer_plain(
+            p for p in found if is_transcript(p) and named.fullmatch(uncompressed_path(p).stem)
+        )
+
+    def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
+        headers = dict(self._headers)
+        yield from self._refs(lambda _: True, lambda _p, _cwd: True, list(files))
+        self._headers = {**headers, **self._headers}
+
     def discover_scoped(
         self, cwd: str | None, *, recursive: bool, since: datetime, known: frozenset[str]
     ) -> Iterator[RawRef]:
@@ -276,12 +296,13 @@ class CodexSource:
         self,
         wanted: Callable[[Path], bool],
         wanted_meta: Callable[[Path, str | None], bool],
+        files: Iterable[Path] | None = None,
     ) -> Iterator[RawRef]:
         self._names_by_id = None
         if not self.sessions_dir.exists():
             return
         headers: FingerprintMemo[_Header] = {}
-        for p in rollout_files(self.sessions_dir):
+        for p in rollout_files(self.sessions_dir) if files is None else files:
             if not wanted(p):
                 if str(p) in self._headers:
                     headers[str(p)] = self._headers[str(p)]

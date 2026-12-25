@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import registry, scanner
+from . import exclusions, registry, scanner
 from .agents import source_of
 from .archive_paths import archive_file
 from .compaction.apply import archived_digest, digest_path
@@ -123,6 +123,7 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
     "harmonise" the two.
 
     Returns (restored path, picker outcome). Raises RuntimeError if it can't move."""
+    exclusions.check_record(ts)
     session_id = ts["sessionId"]
     root = archive_root()
     if ts.get("compactedAt") and ts.get("originalsRemovedAt"):
@@ -194,8 +195,9 @@ def due(
     reg: dict[str, Any], now: float, *, grace_seconds: int = GRACE_SECONDS
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    excluded = exclusions.current()
     for t in reg.get("threads", []):
-        if not t.get("finishOnExit"):
+        if not t.get("finishOnExit") or excluded.covers_record(t):
             continue
         try:
             path = scanner.filesystem_path(t, "sweep")

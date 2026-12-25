@@ -11,6 +11,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
+from .. import exclusions
 from ..memory import INDEX_NAME, detect_obsolete, parse_frontmatter, repo_doc_path
 from ..memory_types import (
     MemoryObservation,
@@ -263,7 +264,7 @@ class ClaudeMemorySource:
             transcripts = [directory / name for name in names if name.endswith(".jsonl")]
             if len(names) > _PROJECT_ENTRY_LIMIT or len(transcripts) > _TRANSCRIPT_LIMIT:
                 return None
-            for transcript in transcripts:
+            for transcript in exclusions.current().visible(transcripts):
                 with self.paths.open_file(transcript) as stream:
                     lines = stream.read(_TRANSCRIPT_PREFIX).splitlines()
                 for line in lines:

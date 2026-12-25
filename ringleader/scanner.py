@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from . import registry
+from . import exclusions, registry
 from .agents import source_of
 from .compressed import moved_form
 from .gitinfo import GitIdentity, GitResolver, git_identities, lookup_git_project
@@ -219,6 +219,10 @@ def filesystem_path(thread: dict[str, Any], operation: Operation) -> Path:
             "the source has no filesystem transcript lifecycle"
         )
     path = Path(file_path)
+    exclusions.check_record(thread)
+    if operation not in ("revalidate", "sweep"):
+        for companion in companion_paths(source_name, path):
+            exclusions.check_tree(companion)
     if operation in _CONFINED_OPERATIONS and (stray := _outside_store(source, path)) is not None:
         raise RuntimeError(
             f"cannot {operation} {source_name} session {thread.get('sessionId')}: "

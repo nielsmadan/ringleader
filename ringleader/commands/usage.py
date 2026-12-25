@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from .. import gitinfo
+from .. import exclusions, gitinfo
 from ..config import load_config
 from ..paths import archive_root
 from ..usage import aggregate, homes
@@ -134,7 +134,12 @@ def _pooled(
     if args.merge:
         from ..usage import transfer  # noqa: PLC0415
 
-        loaded = transfer.load_exports(args.merge)
+        excluded = exclusions.current()
+        loaded = [
+            r
+            for r in transfer.load_exports(args.merge)
+            if not excluded.covers_session(r.source, r.session_id)
+        ]
         if allowed is not None:
             loaded = [r for r in loaded if (r.home or homes.DEFAULT_HOME) in allowed]
         records = transfer.dedupe(records + loaded)
@@ -679,6 +684,22 @@ class _LocalTotals:
     total_tokens: int = 0
     total_cost: float | None = None
     cost_partial: bool = False
+    left_out: int | None = None
+
+
+def _left_out(
+    args: argparse.Namespace, sources: list[str], home_entries: Sequence[homes.HomeEntry] | None
+) -> int | None:
+    """How many sessions the exclusion list kept out of these stores, whatever their dates."""
+    if not exclusions.current():
+        return None
+    live = (
+        aggregate.readers(sources)
+        if home_entries is None
+        else [reader for _label, reader in aggregate.tagged_readers(home_entries)]
+    )
+    archived = aggregate.archive_readers(sources, archive_root()) if args.archived else []
+    return aggregate.excluded_sessions([*live, *archived])
 
 
 def _local_json_doc(
@@ -704,6 +725,8 @@ def _local_json_doc(
     }
     if homes_list is not None:
         doc["homes"] = list(homes_list)
+    if totals.left_out is not None:
+        doc["excluded_sessions"] = totals.left_out
     return doc
 
 
@@ -747,6 +770,7 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
     multi_home = bool(args.home) or any(e.path is not None for e in home_entries)
     homes_opt = active_homes if multi_home else None
     has_filter = any("=" not in raw for raw in args.home)
+    left_out = _left_out(args, sources, home_entries if multi_home else None)
     records, since, until = _gather(
         args,
         sources,
@@ -760,7 +784,11 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
     if not scoped:
         if args.json:
             doc = _local_json_doc(
-                args.by, sources, (since, until), homes_opt, _LocalTotals(per_day={}, rows=[])
+                args.by,
+                sources,
+                (since, until),
+                homes_opt,
+                _LocalTotals(per_day={}, rows=[], left_out=left_out),
             )
             print(json.dumps(doc, indent=2))
         else:
@@ -782,6 +810,7 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
             total_tokens=total_tokens,
             total_cost=round(total_cost, 2) if priced else None,
             cost_partial=bool(priced and unpriced),
+            left_out=left_out,
         )
         doc = _local_json_doc(args.by, sources, (since, until), homes_opt, totals)
         print(json.dumps(doc, indent=2))
@@ -796,6 +825,8 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
     homes_note = f" — homes: {', '.join(active_homes)}" if multi_home else ""
     print(f"usage — {', '.join(sources)}{homes_note} — {label}")
     print(f"  {total_tokens:,} tokens{cost_note}")
+    if left_out:
+        print(f"  without {left_out} excluded sessions")
     print()
     print("  by day")
     for d, b in sorted(per_day.items()):

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from . import scanner
+from . import exclusions, scanner
 from .agents import source_of
 from .compressed import is_zstd, moved_form, open_text
 from .sources.base import ConversationRenderingSource, Source
@@ -138,6 +138,7 @@ def _jsonl_tail(path: str | Path, max_chars: int, prepare: Callable[[str], str])
         return _streamed_tail(path, max_chars, prepare)
     chunks: list[str] = []
     window = TAIL_CHUNK_BYTES
+    exclusions.check(path)
     with Path(path).open("rb") as fh:
         size = fh.seek(0, os.SEEK_END)
         end = size
@@ -176,6 +177,7 @@ def render_conversation(
 ) -> str:
     if not isinstance(subject, dict):
         return _render_jsonl(subject)
+    exclusions.check_record(subject)
 
     source_name = source_of(subject)
     src = _native_renderer(subject, source)
@@ -193,6 +195,7 @@ def render_conversation(
 def render_tail(
     thread: dict[str, Any], max_chars: int, *, prepare: Callable[[str], str] = str
 ) -> str:
+    exclusions.check_record(thread)
     src = _native_renderer(thread, None)
     if src is not None:
         return _last(prepare(render_conversation(thread, source=src)), max_chars)

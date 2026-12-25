@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import exclusions
 from .model import Conversation, PreservationError
 from .serialization import dumps
 
@@ -76,6 +77,8 @@ def snapshot_files(
         raise ValueError("Snapshot requires positive byte and retry bounds")
     if len({name for name, _ in paths}) != len(paths):
         raise PreservationError("Duplicate snapshot path label")
+    for _, path in paths:
+        exclusions.check(path)
     failure: Exception | None = None
     for _ in range(attempts):
         try:
@@ -105,6 +108,7 @@ def snapshot_files(
 
 @contextmanager
 def database_snapshot(path: Path) -> Iterator[sqlite3.Connection]:
+    exclusions.check(path)
     connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         connection.execute("PRAGMA query_only = ON")

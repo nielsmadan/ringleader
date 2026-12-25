@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -55,8 +56,17 @@ def render_markdown(thread: dict[str, Any], data: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def _unmarked(_thread: dict[str, Any]) -> None:
+    return None
+
+
 def save_harvest_unlocked(
-    session_id: str, registry_path: str, markdown: str, *, now_iso: str
+    session_id: str,
+    registry_path: str,
+    markdown: str,
+    *,
+    now_iso: str,
+    mark: Callable[[dict[str, Any]], None] = _unmarked,
 ) -> tuple[dict[str, Any], Path]:
     reg = registry.load_registry(registry_path)
     thread = registry.find_session(reg, session_id)
@@ -72,6 +82,7 @@ def save_harvest_unlocked(
         content=markdown,
     )
     registry.append_harvest_path(reg, registry.qualified_id(thread), str(path))
+    mark(thread)
     registry.commit_registry(registry_path, reg)
     return thread, path
 

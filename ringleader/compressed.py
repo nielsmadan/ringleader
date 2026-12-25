@@ -7,6 +7,8 @@ from typing import IO, BinaryIO, Literal
 
 import zstandard
 
+from . import exclusions
+
 _ZSTD_SUFFIX = ".zst"
 _TRANSCRIPT_SUFFIX = ".jsonl"
 
@@ -78,6 +80,7 @@ class _Decoded(io.RawIOBase):
 def open_text(path: str | Path, *, errors: Literal["strict", "replace"] = "strict") -> IO[str]:
     """A `.zst` file decompressed on the fly, any other file opened as UTF-8 text."""
     path = Path(path)
+    exclusions.check(path)
     if not is_zstd(path):
         return path.open(encoding="utf-8", errors=errors)
     raw = path.open("rb")

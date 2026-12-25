@@ -121,6 +121,9 @@ editing:
   (`snoozedAt`, `keptAt`, `finishOnExit`, `reviewedAtMtime`, `classifiedAtMtime`,
   `namedAtMtime`) and `locationPinned`. **Never overwritten by a scan.** `selectedForDay` is
   unused: still written as `null` on new sessions, read by nothing.
+- **`cleanup`** — written by `rl cleanup`: `outcome`, the `fingerprint` it was recorded for,
+  `recordedAt`, and `attempts` since the last outcome. Never overwritten by a scan. It counts only
+  while `fingerprint` equals `fileFingerprint`.
 
 `session_lifecycle()` resolves records across lifecycle buckets; `session_lineage()` and
 `conversion_lineage()` read their conversion relationships. `register_conversion()` owns
@@ -184,6 +187,9 @@ original snapshot unchanged:
    and the prior thread preserved. A partial scan moves no clock. Otherwise each
    source the caller names in `scanned_sources` gets `now_iso` in `sourcesScannedAt` — except an
    unavailable one, whose writes meanwhile went unseen.
+
+Threads on the user's [exclusion list](../user/unattended-cleanup.md#sessions-that-must-never-be-opened)
+are kept as they are: a scan does not see them, and that proves nothing about the file.
 
 `now_iso` is passed in rather than read, so reconcile is deterministic and testable. Callers must
 read it **before** discovery starts: it becomes each source's baseline, and a file written

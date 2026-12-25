@@ -9,7 +9,7 @@ from itertools import count, pairwise
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from . import launchers, naming, overview, scanner, search
+from . import exclusions, launchers, naming, overview, scanner, search
 from .agents import canonical_agent, display_agent, source_of
 from .config import load_config
 from .paths import config_path
@@ -98,7 +98,12 @@ def _by_recency(threads: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def candidates(reg: dict[str, Any], *, scope: Scope, cwd: str) -> list[dict[str, Any]]:
     threads = reg.get("threads") or []
-    return _by_recency(t for t in threads if eligible(t) and in_scope(t, scope, cwd))
+    excluded = exclusions.current()
+    return _by_recency(
+        t
+        for t in threads
+        if eligible(t) and in_scope(t, scope, cwd) and not excluded.covers_record(t)
+    )
 
 
 def _align_right(q: str, t: str) -> list[int] | None:

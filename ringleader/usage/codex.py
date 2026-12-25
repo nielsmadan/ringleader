@@ -10,10 +10,10 @@ from functools import partial
 from pathlib import Path
 from typing import Any, get_type_hints
 
-from .. import paths, stateio
+from .. import exclusions, paths, stateio
 from ..compressed import open_text, uncompressed_path
 from ..sources.base import stat_fingerprint
-from ..sources.codex import _meta, default_codex_dir, rollout_files
+from ..sources.codex import _meta, default_codex_dir, rollout_files, stored_rollouts
 from .base import (
     TokenCounts,
     UsageRecord,
@@ -215,6 +215,10 @@ class CodexUsageReader:
 
     def _files(self) -> list[Path]:
         return rollout_files(self.sessions_dir)
+
+    def excluded_sessions(self) -> set[str]:
+        hidden = exclusions.current().hidden(stored_rollouts(self.sessions_dir))
+        return set(map(rollout_session_id, hidden))
 
     def _payloads(self) -> Iterator[tuple[Path, int, dict[str, Any], dict[str, Any]]]:
         if not self.available():

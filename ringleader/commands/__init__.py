@@ -102,6 +102,7 @@ _DATA = {
         "resume": Lazy("transactions", "cmd_resume"),
         "rollback": Lazy("transactions", "cmd_rollback"),
     },
+    "exclusions": Lazy("exclusions", "cmd_exclusions"),
     "export": Lazy("export", "cmd_export"),
     "tokens": Lazy("tokens", "cmd_tokens"),
     "migrate": Lazy("migrate", "cmd_migrate"),
@@ -110,6 +111,12 @@ _DATA = {
         "status": Lazy("presence", "cmd_status"),
         "uninstall": Lazy("presence", "cmd_uninstall"),
     },
+}
+_CLEANUP = {
+    "list": Lazy("cleanup", "cmd_list"),
+    "read": Lazy("cleanup", "cmd_read"),
+    "record": Lazy("cleanup", "cmd_record"),
+    "apply": Lazy("cleanup", "cmd_apply"),
 }
 _HANDOFF = {
     "triage": Lazy("handoff", "cmd_triage"),
@@ -140,6 +147,7 @@ TABLE: dict[str, CommandFn | dict[str, Any]] = {
     "update": Lazy("setup", "cmd_update"),
     "uninstall": Lazy("setup", "cmd_uninstall"),
     # namespaces
+    "cleanup": _CLEANUP,
     "workspace": _WORKSPACE,
     "shell": _SHELL,
     "handoff": _HANDOFF,

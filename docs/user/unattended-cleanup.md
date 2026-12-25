@@ -1,0 +1,159 @@
+# Unattended clean-up
+
+`rl cleanup` works through old sessions with nobody watching: it harvests what is worth keeping,
+archives what is done and names the dead ends. It handles **only the sessions the caller names**,
+because your own sessions can sit in the same store. The `ringleader-cleanup` skill has an
+unattended mode that drives it.
+
+## Name the sessions
+
+Every `rl cleanup` command takes `--sessions FILE`, or `--sessions -` to read the list from stdin:
+
+```json
+{"version": 1, "kind": "cleanup_sessions",
+ "sessions": [
+   {"agent": "claude-code", "id": "3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b11"},
+   {"agent": "codex", "id": "019c2b7e-1f7a-7b40-8a35-2f3f9f0f7c22", "home": "/Users/me/.codex"}
+ ]}
+```
+
+- The ID is the full native session ID. There is no matching by folder or project.
+- `home` is optional. With it, a session is skipped unless ringleader reads that agent home.
+- A missing, empty or malformed list is an error and nothing is done. It never means "all".
+- A fork or a subagent with an ID of its own is handled only if it is listed too. Files stored as
+  companions of a listed session, such as Claude Code's subagent folder, go with it.
+- Claude Code, Codex, Cursor, Droid and Pi sessions are supported. OpenCode and Devin sessions
+  are reported as `unsupported_agent`, since ringleader never changes those databases.
+
+A session that is not on the list is never opened or changed. Ringleader looks for the listed IDs
+in file names and reads only the files it finds that way. The output gives the others as a count.
+
+## The four steps
+
+```sh
+rl cleanup list   --sessions mine.json --json                 # which ones to judge now
+rl cleanup read   --sessions mine.json <id> --json            # the text, and its fingerprint
+rl cleanup record --sessions mine.json <id> --outcome nothing --if-fingerprint FP
+rl cleanup apply  --sessions mine.json --json                 # archive, and report on every one
+```
+
+`list` gives the oldest sessions first, 20 at a time (`--limit`). `read` keeps the start and the
+end of a conversation longer than `--max-chars` and says how much it left out. `record` takes one
+of three outcomes:
+
+| Outcome | Means | Then |
+|---|---|---|
+| `harvested` | the notes given with `--from-file` are worth keeping, and are saved as a harvest | archived |
+| `nothing` | looked at, and nothing is worth keeping | archived, or deleted if every condition below holds |
+| `unfinished` | the work is not done | left alone until the session changes |
+
+An outcome counts for exactly the content that was read. If the session changes afterwards it
+comes back to be judged again.
+
+A run can stop at any point. Outcomes are stored as they are recorded, so the next run continues
+with the sessions that have none. A session that was read without an outcome, or could not be
+archived, moves behind the others instead of blocking them. Two runs of `apply` cannot overlap:
+the second one stops with an error.
+
+## What is left alone
+
+`rl cleanup` leaves a listed session untouched, and gives the reason, when it is:
+
+- on the [exclusion list](#sessions-that-must-never-be-opened), which wins over the caller's list
+- running, or possibly running: `presence_unknown` means Hooklinesinker could not say. Cursor
+  does not report all its open sessions, so **Cursor sessions are always left alone**
+- written to within `cleanup.quiet_for` (default `1d`), companion files included
+- kept with `rl session keep`, or snoozed
+- found under two files, or behind a symbolic link (`ambiguous`)
+
+## Deleting
+
+Deleting is off. `apply` then lists what it would delete as `would_delete` and leaves it in place.
+With `rl config set cleanup.delete on`, a session is deleted only when all of this holds:
+
+- its recorded outcome is `nothing`, for the content now on disk
+- it is within the default limits of `rl prune`: older than 7 days and under 12 messages
+- it is outside every folder in `cleanup.never_delete`
+- none of the reasons above to leave it alone applies
+
+Every condition is checked again at the moment of the action. A session in a `never_delete` folder
+is archived instead.
+
+```sh
+rl config set cleanup.delete on
+rl config set cleanup.never_delete ~/work/important:~/archive    # `none` clears it
+```
+
+`rl cleanup` never purges old archives, removes the originals of a compacted session or deletes
+handoff exports, whatever the switch says. Those stay with `rl retention`, `rl prune --delete` and
+`rl roundup`, which do not know the caller's list, so do not add them to an unattended run.
+
+## The report
+
+`apply` prints one line for each listed session, or one JSON document with `--json`. It carries
+IDs, outcomes, results and reasons, and no text from a session. One failing session does not stop
+the run. The command exits 0 when the run completed, so check the report for `failed`: that covers
+sessions that were read but got no outcome. `--dry-run` reports without archiving or deleting.
+**Archived sessions no longer count in `rl usage`** unless `--archived` is given. If you report on
+usage, set `cleanup.quiet_for` longer than the period you report on, for example
+`rl config set cleanup.quiet_for 8d` for weekly figures.
+
+The fields are in the [JSON contract](../tech/json-contract.md#unattended-clean-up).
+
+## Sessions that must never be opened
+
+An exclusion list keeps sessions away from **every** `rl` command, not only `rl cleanup`:
+
+```json
+{"version": 1,
+ "sessions": ["claude:3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b11"],
+ "paths": ["/Users/me/.codex/sessions/2026/03/14"]}
+```
+
+```sh
+rl config set session.exclude_file ~/excluded-sessions.json      # `none` turns it off
+```
+
+- All three keys are required. The agents are `claude`, `codex`, `cursor`, `devin`, `droid`,
+  `opencode`, `pi` and `antigravity`. Paths are absolute.
+- An ID excludes every file or folder whose path contains it, so copies in an archive and a Claude
+  Code subagent folder are covered. A path covers itself, everything below it, and the sessions
+  that ringleader archived from there.
+- OpenCode and Devin keep all sessions in one database. List their sessions by ID. A path that
+  covers the database excludes all of them.
+- **List forks and children yourself** when they have an ID of their own. Ringleader would have to
+  open the file to see where it came from.
+- Excluded sessions are not scanned, exported, harvested, analyzed, counted in usage, resumed,
+  renamed, moved or deleted. While a list is in use, the JSON of `rl usage` and `rl usage local`
+  says how many sessions of the stores it read were left out, as `excluded_sessions`. Moving a workspace that holds one is refused.
+- If the configured file is missing or malformed, commands stop with an error and read nothing.
+  Only `rl config`, `rl doctor`, `rl data exclusions`, `rl install`, `rl update` and
+  `rl uninstall` still run, so that you can repair it. With no file configured nothing is excluded.
+
+### Commands that are off while the list has entries
+
+Some features hand whole session stores to another tool, which cannot yet leave a session out.
+They refuse to run while the list has an entry:
+
+| Off | Use instead |
+|---|---|
+| `rl session search --content` | `rl session search`, which searches names and cached summaries |
+| `rl resume --content`, and transcript search (ctrl+f) in the picker | the picker's normal search |
+| `rl usage daily` | `rl usage --by day` |
+
+Emptying the list, or `rl config set session.exclude_file none`, turns them back on.
+
+### Text stored before the exclusion
+
+Earlier scans copied titles, last prompts and summaries into ringleader's registry and analysis
+index. Excluding a session keeps its registry record, so its lifecycle is not lost, and leaves
+that text in place until you remove it:
+
+```sh
+rl data exclusions             # what is stored; opens no session
+rl data exclusions --forget    # remove it
+```
+
+A later scan does not bring the text back while the exclusion stands. This does not reach a saved
+harvest (remove its file), the summaries `rl analyze` generated for issues that span sessions, or
+the bundled Slimetrail's own search index.

@@ -50,6 +50,10 @@ def roundup_lock() -> AbstractContextManager[bool]:
     return _try_lock("roundup.lock")
 
 
+def cleanup_lock() -> AbstractContextManager[bool]:
+    return _try_lock("cleanup.lock")
+
+
 def retention_lock() -> AbstractContextManager[bool]:
     return _try_lock("retention.lock")
 

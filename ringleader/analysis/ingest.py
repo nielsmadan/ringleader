@@ -13,7 +13,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Literal
 
-from .. import errorlog, paths
+from .. import errorlog, exclusions, paths
 from ..compressed import open_text, prefer_plain
 from ..sources.base import stat_fingerprint
 from ..sources.claude_code import default_projects_dir
@@ -86,7 +86,8 @@ def _fingerprint(path: Path) -> str | None:
 
 
 def _globbed(root: Path, patterns: Iterable[str]) -> list[Path]:
-    return prefer_plain(p for pattern in patterns for p in root.glob(pattern) if p.is_file())
+    found = (p for pattern in patterns for p in root.glob(pattern) if p.is_file())
+    return prefer_plain(exclusions.current().visible(found))
 
 
 type Known = Mapping[str, tuple[Agent, str]]

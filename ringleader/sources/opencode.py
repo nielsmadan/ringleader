@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
+from .. import exclusions
 from ..opencode_db import connect_read_only, default_opencode_db
 from .base import NormalizedSession, RawRef, SourceUnavailableError
 
@@ -53,7 +54,7 @@ _PAYLOAD_BYTES = (
     else "length(CAST(data AS BLOB))"
 )
 
-_SESSION_STATES = f"""
+_SESSION_STATES_SQL = f"""
 WITH message_state AS (
     SELECT
         session_id,
@@ -64,6 +65,7 @@ WITH message_state AS (
             AS message_updated,
         SUM({_PAYLOAD_BYTES}) AS message_bytes
     FROM message
+    WHERE session_id NOT IN ({{excluded}})
     GROUP BY session_id
 ),
 part_state AS (
@@ -76,6 +78,7 @@ part_state AS (
             AS part_updated,
         SUM({_PAYLOAD_BYTES}) AS part_bytes
     FROM part
+    WHERE session_id NOT IN ({{excluded}})
     GROUP BY session_id
 )
 SELECT
@@ -101,7 +104,7 @@ SELECT
 FROM session AS s
 LEFT JOIN message_state AS m ON m.session_id = s.id
 LEFT JOIN part_state AS p ON p.session_id = s.id
-WHERE s.parent_id IS NULL AND s.time_archived IS NULL
+WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND s.id NOT IN ({{excluded}})
 ORDER BY s.time_updated, s.id
 """
 
@@ -176,7 +179,9 @@ def _feed(digest: hashlib._Hash, *values: object) -> None:
 
 def _ref_states(connection: sqlite3.Connection) -> list[tuple[sqlite3.Row, str, int, int]]:
     states = []
-    for row in connection.execute(_SESSION_STATES):
+    excluded = exclusions.current().native_ids("opencode")
+    query = _SESSION_STATES_SQL.format(excluded=", ".join("?" * len(excluded)))
+    for row in connection.execute(query, excluded * query.count("NOT IN")):
         digest = hashlib.sha256()
         _feed(digest, *row)
         size_bytes = _nonnegative_int(row["message_bytes"]) + _nonnegative_int(row["part_bytes"])
@@ -308,6 +313,7 @@ class OpenCodeSource:
             )
 
     def _read(self, source_ref: str) -> tuple[sqlite3.Row, list[tuple[str, str]], int]:
+        exclusions.check_session(self.name, source_ref)
         try:
             connection = connect_read_only(self.db_path)
             connection.row_factory = sqlite3.Row

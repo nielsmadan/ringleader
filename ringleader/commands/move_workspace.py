@@ -39,7 +39,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from .. import gitinfo, refresh, registry, scanner
+from .. import exclusions, gitinfo, refresh, registry, scanner
 from ..agents import source_of
 from ..slug import is_beneath, normalize, remap
 from ..sources.base import IndexUpdate, WorkspaceRebindingSource, WorkspaceRelocatingSource
@@ -114,6 +114,9 @@ _LISTINGS: dict[str, list[Path]] = {}
 
 def build_plan(reg: dict[str, Any], old: str, new: str, srcs: _Sources) -> _Plan:
     _LISTINGS.clear()
+    for record in (*reg.get("threads", []), *reg.get("archived", [])):
+        if is_beneath((record.get("thread") or record).get("project"), old):
+            exclusions.check_record(record)
     plan = _Plan(old=old, new=new)
     plan.threads = [
         (t, remap(t["project"], old, new))
@@ -159,6 +162,7 @@ def build_plan(reg: dict[str, Any], old: str, new: str, srcs: _Sources) -> _Plan
         if movable_by_dir[key]:
             if str(slug_dir) not in seen:
                 seen.add(str(slug_dir))
+                exclusions.check_tree(slug_dir)
                 plan.whole.append((source, thread["project"], new_project))
         else:
             plan.per.append((thread, source, new_project))
