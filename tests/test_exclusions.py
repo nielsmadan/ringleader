@@ -105,6 +105,7 @@ ON_ONE = [
     ("session", "lineage", "{id}"),
     ("session", "unarchive", "{filed}"),
     ("cleanup", "read", "{id}", "--sessions", "{allowed}"),
+    ("cleanup", "read", "{filed}", "--sessions", "{allowed}"),
     ("cleanup", "record", "{id}", "--sessions", "{allowed}", *OUTCOME),
     ("resume", "{id}", "--fork"),
     ("resume", "{filed}"),

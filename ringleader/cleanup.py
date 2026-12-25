@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, cast
 
 from . import (
+    archive_paths,
     decisions,
     errorlog,
     exclusions,
@@ -23,17 +24,19 @@ from . import (
     gitinfo,
     harvesting,
     overview,
+    paths,
     prune,
     publish_git,
     registry,
     resume,
     revalidate,
     scanner,
+    search,
     session_env,
     stateio,
 )
-from .agents import SESSION_AGENTS, canonical_agent
-from .compressed import open_text
+from .agents import SESSION_AGENTS, canonical_agent, source_of
+from .compressed import open_text, uncompressed_path
 from .config import load_config, never_delete, quiet_for
 from .durations import Duration, cutoff
 from .presence import PresenceClient, PresenceUnavailable
@@ -733,8 +736,8 @@ def _plain(path: Path, root: Path) -> bool:
     return path.resolve() == root.resolve() / path.relative_to(root)
 
 
-def _locate(entry: Listed) -> tuple[StoredSource, Path] | Skip:
-    if exclusions.current().covers_session(*entry.identity):
+def _check_entry(entry: Listed, registry_path: str | Path | None = None) -> StoredSource | Skip:
+    if exclusions.current(registry_path).covers_session(*entry.identity):
         return "excluded"
     source = scanner.source_by_name(entry.agent)
     if not isinstance(source, NamedDiscoverySource):
@@ -743,7 +746,14 @@ def _locate(entry: Listed) -> tuple[StoredSource, Path] | Skip:
     home = stored.root if entry.agent == "cursor" else stored.root.parent
     if entry.home is not None and entry.home.resolve() != home.resolve():
         return "other_home"
-    found = source.files_named(entry.native_id)
+    return stored
+
+
+def _locate(entry: Listed) -> tuple[StoredSource, Path] | Skip:
+    stored = _check_entry(entry)
+    if isinstance(stored, str):
+        return stored
+    found = cast(NamedDiscoverySource, stored).files_named(entry.native_id)
     if any(map(exclusions.current().covers, found)):
         return "excluded"
     if len(found) != 1:
@@ -966,6 +976,114 @@ def _record_read(
     registry.mutate_registry(registry_path, save)
 
 
+def _validate_archived_jsonl(path: Path, qualified: str) -> None:
+    saw_non_empty = False
+    try:
+        with open_text(path, errors="replace") as fh:
+            for raw in fh:
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                saw_non_empty = True
+                try:
+                    record = json.loads(stripped)
+                except ValueError:
+                    continue
+                if isinstance(record, dict):
+                    return
+    except exclusions.SessionExcluded:
+        raise NotDue(f"{qualified} is left alone: excluded") from None
+    except OSError as error:
+        raise RuntimeError(
+            f"archived transcript for {qualified} could not be read: {error}"
+        ) from error
+    if saw_non_empty:
+        raise RuntimeError(f"archived transcript for {qualified} is damaged: no valid JSON records")
+
+
+def _archived_mtime(
+    thread: Mapping[str, Any], record: Mapping[str, Any], st: os.stat_result
+) -> str:
+    mtime = thread.get("mtime") or record.get("archivedAt")
+    if isinstance(mtime, str) and mtime:
+        return mtime
+    return datetime.fromtimestamp(st.st_mtime, UTC).isoformat()
+
+
+def _read_archived(
+    entry: Listed,
+    record: dict[str, Any],
+    registry_path: str,
+    *,
+    archive_root_path: str | Path | None,
+    max_chars: int,
+) -> dict[str, Any]:
+    checked = _check_entry(entry, registry_path)
+    if isinstance(checked, str):
+        raise NotDue(f"{entry.qualified} is left alone: {checked}")
+    excluded = exclusions.current(registry_path)
+    if excluded.covers_record(record):
+        raise NotDue(f"{entry.qualified} is left alone: excluded")
+    if record.get("compactedAt") and record.get("originalsRemovedAt"):
+        raise RuntimeError(
+            f"{entry.qualified} was compacted and its archived transcript was removed"
+        )
+    root = paths.archive_root() if archive_root_path is None else Path(archive_root_path)
+    path = archive_paths.archive_file(record, root)
+    if path is None:
+        forms = {uncompressed_path(m) for m in archive_paths.session_transcripts(record, root)}
+        if len(forms) > 1:
+            raise RuntimeError(f"archived transcript for {entry.qualified} is ambiguous")
+        raise RuntimeError(f"archived transcript for {entry.qualified} is missing")
+    if excluded.covers(path):
+        raise NotDue(f"{entry.qualified} is left alone: excluded")
+    try:
+        st = path.stat()
+    except OSError as error:
+        raise RuntimeError(
+            f"archived transcript for {entry.qualified} could not be read: {error}"
+        ) from error
+    _validate_archived_jsonl(path, entry.qualified)
+    view = search.archived_thread(record)
+    view["file"] = str(path)
+    view["source"] = source_of(record)
+    try:
+        rendered, injected_chars = export.render_conversation_for_cleanup(view)
+    except exclusions.SessionExcluded:
+        raise NotDue(f"{entry.qualified} is left alone: excluded") from None
+    except OSError as error:
+        raise RuntimeError(
+            f"archived transcript for {entry.qualified} could not be read: {error}"
+        ) from error
+    text, left_out = _shortened(rendered, max_chars)
+    if injected_chars:
+        note = f"[{injected_chars} characters of injected instructions left out]"
+        text = f"{note}\n\n{text}" if text else note
+    companions: int | None
+    try:
+        companions = _companion_files_with_content(view.get("source"), uncompressed_path(path))
+    except OSError:
+        companions = None
+    left_out_items, omitted_tools, omitted_thinking = _read_counts(view)
+    return {
+        "version": VERSION,
+        "kind": "cleanup_session",
+        "id": entry.qualified,
+        "archived": True,
+        "mtime": _archived_mtime(view, record, st),
+        "fingerprint": stat_fingerprint(st),
+        "project": view.get("project"),
+        "messageCount": view.get("messageCount") or 0,
+        "leftOutChars": left_out,
+        "leftOutInjectedChars": injected_chars,
+        "leftOutItems": left_out_items,
+        "companionFiles": companions,
+        "omittedToolItems": omitted_tools,
+        "omittedThinkingItems": omitted_thinking,
+        "untrustedText": text,
+    }
+
+
 def read(
     entry: Listed,
     registry_path: str,
@@ -973,9 +1091,23 @@ def read(
     max_chars: int,
     now: datetime,
     again: bool = False,
+    archive_root_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """The conversation, and the fingerprint its judgement must name. Counts as an
     attempt until an outcome is recorded, so one that cannot be judged moves to the back."""
+    reg = registry.load_registry(registry_path)
+    archived = next(
+        (row for row in reg.get("archived", []) if registry.identity(row) == entry.identity),
+        None,
+    )
+    if archived is not None:
+        return _read_archived(
+            entry,
+            archived,
+            registry_path,
+            archive_root_path=archive_root_path,
+            max_chars=max_chars,
+        )
     thread = _due(entry, registry_path, now)
     outcome = _outcome(thread)
     if outcome == "harvested":
@@ -1001,6 +1133,7 @@ def read(
         "version": VERSION,
         "kind": "cleanup_session",
         "id": entry.qualified,
+        "archived": False,
         "mtime": thread["mtime"],
         "fingerprint": thread["fileFingerprint"],
         "project": thread.get("project"),

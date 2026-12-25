@@ -107,6 +107,8 @@ def cmd_list(argv: list[str]) -> int:
 
 def _render_read(doc: dict[str, Any]) -> str:
     lines = [doc["fingerprint"]]
+    if doc.get("archived"):
+        lines.append("[archived]")
     companions = doc["companionFiles"]
     if companions is None:
         lines.append("[companion files could not be read]")
@@ -149,7 +151,12 @@ def cmd_read(argv: list[str]) -> int:
     def work() -> dict[str, Any]:
         entry = _entry(args.sessions, args.id)
         return cleanup.read(
-            entry, args.registry, max_chars=args.max_chars, now=_now(), again=args.again
+            entry,
+            args.registry,
+            max_chars=args.max_chars,
+            now=_now(),
+            again=args.again,
+            archive_root_path=str(archive_root()),
         )
 
     return _run(args, work, _render_read)
