@@ -102,14 +102,19 @@ def skill_dirs():
     return sorted(p for p in SKILLS_ROOT.glob("ringleader-*") if (p / "SKILL.md").is_file())
 
 
-def _strip_hooklinesinker(raw_path: str, tmp_path_factory: pytest.TempPathFactory) -> str:
+_BUNDLED_TOOLS = frozenset({"hooklinesinker", "slimetrail"})
+
+
+def _strip_bundled_tools(raw_path: str, tmp_path_factory: pytest.TempPathFactory) -> str:
     folders = []
     for index, folder in enumerate(raw_path.split(os.pathsep)):
-        if not folder or not (Path(folder) / "hooklinesinker").exists():
+        if not folder or not any((Path(folder) / tool).exists() for tool in _BUNDLED_TOOLS):
             folders.append(folder)
             continue
         try:
-            entries = [entry for entry in Path(folder).iterdir() if entry.name != "hooklinesinker"]
+            entries = [
+                entry for entry in Path(folder).iterdir() if entry.name not in _BUNDLED_TOOLS
+            ]
         except OSError:
             continue
         mirror = tmp_path_factory.mktemp(f"path-{index}")
@@ -120,10 +125,10 @@ def _strip_hooklinesinker(raw_path: str, tmp_path_factory: pytest.TempPathFactor
 
 
 @pytest.fixture(scope="session")
-def path_without_hooklinesinker(tmp_path_factory):
-    """PATH with each folder holding a hooklinesinker replaced by a mirror of its other
+def path_without_bundled_tools(tmp_path_factory):
+    """PATH with each folder holding a bundled tool replaced by a mirror of its other
     entries, so the real agent CLIs stay reachable."""
-    return [_strip_hooklinesinker(os.environ.get("PATH", ""), tmp_path_factory)]
+    return [_strip_bundled_tools(os.environ.get("PATH", ""), tmp_path_factory)]
 
 
 def _isolate_git_env(patch: pytest.MonkeyPatch) -> None:
@@ -134,17 +139,20 @@ def _isolate_git_env(patch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_without_hooklinesinker):
+def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_without_bundled_tools):
     for name, value in agent_store_env(tmp_path).items():
         monkeypatch.setenv(name, value)
-    # keeps `rl doctor` from finding — and running — the machine's real hooklinesinker
+    # keeps `rl doctor` from finding — and running — the machine's real hooklinesinker or slimetrail
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "_data"))
     monkeypatch.delenv("RINGLEADER_HOOKLINESINKER", raising=False)
-    if shutil.which("hooklinesinker", path=path_without_hooklinesinker[0]) is not None:
-        path_without_hooklinesinker[0] = _strip_hooklinesinker(
-            path_without_hooklinesinker[0], tmp_path_factory
+    if any(
+        shutil.which(tool, path=path_without_bundled_tools[0]) is not None
+        for tool in _BUNDLED_TOOLS
+    ):
+        path_without_bundled_tools[0] = _strip_bundled_tools(
+            path_without_bundled_tools[0], tmp_path_factory
         )
-    monkeypatch.setenv("PATH", path_without_hooklinesinker[0])
+    monkeypatch.setenv("PATH", path_without_bundled_tools[0])
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "_state"))
     monkeypatch.setenv("HOME", str(tmp_path / "_home"))
     monkeypatch.setenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", str(tmp_path / "_claude-secure"))

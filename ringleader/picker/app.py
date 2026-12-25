@@ -536,7 +536,7 @@ class PickerScreen(Screen[Choice | None]):
     ) -> None:
         super().__init__()
         self._content = content
-        self._transcript_search = transcript_search or TranscriptSearch()
+        self._transcript_search = transcript_search or transcripts.default_transcript_search()
         self._last: transcripts.Searched | None = None
         self._found = transcripts.Found()
         self._flight: _Flight | None = None

@@ -416,16 +416,217 @@ def test_a_binary_that_cannot_be_read_is_unavailable(tmp_path, monkeypatch):
     assert type(e.value) is SlimetrailUnavailable
 
 
+def _write_stub(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    path.chmod(0o755)
+    return path
+
+
+def test_resolve_binary_prefers_bundled_over_path(tmp_path):
+    vendor = tmp_path / "_vendor"
+    bundled_bin = _stage(vendor)
+    path_dir = tmp_path / "bin"
+    _write_stub(path_dir / "slimetrail", "#!/bin/sh\necho 'slimetrail 0.9.9'\n")
+
+    choice = slimetrail.resolve_binary(
+        vendor, env={"PATH": str(path_dir)}, system="Darwin", machine="arm64"
+    )
+    assert choice == slimetrail.BinaryChoice(bundled_bin.resolve(), "bundled")
+
+
+def test_resolve_binary_falls_back_to_path_when_not_staged(tmp_path):
+    path_dir = tmp_path / "bin"
+    path_bin = _write_stub(path_dir / "slimetrail", "#!/bin/sh\necho 'slimetrail 0.4.0'\n")
+
+    choice = slimetrail.resolve_binary(
+        tmp_path / "_vendor", env={"PATH": str(path_dir)}, system="Darwin", machine="arm64"
+    )
+    assert choice == slimetrail.BinaryChoice(path_bin, "path")
+
+
+def test_resolve_binary_ignores_relative_path_entries(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _write_stub(tmp_path / "slimetrail", "#!/bin/sh\necho 'slimetrail 0.4.0'\n")
+
+    with pytest.raises(SlimetrailNotStaged, match="none on PATH"):
+        slimetrail.resolve_binary(
+            tmp_path / "_vendor", env={"PATH": "."}, system="Darwin", machine="arm64"
+        )
+
+
+def test_resolve_binary_reports_when_neither_bundled_nor_path_exists(tmp_path):
+    with pytest.raises(SlimetrailNotStaged, match="none on PATH"):
+        slimetrail.resolve_binary(
+            tmp_path / "_vendor", env={"PATH": ""}, system="Darwin", machine="arm64"
+        )
+
+
+def test_damaged_staged_binary_never_falls_back_to_good_path_copy(tmp_path):
+    vendor = tmp_path / "_vendor"
+    _stage(vendor, digest="0" * 64)
+    path_dir = tmp_path / "bin"
+    _write_stub(path_dir / "slimetrail", "#!/bin/sh\necho 'slimetrail 0.4.0'\n")
+
+    with pytest.raises(SlimetrailUnavailable, match="checksum mismatch") as e:
+        slimetrail.resolve_binary(
+            vendor, env={"PATH": str(path_dir)}, system="Darwin", machine="arm64"
+        )
+    assert type(e.value) is SlimetrailUnavailable
+
+
+def test_wrong_protocol_names_the_binary_path_and_both_versions(tmp_path):
+    path_bin = _write_stub(
+        tmp_path / "bin" / "slimetrail",
+        '#!/bin/sh\necho \'{"version": 99, "incomplete": false, "diagnostics": [], "data": {"results": []}}\'\n',
+    )
+    with pytest.raises(
+        SlimetrailError, match=rf"{path_bin}.*protocol 99, ringleader speaks protocol 1"
+    ):
+        slimetrail.search(SearchRequest("flaky", ("codex",)), binary=path_bin)
+
+
+def test_search_and_index_use_the_same_resolved_binary_per_command(tmp_path, monkeypatch):
+    from ringleader import contentsearch, registry
+    from ringleader.commands import search as search_cmd
+
+    first_dir = tmp_path / "bin1"
+    second_dir = tmp_path / "bin2"
+    marker = tmp_path / "called.txt"
+    first_bin = _write_stub(
+        first_dir / "slimetrail",
+        f'#!/bin/sh\necho "$0:$1" >> {marker}\nif [ "$1" = "search" ]; then exit 0; fi\n',
+    )
+    _write_stub(
+        second_dir / "slimetrail",
+        f'#!/bin/sh\necho "$0:$1" >> {marker}\n',
+    )
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+    monkeypatch.setenv("PATH", str(first_dir))
+    monkeypatch.setattr(contentsearch, "available_agents", lambda: ["codex"])
+
+    def timeout_after_first_resolve(request, *, binary=None):
+        monkeypatch.setenv("PATH", f"{second_dir}{slimetrail.os.pathsep}{first_dir}")
+        raise slimetrail.SlimetrailTimeout("slimetrail search timed out after 300s")
+
+    monkeypatch.setattr(slimetrail, "search", timeout_after_first_resolve)
+    reg_path = tmp_path / "registry.json"
+    registry.save_registry(reg_path, {"version": 2, "threads": [], "archived": []})
+
+    assert search_cmd.cmd_search(["flaky", "--content", "--registry", str(reg_path)]) == 2
+    assert marker.read_text().splitlines() == [f"{first_bin}:index"]
+
+
+def test_picker_transcript_search_resolves_the_binary_once_per_session(tmp_path, monkeypatch):
+    from ringleader.picker import transcripts
+
+    first_dir = tmp_path / "bin1"
+    second_dir = tmp_path / "bin2"
+    marker = tmp_path / "called.txt"
+    first_bin = _write_stub(
+        first_dir / "slimetrail",
+        f'#!/bin/sh\necho "$0:$1" >> {marker}\n'
+        'if [ "$1" = "search" ]; then echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"results":[]}}\'; fi\n',
+    )
+    _write_stub(
+        second_dir / "slimetrail",
+        f'#!/bin/sh\necho "$0:$1" >> {marker}\n',
+    )
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+    monkeypatch.setenv("PATH", str(first_dir))
+
+    seam = transcripts.default_transcript_search()
+    seam.search(SearchRequest("flaky", ("codex",)), seam.new_runner())
+    monkeypatch.setenv("PATH", f"{second_dir}{slimetrail.os.pathsep}{first_dir}")
+    seam.start_index(("codex",), settle=2.0)
+
+    assert marker.read_text().splitlines() == [f"{first_bin}:search", f"{first_bin}:index"]
+
+
+def test_missing_or_broken_program_gives_plain_message_on_cli(tmp_path, monkeypatch, capsys):
+    from ringleader import contentsearch, registry
+    from ringleader.commands import search as search_cmd
+
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(contentsearch, "available_agents", lambda: ["codex"])
+    reg_path = tmp_path / "registry.json"
+    registry.save_registry(reg_path, {"version": 2, "threads": [], "archived": []})
+
+    assert search_cmd.cmd_search(["flaky", "--content", "--registry", str(reg_path)]) == 2
+    err = capsys.readouterr().err
+    assert "no slimetrail artifact staged" in err
+    assert "none on PATH" in err
+    assert "Traceback" not in err
+
+    path_dir = tmp_path / "bin"
+    _write_stub(path_dir / "slimetrail", "#!/bin/sh\necho 'not json' >&2\nexit 2\n")
+    monkeypatch.setenv("PATH", str(path_dir))
+    assert search_cmd.cmd_search(["flaky", "--content", "--registry", str(reg_path)]) == 2
+    err2 = capsys.readouterr().err
+    assert f"slimetrail search failed: not json ({path_dir / 'slimetrail'})" in err2
+    assert "Traceback" not in err2
+
+
+def test_non_utf8_bytes_from_stub_are_handled_without_traceback(tmp_path, monkeypatch, capsys):
+    from ringleader import contentsearch, registry
+    from ringleader.commands import search as search_cmd
+    from ringleader.picker import transcripts
+
+    path_dir = tmp_path / "bin"
+    path_dir.mkdir(parents=True)
+    stub = path_dir / "slimetrail"
+    stub.write_bytes(b"#!/bin/sh\nprintf '\\377\\376\\n'\nprintf '\\377bad\\n' >&2\nexit 2\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+    monkeypatch.setenv("PATH", str(path_dir))
+    monkeypatch.setattr(contentsearch, "available_agents", lambda: ["codex"])
+    reg_path = tmp_path / "registry.json"
+    registry.save_registry(reg_path, {"version": 2, "threads": [], "archived": []})
+
+    assert search_cmd.cmd_search(["flaky", "--content", "--registry", str(reg_path)]) == 2
+    err = capsys.readouterr().err
+    assert "slimetrail search failed:" in err
+    assert str(stub) in err
+    assert "Traceback" not in err
+
+    seam = transcripts.default_transcript_search()
+    picker_result = transcripts.run(seam, SearchRequest("flaky", ("codex",)), seam.new_runner())
+    assert isinstance(picker_result, str)
+    assert "slimetrail search failed:" in picker_result
+    assert str(stub) in picker_result
+
+    rows = slimetrail.search_rows(
+        tmp_path / "_vendor", index=tmp_path / "index", env={"PATH": str(path_dir)}
+    )
+    assert rows[0]["state"] == "error"
+    assert str(stub) in rows[0]["detail"]
+
+
+def test_valid_json_with_odd_byte_in_snippet_succeeds(tmp_path):
+    path_dir = tmp_path / "bin"
+    path_dir.mkdir(parents=True)
+    stub = path_dir / "slimetrail"
+    data_file = tmp_path / "payload.bin"
+    payload = _envelope([_raw_hit(snippets=["SNIPPET_MARKER"])]).encode("utf-8")
+    data_file.write_bytes(payload.replace(b"SNIPPET_MARKER", b"hi \xff there"))
+    stub.write_text(f"#!/bin/sh\ncat {data_file}\n")
+    stub.chmod(0o755)
+    outcome = slimetrail.search(SearchRequest("flaky", ("codex",)), binary=stub)
+    assert outcome.hits[0].snippets[0].text == "hi \ufffd there"
+
+
 # --- doctor -------------------------------------------------------------------
 
 
-def _rows(tmp_path, *, runner=None, index=None):
+def _rows(tmp_path, *, runner=None, index=None, env=None):
     return slimetrail.search_rows(
         tmp_path / "_vendor",
         runner or (lambda argv: RunResult(0, "slimetrail 0.3.1\n")),
         index=index or tmp_path / "index",
         system="Darwin",
         machine="arm64",
+        env=env if env is not None else {"PATH": ""},
     )
 
 
@@ -442,12 +643,24 @@ def test_doctor_reports_a_staged_binary_failing_its_checksum_as_an_error(tmp_pat
 
 
 def test_doctor_reports_the_version_and_an_index_not_built_yet(tmp_path):
-    _stage(tmp_path / "_vendor")
+    binary = _stage(tmp_path / "_vendor")
     rows = _rows(tmp_path)
     assert rows[0]["state"] == "ok"
-    assert rows[0]["detail"].startswith("0.3.1 at ")
+    assert rows[0]["detail"] == f"0.3.1 at {binary.resolve()} (bundled)"
     assert rows[1]["label"] == "search index"
     assert "not built yet" in rows[1]["detail"]
+
+
+def test_doctor_reports_path_copy_source_path_and_version(tmp_path):
+    path_dir = tmp_path / "bin"
+    path_bin = _write_stub(path_dir / "slimetrail", "#!/bin/sh\necho 'slimetrail 0.4.2'\n")
+    rows = _rows(
+        tmp_path,
+        runner=lambda argv: RunResult(0, "slimetrail 0.4.2\n"),
+        env={"PATH": str(path_dir)},
+    )
+    assert rows[0]["state"] == "ok"
+    assert rows[0]["detail"] == f"0.4.2 at {path_bin} (PATH)"
 
 
 def test_doctor_sizes_the_index_from_every_file_in_it(tmp_path):
