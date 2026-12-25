@@ -251,10 +251,13 @@ class CursorSource:
         dst_dir = self.storage_for(new_cwd) / "agent-transcripts" / chat_id
         chat = self.chat_dir(chat_id)
         dst_chat = self.chats_for(new_cwd) / chat_id
-        if dst_dir.exists() or (chat is not None and chat != dst_chat and dst_chat.exists()):
+        if (src.parent != dst_dir and dst_dir.exists()) or (
+            chat is not None and chat != dst_chat and dst_chat.exists()
+        ):
             raise RuntimeError(f"{dst_dir} or {dst_chat} already exists")
-        dst_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src.parent), str(dst_dir))
+        if src.parent != dst_dir:
+            dst_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src.parent), str(dst_dir))
         if chat is not None and chat != dst_chat:
             dst_chat.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(chat), str(dst_chat))

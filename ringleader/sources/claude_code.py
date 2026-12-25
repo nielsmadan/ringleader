@@ -128,12 +128,15 @@ class ClaudeCodeSource:
         dst_dir = self.storage_for(new_cwd)
         dst = dst_dir / src.name
         sidecar = self.companion_paths(file_path)[0]
+        if src == dst:
+            return str(dst)
         if dst.exists() or (sidecar.is_dir() and (dst_dir / sidecar.name).exists()):
             raise RuntimeError(f"{dst} already exists")
         dst_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
+        # the transcript goes last: until it moves, a scan still finds the session at the old place
         if sidecar.is_dir():
             shutil.move(str(sidecar), str(dst_dir / sidecar.name))
+        shutil.move(str(src), str(dst))
         return str(dst)
 
     def discover(self) -> Iterator[RawRef]:

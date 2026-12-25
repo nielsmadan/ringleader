@@ -46,9 +46,9 @@ happened, so it is repointed; a virtualenv has a package manager that owns it.
 
 ## Re-runnable after a partial failure
 
-`retarget` is exactly the last two halves of `move`. If a move fails after relocating the
-directory, run `retarget` to finish the job — which is why the operation is decomposed this way
-rather than being one atomic verb.
+`retarget` is exactly the last two halves of `move`. If a move fails or is interrupted after relocating the
+directory (or part of the session storage), run `retarget` to finish the job — it skips sessions already
+moved to `<new>` (verified by session ID) and still refuses to merge two different storages.
 
 ## One session at a time
 

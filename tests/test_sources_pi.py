@@ -301,11 +301,12 @@ def test_relocate_session_refuses_a_destination_that_is_taken(tmp_path, taken):
 
 def test_relocate_session_aborts_when_pi_appends_while_it_copies(tmp_path, monkeypatch):
     transcript = _pi_file(tmp_path, HEADER)
+    dst = tmp_path / pi_slug(NEW_CWD) / transcript.name
     copy = shutil.copyfileobj
 
     def copy_then_append(src, out):
         copy(src, out)
-        with transcript.open("a", encoding="utf-8") as fh:
+        with dst.open("a", encoding="utf-8") as fh:
             fh.write(BODY)
 
     monkeypatch.setattr("ringleader.sources.pi.shutil.copyfileobj", copy_then_append)
@@ -314,8 +315,14 @@ def test_relocate_session_aborts_when_pi_appends_while_it_copies(tmp_path, monke
     with pytest.raises(RuntimeError, match="changed while it was being moved"):
         source.relocate_session(str(transcript), NEW_CWD)
 
-    assert transcript.read_text(encoding="utf-8").count(BODY) == 2
-    assert [p.name for p in transcript.parent.iterdir()] == ["s.jsonl"]
+    assert not transcript.exists()
+    assert dst.read_text(encoding="utf-8").count(BODY) == 2
+    assert _header(dst) == HEADER
+
+    monkeypatch.setattr("ringleader.sources.pi.shutil.copyfileobj", copy)
+    assert source.relocate_session(str(dst), NEW_CWD) == str(dst)
+    assert dst.read_text(encoding="utf-8").count(BODY) == 2
+    assert _header(dst)["cwd"] == NEW_CWD
 
 
 @pytest.mark.parametrize(
