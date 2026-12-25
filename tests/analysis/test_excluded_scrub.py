@@ -425,6 +425,14 @@ def test_failed_forget_on_unmarked_index_sets_marker_for_next_command(
     assert CANARY.encode() not in _raw_index_bytes(index_dir)
 
 
+def test_forget_without_an_index_says_so(tmp_path, capsys):
+    _set_exclusions(tmp_path, ["claude:00000000-0000-4000-8000-000000000001"])
+
+    assert cli.main(["data", "exclusions", "--forget"]) == 0
+
+    assert "no analysis index to scrub" in capsys.readouterr().out
+
+
 def _seed_two_indexes(tmp_path: Path, index_dir: Path) -> tuple[Path, Path]:
     current_path, _roots = _seed_index(tmp_path, index_dir)
     older_path = index_dir / f"index-v{store.FACTS_VERSION - 1}.sqlite"
