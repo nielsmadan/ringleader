@@ -12,6 +12,10 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ringleader.gitinfo import clean_git_env
+
 BASE = "588ae960d6e6ae88668a4aa6325955c1719173fe"
 PROBE = """
 import json
@@ -159,7 +163,9 @@ def main():
         initial = scratch / "initial"
         current = scratch / "current"
         baseline.mkdir()
-        package = subprocess.check_output(["git", "archive", args.baseline, "ringleader"], cwd=repo)
+        package = subprocess.check_output(
+            ["git", "archive", args.baseline, "ringleader"], cwd=repo, env=clean_git_env()
+        )
         with tarfile.open(fileobj=io.BytesIO(package)) as archive:
             archive.extractall(baseline, filter="data")
         versions = [("current", current)]

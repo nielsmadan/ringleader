@@ -526,6 +526,42 @@ def test_exec_launcher_inherits_terminal_environment_and_restores_cwd_on_error(
     assert called[0][3] == environment and Path.cwd() == previous
 
 
+def test_exec_launcher_drops_git_location_env_only_when_directory_differs(
+    environment, tmp_path, monkeypatch
+):
+    binary = environment / "native"
+    binary.write_text("fake")
+    binary.chmod(0o700)
+    other = tmp_path / "other"
+    other.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(other)
+
+    monkeypatch.setenv("GIT_DIR", "/custom/dotfiles.git")
+    monkeypatch.setenv("GIT_INDEX_FILE", "/custom/dotfiles.git/index")
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("KEEP_ME", "yes")
+
+    called = []
+    monkeypatch.setattr(os, "execvpe", lambda file, argv, env: called.append(env))
+
+    monkeypatch.chdir(other)
+    ExecLauncher().launch(RunRequest((str(binary),), link, (("NATIVE_ROOT", "root"),)))
+    assert called[-1]["GIT_DIR"] == "/custom/dotfiles.git"
+    assert called[-1]["GIT_INDEX_FILE"] == "/custom/dotfiles.git/index"
+    assert called[-1]["GIT_WORK_TREE"] == str(other)
+    assert called[-1]["KEEP_ME"] == "yes"
+    assert called[-1]["NATIVE_ROOT"] == "root"
+
+    monkeypatch.chdir(other)
+    ExecLauncher().launch(RunRequest((str(binary),), environment, (("NATIVE_ROOT", "root"),)))
+    assert "GIT_DIR" not in called[-1]
+    assert "GIT_INDEX_FILE" not in called[-1]
+    assert "GIT_WORK_TREE" not in called[-1]
+    assert called[-1]["KEEP_ME"] == "yes"
+    assert called[-1]["NATIVE_ROOT"] == "root"
+
+
 def test_transactions_restart_resume_rollback_and_no_write_list(environment, monkeypatch, capsys):
     path, reg = seed(environment)
     identifier = reg["threads"][0]["sessionId"]

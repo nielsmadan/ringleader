@@ -14,6 +14,10 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ringleader.gitinfo import clean_git_env
+
 
 def assistant(index: str, timestamp: str) -> str:
     return (
@@ -89,7 +93,9 @@ def run(code: Path, state: Path, profile: Path) -> tuple[float, dict]:
 def measure(repo: Path, baseline: str, root: Path) -> dict:
     base_code = root / "baseline"
     base_code.mkdir()
-    archive = subprocess.check_output(["git", "archive", baseline, "ringleader"], cwd=repo)
+    archive = subprocess.check_output(
+        ["git", "archive", baseline, "ringleader"], cwd=repo, env=clean_git_env()
+    )
     with tarfile.open(fileobj=io.BytesIO(archive)) as source:
         source.extractall(base_code, filter="data")
     profile = root / "claude"
@@ -137,7 +143,7 @@ def main() -> None:
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     baseline = subprocess.check_output(
-        ["git", "rev-parse", args.baseline], cwd=repo, text=True
+        ["git", "rev-parse", args.baseline], cwd=repo, text=True, env=clean_git_env()
     ).strip()
     with tempfile.TemporaryDirectory(prefix="rl-usage-benchmark-") as temporary:
         result = measure(repo, baseline, Path(temporary))

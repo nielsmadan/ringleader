@@ -114,6 +114,25 @@ def clean_git_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def launch_git_env(
+    target_cwd: str | Path,
+    *,
+    caller_cwd: str | Path | None = None,
+    extra: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    try:
+        current = Path(os.getcwd() if caller_cwd is None else caller_cwd).resolve()
+        same_dir = current == Path(target_cwd).resolve()
+    except OSError:
+        same_dir = False
+    if same_dir:
+        env = dict(os.environ)
+        if extra:
+            env.update(extra)
+        return env
+    return clean_git_env(extra)
+
+
 def _default_runner(cmd: list[str]) -> GitRun:
     try:
         out = subprocess.run(

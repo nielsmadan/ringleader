@@ -24,6 +24,7 @@ from ringleader.analysis import labels, store
 from ringleader.analysis.episodes import Episode
 from ringleader.analysis.taxonomy import printable, printable_lines
 from ringleader.config import load_config
+from ringleader.gitinfo import clean_git_env
 from ringleader.models import CALL_TIMEOUT_SECONDS, with_cancel
 from scripts.benchmark_enrich import (
     Candidate,
@@ -535,6 +536,7 @@ def git_commit() -> str:
             text=True,
             check=True,
             cwd=Path(__file__).resolve().parent.parent,
+            env=clean_git_env(),
         )
     except (OSError, subprocess.CalledProcessError):
         return "unknown"

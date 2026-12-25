@@ -364,3 +364,98 @@ def test_an_unreadable_config_still_starts_an_agent(tmp_path, monkeypatch, capsy
     assert cmd_start(["pi"], runner=lambda argv, cwd: calls.append(argv) or 0, which=str) == 0
     assert calls == [("pi",)]
     assert "ignoring all launchers: cannot read" in capsys.readouterr().err
+
+
+def test_start_worktree_from_git_hook_commits_to_new_worktree(tmp_path, monkeypatch):
+    repo_dir = tmp_path / "repo"
+    wt_dir = tmp_path / "caller-wt"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "hook-ran"
+
+    def git(cwd, *args):
+        return subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
+    git(repo_dir, "config", "user.name", "Test")
+    git(repo_dir, "config", "user.email", "test@example.com")
+    (repo_dir / "init.txt").write_text("init\n")
+    git(repo_dir, "add", "init.txt")
+    git(repo_dir, "commit", "-m", "initial")
+    git(repo_dir, "worktree", "add", "-b", "caller-branch", str(wt_dir))
+
+    fake_pi = bin_dir / "pi"
+    fake_pi.write_text(
+        "#!/bin/sh\n"
+        "set -e\n"
+        'echo "from-agent" > agent.txt\n'
+        "git add agent.txt\n"
+        'git commit -m "agent commit"\n'
+    )
+    fake_pi.chmod(0o755)
+
+    hook = repo_dir / ".git" / "hooks" / "post-commit"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'if [ -f "{marker}" ]; then exit 0; fi\n'
+        f'touch "{marker}"\n'
+        f'"{sys.executable}" -m ringleader start pi --worktree\n'
+    )
+    hook.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    (wt_dir / "trigger.txt").write_text("trigger\n")
+    git(wt_dir, "add", "trigger.txt")
+    git(wt_dir, "commit", "-m", "trigger hook")
+
+    refs = git(
+        repo_dir,
+        "for-each-ref",
+        "--format=%(refname:short) %(subject)",
+        "refs/heads/",
+    ).stdout.splitlines()
+    by_branch = dict(line.split(" ", 1) for line in refs)
+    assert by_branch["caller-branch"] == "trigger hook"
+    rl_branches = [name for name in by_branch if name.startswith("rl-")]
+    assert len(rl_branches) == 1
+    assert by_branch[rl_branches[0]] == "agent commit"
+
+
+def test_exec_agent_keeps_git_env_only_in_same_directory(tmp_path, monkeypatch):
+    import os as _os
+
+    from ringleader.launch import exec_agent
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link"
+    link_dir.symlink_to(real_dir)
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+
+    monkeypatch.chdir(real_dir)
+    monkeypatch.setenv("GIT_DIR", "/custom/dotfiles.git")
+    monkeypatch.setenv("GIT_INDEX_FILE", "/custom/dotfiles.git/index")
+    monkeypatch.setenv("GIT_WORK_TREE", str(real_dir))
+    monkeypatch.setenv("OTHER_VAR", "keep")
+
+    captured = []
+    monkeypatch.setattr(_os, "execvpe", lambda file, argv, env: captured.append((file, argv, env)))
+
+    exec_agent(["pi"], str(link_dir))
+    assert captured[-1][2]["GIT_DIR"] == "/custom/dotfiles.git"
+    assert captured[-1][2]["GIT_INDEX_FILE"] == "/custom/dotfiles.git/index"
+    assert captured[-1][2]["GIT_WORK_TREE"] == str(real_dir)
+    assert captured[-1][2]["OTHER_VAR"] == "keep"
+
+    monkeypatch.chdir(real_dir)
+    exec_agent(["pi"], str(other_dir))
+    assert "GIT_DIR" not in captured[-1][2]
+    assert "GIT_INDEX_FILE" not in captured[-1][2]
+    assert "GIT_WORK_TREE" not in captured[-1][2]
+    assert captured[-1][2]["OTHER_VAR"] == "keep"
