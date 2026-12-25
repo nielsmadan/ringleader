@@ -158,9 +158,19 @@ begun -> prepared -> committed -> finishing -> (removed)
   [0020](../decisions/0020-count-a-harvest-as-published-when-it-lands.md).
 - **`has_landed` is stricter than `find_landing`,** because `release` acts on a "no". It also
   raises when the target changed a published file since the base.
-- **A `finishing` receipt needs no Git,** so it can be finished when its repository is gone. A
-  landed one that was not settled before its repository moved cannot be: move the folder back,
-  settle, and move it again.
+- **A `finishing` receipt needs no Git,** so it can be finished when its repository is gone. When
+  a repository moves with `rl workspace move` (or `rl workspace retarget` after a manual move),
+  matching worktree receipts whose `baseCommit` is in the moved repository are updated under the
+  publish lock. After a plain `mv`, `settle RECEIPT --repo PATH` accepts `PATH` only if it is a Git
+  repository containing `baseCommit` and either the receipt's commit or the existing landing
+  evidence (`find_landing`, including `--merged-as` when the original commit was garbage-collected),
+  updates the receipt, and settles it. Another repository, a clone without that commit or landing, a
+  non-repository folder, and a missing path are refused without changing the receipt. `--repo` is
+  also refused (`not-moved`) while the recorded repository still exists at its old path with
+  `baseCommit` (except when `--repo` names a linked worktree of that same repository). Once the
+  original is gone, a second clone that carries the commit is accepted: if the commit landed on the
+  target there, the harvest is consumed once; otherwise `settle` reports `open` and leaves the
+  harvest pending.
 - **The claim is on the harvest, not on its text.** A harvest that is edited while its branch is
   open stays claimed. When the publication lands, the unchanged harvests are consumed and the
   edited one returns to the queue, reported in `changedHarvests`.

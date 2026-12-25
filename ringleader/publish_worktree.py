@@ -4,7 +4,7 @@ import os
 import unicodedata
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +19,7 @@ from .publish_git import (
     branch_tip,
     common_dir,
     filtered_paths,
+    find_landing,
     find_prepared_commit,
     git_ok,
     git_text,
@@ -55,6 +56,7 @@ from .publish_state import (
     prepare_publish,
     record_commit,
     release_worktree_receipt,
+    relocate_worktree,
     retarget_worktree,
 )
 
@@ -92,6 +94,9 @@ type RefusalCode = (
         "commit-altered",
         "landed",
         "landing-unknown",
+        "not-a-repository",
+        "wrong-repository",
+        "not-moved",
     ]
 )
 type RetainedCode = (
@@ -645,15 +650,116 @@ def _retarget(receipt_id: str, target: str) -> None:
     retarget_worktree(receipt_id, found)
 
 
+def _has_commit(git_dir: Path, oid: str) -> bool:
+    return git_ok(git_dir, "rev-parse", "--verify", "-q", f"{oid}^{{commit}}")
+
+
+def _same_dir(first: Path, second: Path) -> bool:
+    try:
+        return first.resolve().samefile(second.resolve())
+    except OSError:
+        return False
+
+
+def _validate_moved_repo(
+    receipt: PublishReceipt,
+    claim: WorktreeClaim,
+    repo: Path,
+    target: str | None,
+    merged_as: str | None,
+) -> tuple[_Repository, str]:
+    if not repo.exists():
+        raise WorktreeRefused("not-a-repository", f"path does not exist: {repo}")
+    if not repo.is_dir() or common_dir(repo) is None:
+        raise WorktreeRefused("not-a-repository", f"not a Git repository: {repo}")
+    new_repo = _repository(repo)
+    old_git_dir = Path(claim.git_dir)
+    if (
+        old_git_dir.is_dir()
+        and not _same_dir(old_git_dir, new_repo.git_dir)
+        and _has_commit(old_git_dir, receipt.base_commit)
+    ):
+        raise WorktreeRefused(
+            "not-moved",
+            f"the recorded repository is still at {claim.repository}",
+        )
+    if not _has_commit(new_repo.git_dir, receipt.base_commit):
+        raise WorktreeRefused(
+            "wrong-repository", f"repository does not contain this publication: {repo}"
+        )
+    if target is not None:
+        found = _target(new_repo.git_dir, target, None)
+        if _same_branch(new_repo.git_dir, found, receipt.branch):
+            raise WorktreeRefused(
+                "unknown-target", "the target cannot be the publication's own branch"
+            )
+        effective_target = found
+    else:
+        effective_target = claim.target
+    if receipt.state == "begun" or receipt.outcome != "changed":
+        raise WorktreeRefused(
+            "wrong-repository", "publication has no commit to verify in the repository"
+        )
+    repo_key = new_repo.root if receipt.repo_key == claim.repository else receipt.repo_key
+    candidate = replace(
+        receipt,
+        repo_key=repo_key,
+        worktree=replace(
+            claim,
+            repository=new_repo.root,
+            git_dir=str(new_repo.git_dir),
+            target=effective_target,
+        ),
+    )
+    if receipt.commit is not None and _has_commit(new_repo.git_dir, receipt.commit):
+        return new_repo, effective_target
+    if receipt.state == "prepared" and find_prepared_commit(candidate) is not None:
+        return new_repo, effective_target
+    commit_for_check = receipt.commit or merged_as
+    if commit_for_check is None:
+        raise WorktreeRefused(
+            "wrong-repository", f"repository does not contain the publication's commit: {repo}"
+        )
+    try:
+        landing = find_landing(candidate, commit_for_check, merged_as=merged_as)
+    except PublishGitError as error:
+        raise WorktreeRefused(
+            "wrong-repository", f"repository does not contain this publication: {error}"
+        ) from error
+    if landing is None:
+        raise WorktreeRefused(
+            "wrong-repository", f"repository does not contain this publication: {repo}"
+        )
+    return new_repo, effective_target
+
+
+def _relocate(receipt_id: str, repo: Path, *, target: str | None, merged_as: str | None) -> None:
+    receipt, claim = load_worktree_receipt(receipt_id)
+    if receipt.state == "finishing":
+        return
+    new_repo, effective_target = _validate_moved_repo(receipt, claim, repo, target, merged_as)
+    repo_key = new_repo.root if receipt.repo_key == claim.repository else receipt.repo_key
+    relocate_worktree(
+        receipt_id,
+        repository=new_repo.root,
+        git_dir=str(new_repo.git_dir),
+        repo_key=repo_key,
+        target=effective_target,
+    )
+
+
 def settle(
     registry_path: str,
     *,
     receipt_id: str | None = None,
     merged_as: str | None = None,
     target: str | None = None,
+    repo: Path | None = None,
 ) -> list[Settlement]:
     if receipt_id is not None:
-        if target is not None:
+        if repo is not None:
+            _relocate(receipt_id, repo, target=target, merged_as=merged_as)
+        elif target is not None:
             _retarget(receipt_id, target)
         return [_settle(load_worktree_receipt(receipt_id)[0], merged_as)]
     receipts, _ = list_receipts()

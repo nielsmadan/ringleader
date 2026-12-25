@@ -444,8 +444,11 @@ rl harvests worktree commit "$receipt" --report "$private/report.txt"
   on the added text, next to the built-in secret patterns. A command that is missing, crashes or
   takes more than two minutes blocks too. Only added lines are checked, so a secret split over a
   new and an existing line can be missed.
-- **Settle before you move the repository.** Afterwards a landed branch cannot be compared. Move
-  the folder back, settle, and move it again.
+- **Moving a repository.** `rl workspace move` (and `rl workspace retarget`) updates matching
+  worktree publish receipts along with the directory. After a plain `mv`, pass the new path with
+  `settle RECEIPT --repo PATH` (combine with `--merged-as` or `--target` if needed); `rl` accepts
+  it only after the recorded repository is no longer at its old path and only when `PATH` contains
+  the publication's commit or landing evidence.
 - **Do not build an unreviewed branch with secrets in the environment.** Some documentation
   builders run code from Markdown.
 - **Archive the sessions yourself.** `settle` reports a publication as `blocked` while a session
@@ -551,8 +554,8 @@ to the explicit presence command or onboarding skill.
 
 | Command | Does |
 |---|---|
-| `rl workspace move <old> <new>` | Move the directory, its session storage, and the registry. Confirms first; **refuses rather than merges** into a destination that already holds session storage. `--dry-run`, `--yes`, `--allow-empty`, `--no-scan`. Scans first so a session forked since the last scan is not left behind. Build artifacts inside the tree are reported, never rewritten. |
-| `rl workspace retarget <old> <new>` | The last two halves, for a directory you already moved by hand. Makes `move` re-runnable after a partial failure. `--dry-run`, `--yes`, `--no-scan` |
+| `rl workspace move <old> <new>` | Move the directory, its session storage, the registry, and matching worktree publish receipts. Confirms first; **refuses rather than merges** into a destination that already holds session storage. `--dry-run`, `--yes`, `--allow-empty`, `--no-scan`. Scans first so a session forked since the last scan is not left behind. Build artifacts inside the tree are reported, never rewritten. |
+| `rl workspace retarget <old> <new>` | Retarget session storage, the registry, and matching worktree publish receipts for a directory you already moved by hand. Makes `move` re-runnable after a partial failure. `--dry-run`, `--yes`, `--no-scan` |
 
 If `rl workspace move` is interrupted, finish moving the directory if needed and run `rl workspace retarget <old> <new>`. It skips sessions already at `<new>` and completes the rest, while still refusing to merge two different storages.
 

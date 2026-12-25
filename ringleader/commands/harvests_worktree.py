@@ -217,10 +217,15 @@ def _cmd_settle(argv: list[str]) -> int:
     ap.add_argument(
         "--target", help="with a receipt: the branch to compare with from now on, after a rename"
     )
+    ap.add_argument(
+        "--repo",
+        type=Path,
+        help="with a receipt: any checkout of the repository at its new path, after it moved",
+    )
     ap.add_argument("--registry", type=Path, default=default_registry())
     args = ap.parse_args(argv)
-    if (args.merged_as or args.target) and not args.receipt_id:
-        ap.error("--merged-as and --target need a receipt")
+    if (args.merged_as or args.target or args.repo) and not args.receipt_id:
+        ap.error("--merged-as, --target and --repo need a receipt")
 
     def work() -> dict[str, Any]:
         try:
@@ -229,6 +234,7 @@ def _cmd_settle(argv: list[str]) -> int:
                 receipt_id=args.receipt_id,
                 merged_as=args.merged_as,
                 target=args.target,
+                repo=args.repo,
             )
         except WorktreeRefused as error:
             return _refusal("settle", error, _publication(load_receipt(args.receipt_id)))
