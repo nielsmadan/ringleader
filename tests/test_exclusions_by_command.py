@@ -11,7 +11,9 @@ from ringleader import cli, exclusions, harvests, paths, registry
 from ringleader.commands import conversion
 from ringleader.memory_types import MemoryRef
 from ringleader.models.base import ModelError
+from tests.portability import test_claude_checkpoint as claude_checkpoint
 from tests.portability import test_pi_checkpoint as checkpoint
+from tests.portability.test_claude_checkpoint import world as claude_staged  # noqa: F401 -- a fixture
 from tests.portability.test_cli import environment, invoke, output, seed  # noqa: F401 -- a fixture
 from tests.portability.test_pi_checkpoint import world as staged  # noqa: F401 -- a fixture
 from tests.portability.test_service import Crash
@@ -102,6 +104,51 @@ def test_a_checkpoint_of_an_excluded_session_is_not_opened(
     assert (code, read, bool(staged.child_paths())) == (
         (1, False, False) if excluded else (0, True, True)
     )
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_a_claude_checkpoint_of_an_excluded_session_is_not_opened(
+    excluded,
+    claude_staged,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    argv = claude_checkpoint._argv("fork-checkpoint", claude_staged.flags())
+    if excluded:
+        world.exclude(tmp_path, sessions=[("claude-code", claude_checkpoint.SOURCE_ID)])
+
+    with world.opened_files() as opened:
+        code, _out, _err = rl(capsys, *argv)
+
+    read = any(name.endswith(claude_staged.source.name) for name in opened)
+    assert (code, read, bool(claude_staged.children())) == (
+        (1, False, False) if excluded else (0, True, True)
+    )
+
+
+def test_a_private_copy_of_an_excluded_session_can_be_discarded(
+    claude_staged,  # noqa: F811
+    tmp_path,
+    capsys,
+    monkeypatch,
+):
+    def crash(_service, name, _operation):
+        if name == "after:create":
+            raise Crash
+
+    with monkeypatch.context() as patch:
+        patch.setattr(claude_checkpoint.PrivateConversionService, "_point", crash)
+        with pytest.raises(Crash):
+            cli.main(claude_checkpoint._argv("fork-checkpoint", claude_staged.flags()))
+    assert claude_staged.copies()
+    world.exclude(tmp_path, sessions=[("claude-code", claude_checkpoint.SOURCE_ID)])
+    flags = {"operations": str(claude_staged.journal), "operation_id": claude_checkpoint.OPERATION}
+
+    with world.opened_files() as opened:
+        code, _out, _err = rl(capsys, *claude_checkpoint._argv("fork-checkpoint-discard", flags))
+
+    assert (code, claude_staged.copies(), claude_staged.leaks()) == (0, [], [])
+    assert [name for name in opened if name.endswith(claude_staged.source.name)] == []
 
 
 def test_a_legacy_archive_with_an_excluded_session_is_not_moved(tmp_path, capsys):
