@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from datetime import UTC, datetime
 
@@ -34,6 +35,8 @@ def cmd_complete(argv: list[str]) -> int:
         return 0
 
     harvest_line: str | None = None
+    warnings: tuple[str, ...] = ()
+    saved = False
     try:
         with publish_lock(), sigterm_deferred():
             try:
@@ -56,11 +59,15 @@ def cmd_complete(argv: list[str]) -> int:
                 archive_root_path=str(archive_root()),
                 now_iso=datetime.now(UTC).isoformat(),
             )
+            warnings = result.warnings
             registry.commit_registry(args.registry, reg)
+        saved = True
     finally:
-        if harvest_line is not None:
-            print(harvest_line)
-    for warning in result.warnings:
-        print(f"rl-complete: {warning}", file=sys.stderr)
+        ctx = contextlib.nullcontext() if saved else contextlib.suppress(OSError)
+        with ctx:
+            if harvest_line is not None:
+                print(harvest_line)
+            for warning in warnings:
+                print(f"rl-complete: {warning}", file=sys.stderr)
     print(f"completed {args.id} (archived -> {result.path})")
     return 0

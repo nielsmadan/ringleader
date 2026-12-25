@@ -3,6 +3,7 @@ import json
 import os
 import time
 
+import pytest
 from ringleader import lifecycle, paths
 from ringleader.commands import sweep
 from ringleader.config import Config, save_config
@@ -289,3 +290,19 @@ def test_from_hook_logs_the_swallowed_error_when_debug_is_on(tmp_path, monkeypat
     logged = paths.error_log_path().read_text(encoding="utf-8")
     assert "[sweep: session-end hook]" in logged
     assert "JSONDecodeError" in logged
+
+
+def test_sweep_still_reports_moved_sessions_when_registry_save_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    reg, transcript = _world(tmp_path, mark=True, age_seconds=600)
+
+    def fail_commit(*_a, **_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("ringleader.registry.commit_registry", fail_commit)
+
+    with pytest.raises(OSError, match="No space left on device"):
+        sweep.cmd_sweep(["--registry", str(reg)])
+    assert not transcript.exists()
+    captured = capsys.readouterr()
+    assert "archived s1 ->" in captured.out

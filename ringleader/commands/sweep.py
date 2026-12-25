@@ -64,30 +64,36 @@ def _archive(reg: dict[str, Any], threads: list[dict[str, Any]], registry_path: 
     failed = 0
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
-    with stateio.sigterm_deferred():
-        for t in threads:
-            try:
-                result = lifecycle.archive_thread(
-                    reg,
-                    t,
-                    archive_root_path=str(archive_root()),
-                    now_iso=datetime.now(UTC).isoformat(),
-                )
-            # OSError too: the sweep runs unattended inside roundup, where a failed move
-            # must not abort the prune and enrich phases that follow it
-            except (RuntimeError, OSError) as e:
-                stderr_lines.append(f"rl-sweep: {t['sessionId']}: {e}")
-                failed += 1
-                continue
-            for warning in result.warnings:
-                stderr_lines.append(f"rl-sweep: {warning}")
-            stdout_lines.append(f"archived {t['sessionId']} -> {result.path}")
-        if threads:
-            registry.commit_registry(registry_path, reg)
-    for line in stderr_lines:
-        print(line, file=sys.stderr)
-    for line in stdout_lines:
-        print(line)
+    saved = False
+    try:
+        with stateio.sigterm_deferred():
+            for t in threads:
+                try:
+                    result = lifecycle.archive_thread(
+                        reg,
+                        t,
+                        archive_root_path=str(archive_root()),
+                        now_iso=datetime.now(UTC).isoformat(),
+                    )
+                # OSError too: the sweep runs unattended inside roundup, where a failed move
+                # must not abort the prune and enrich phases that follow it
+                except (RuntimeError, OSError) as e:
+                    stderr_lines.append(f"rl-sweep: {t['sessionId']}: {e}")
+                    failed += 1
+                    continue
+                for warning in result.warnings:
+                    stderr_lines.append(f"rl-sweep: {warning}")
+                stdout_lines.append(f"archived {t['sessionId']} -> {result.path}")
+            if threads:
+                registry.commit_registry(registry_path, reg)
+        saved = True
+    finally:
+        ctx = contextlib.nullcontext() if saved else contextlib.suppress(OSError)
+        with ctx:
+            for line in stderr_lines:
+                print(line, file=sys.stderr)
+            for line in stdout_lines:
+                print(line)
     return 1 if failed else 0
 
 
