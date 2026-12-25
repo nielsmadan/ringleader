@@ -1216,7 +1216,9 @@ class CodexAdapter:
             cli_version(output) if result.returncode == 0 else "", PINNED, local=self.versions
         )
         if not verdict.accepted or verdict.basis is None:
-            return native.version_compatibility("Codex writer", PROFILE, verdict, output)
+            return native.version_compatibility(
+                "Codex writer", PROFILE, verdict, output, executable=self.executable
+            )
         expected = {**self.local_schemas, **codex_state.SCHEMAS}.get(verdict.basis)
         try:
             schema = codex_state.inspect_database(
@@ -1225,7 +1227,7 @@ class CodexAdapter:
         except (PreservationError, OSError) as exc:
             return Compatibility(False, None, (str(exc),), output)
         compatibility = native.version_compatibility(
-            "Codex writer", PROFILE, verdict, output, schema
+            "Codex writer", PROFILE, verdict, output, schema, executable=self.executable
         )
         return replace(compatibility, target_configuration=self.current_configuration(roots))
 

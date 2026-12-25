@@ -33,6 +33,7 @@ from .launch import ProbeRunner
 from .model import Conversation, Identity, PreservationError, Text
 from .snapshot import SourceSnapshot
 from .verification import TIERS, VerificationRecord, load_verified
+from .verify.wrapper import with_wrapper_hint
 
 TARGET_VERSION = "0.179.0"
 
@@ -292,13 +293,22 @@ class CheckpointWriter(CodexAdapter):
             if executable_identity(self.executable) != self.installation:
                 raise CheckpointRefusal(
                     "unsupported_writer",
-                    "This Codex executable does not match the offline verification",
+                    with_wrapper_hint(
+                        "This Codex executable does not match the offline verification",
+                        "codex",
+                        self.executable,
+                    ),
                 )
             result = native.probe_version(self.executable, "codex", runner)
             output = result.stdout.decode(errors="replace").strip()
             if result.returncode != 0 or cli_version(output) != TARGET_VERSION:
                 raise CheckpointRefusal(
-                    "unsupported_writer", f"Requires an offline-verified Codex {TARGET_VERSION}"
+                    "unsupported_writer",
+                    with_wrapper_hint(
+                        f"Requires an offline-verified Codex {TARGET_VERSION}",
+                        "codex",
+                        self.executable,
+                    ),
                 )
             try:
                 schema = codex_state.inspect_database(roots, self.schemas)
@@ -419,7 +429,11 @@ def _adapter(
     if not records or not found:
         raise CheckpointRefusal(
             "unsupported_writer",
-            f"Run rl doctor --verify-conversion codex --verified PATH with Codex {TARGET_VERSION} on PATH",
+            with_wrapper_hint(
+                f"Run rl doctor --verify-conversion codex --verified PATH with Codex {TARGET_VERSION} on PATH",
+                "codex",
+                found,
+            ),
         )
     writer = CheckpointWriter(str(Path(found).resolve()), records[0], request)
     return Adapter("codex", writer, writer, writer, writer, writer)

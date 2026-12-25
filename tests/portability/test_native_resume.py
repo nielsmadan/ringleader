@@ -90,7 +90,7 @@ def _resume(base, path, thread, target="claude", *, dry_run=False, allow_verify=
 def _claude_on_path(base, monkeypatch):
     binary = base / "bin" / "claude"
     binary.parent.mkdir(exist_ok=True)
-    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.write_bytes(b"\xcf\xfa\xed\xfe\x00\x00\x00\x00")
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", f"{binary.parent}{os.pathsep}{os.environ['PATH']}")
 
@@ -462,7 +462,7 @@ def test_an_unverified_codex_is_never_offered_without_verification(offline, monk
     base, path, thread = offline
     binary = base / "bin" / "codex"
     binary.parent.mkdir(exist_ok=True)
-    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.write_bytes(b"\xcf\xfa\xed\xfe\x00\x00\x00\x00")
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", f"{binary.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(module, "ProbeRunner", UnverifiedCodexRunner)

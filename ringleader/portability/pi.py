@@ -685,6 +685,7 @@ class PiAdapter:
                 overridden=self.overridden,
             ),
             output,
+            executable=self.executable,
         )
 
     def normalizations(self, profile: FormatProfile) -> tuple[Normalization, ...]:

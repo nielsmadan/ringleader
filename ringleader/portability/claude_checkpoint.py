@@ -37,6 +37,7 @@ from .model import Conversation, Identity, Message, PreservationError
 from .operations import ContextCount
 from .snapshot import SourceSnapshot
 from .verification import TIERS, VerificationRecord, load_verified
+from .verify.wrapper import with_wrapper_hint
 
 AGENT = "claude-code"
 PROVIDER = "anthropic"
@@ -248,7 +249,12 @@ class CheckpointWriter(ClaudeAdapter):
             _installed(self.named) != installed.executable
             or _seal(installed.executable) != installed.seal
         ):
-            raise CheckpointRefusal("writer_changed", "The Claude Code installation changed")
+            raise CheckpointRefusal(
+                "writer_changed",
+                with_wrapper_hint(
+                    "The Claude Code installation changed", AGENT, installed.executable
+                ),
+            )
 
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         try:
@@ -257,10 +263,13 @@ class CheckpointWriter(ClaudeAdapter):
             self._require_unchanged()
         except (OSError, subprocess.SubprocessError):
             raise CheckpointRefusal(
-                "unsupported_writer", "Could not check the installed Claude Code"
+                "unsupported_writer",
+                with_wrapper_hint(
+                    "Could not check the installed Claude Code", AGENT, self.installed.executable
+                ),
             ) from None
         if not result.supported or result.runtime_version not in self._versions():
-            raise _unverified()
+            raise _unverified(self.installed.executable)
         return replace(
             result,
             target_configuration=(
@@ -275,11 +284,15 @@ class CheckpointWriter(ClaudeAdapter):
         return frozenset(f"{version} (Claude Code)" for version in self.verified)
 
 
-def _unverified() -> CheckpointRefusal:
+def _unverified(executable: str | None = None) -> CheckpointRefusal:
     return CheckpointRefusal(
         "unsupported_writer",
-        "The installed Claude Code has no passing fork check. Run "
-        "rl doctor --verify-conversion claude --verified PATH, and again after every Claude update",
+        with_wrapper_hint(
+            "The installed Claude Code has no passing fork check. Run "
+            "rl doctor --verify-conversion claude --verified PATH, and again after every Claude update",
+            AGENT,
+            executable,
+        ),
     )
 
 
@@ -303,12 +316,17 @@ def _adapter(
         )
     except (OSError, PreservationError):
         raise CheckpointRefusal(
-            "unsupported_writer", "Could not read the Claude Code installation or its verification"
+            "unsupported_writer",
+            with_wrapper_hint(
+                "Could not read the Claude Code installation or its verification",
+                AGENT,
+                executable or shutil.which("claude"),
+            ),
         ) from None
     if installed is None:
         raise CheckpointRefusal("unsupported_writer", "Claude Code is not on PATH")
     if not records:
-        raise _unverified()
+        raise _unverified(installed.executable)
     writer = CheckpointWriter(installed, records, request, executable)
     return Adapter(AGENT, writer, writer)
 

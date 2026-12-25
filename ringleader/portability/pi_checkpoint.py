@@ -34,6 +34,7 @@ from .snapshot import SourceSnapshot
 from .verification import TIERS, VerificationRecord, load_verified
 from .verify.common import VerificationFailed
 from .verify.pi import installation_identity
+from .verify.wrapper import with_wrapper_hint
 
 TARGET_VERSION = "1.11.0"
 MAX_TIMESTAMP_MS = 253_402_300_799_999
@@ -274,20 +275,33 @@ class CheckpointWriter(PiAdapter):
             if initial not in self.installations:
                 raise CheckpointRefusal(
                     "unsupported_writer",
-                    "This Pi installation does not match the offline verification",
+                    with_wrapper_hint(
+                        "This Pi installation does not match the offline verification",
+                        "pi",
+                        self.executable,
+                    ),
                 )
             result = super().inspect_target(roots, runner)
             if result.runtime_version != TARGET_VERSION or not result.supported:
                 raise CheckpointRefusal(
-                    "unsupported_writer", "Requires an offline-verified Pi 1.11.0 writer"
+                    "unsupported_writer",
+                    with_wrapper_hint(
+                        "Requires an offline-verified Pi 1.11.0 writer", "pi", self.executable
+                    ),
                 )
             if installation_identity(self.executable) != initial:
                 raise CheckpointRefusal(
-                    "writer_changed", "Pi installation changed during verification"
+                    "writer_changed",
+                    with_wrapper_hint(
+                        "Pi installation changed during verification", "pi", self.executable
+                    ),
                 )
         except (OSError, subprocess.SubprocessError, VerificationFailed) as exc:
             raise CheckpointRefusal(
-                "unsupported_writer", "Could not verify the installed Pi writer"
+                "unsupported_writer",
+                with_wrapper_hint(
+                    "Could not verify the installed Pi writer", "pi", self.executable
+                ),
             ) from exc
         return replace(
             result,
@@ -313,7 +327,11 @@ def _writer(request: CheckpointRequest, projection: CheckpointProjection) -> Che
     if not records or not executable:
         raise CheckpointRefusal(
             "unsupported_writer",
-            "Run rl doctor --verify-conversion pi --verified PATH with Pi 1.11.0 on PATH",
+            with_wrapper_hint(
+                "Run rl doctor --verify-conversion pi --verified PATH with Pi 1.11.0 on PATH",
+                "pi",
+                executable,
+            ),
         )
     return CheckpointWriter(str(Path(executable).resolve()), records, request, projection)
 
