@@ -317,6 +317,12 @@ def collect_claude_windows() -> list[WindowSnapshot]:
     return claude_limits.read_windows(claude_limits.default_capture_path(), _now())
 
 
+def _collect_claude_windows_report() -> tuple[list[WindowSnapshot], str | None]:
+    from ..usage import claude_limits  # noqa: PLC0415
+
+    return claude_limits.read_windows_report(claude_limits.default_capture_path(), _now())
+
+
 def _window_json(w: WindowSnapshot) -> dict[str, Any]:
     return {
         "used_percent": w.used_percent,
@@ -377,9 +383,9 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
 
     now = _now()
     latest, current, expired = _partition_windows(collect_windows(), now)
-    claude_latest, claude_current, claude_expired = _partition_windows(
-        collect_claude_windows(), now
-    )
+    claude_windows = collect_claude_windows()
+    claude_error = _collect_claude_windows_report()[1] if not claude_windows else None
+    claude_latest, claude_current, claude_expired = _partition_windows(claude_windows, now)
     extra_codex = [h for h in _configured_homes() if h.source == "codex"]
     extra_windows = [
         (
@@ -401,6 +407,8 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
             "claude": {k: _window_json(w) for k, w in claude_current.items()},
             "claude_expired": {k: _window_json(w) for k, w in claude_expired.items()},
         }
+        if claude_error is not None:
+            payload["claude_error"] = claude_error
         if extra_windows:
             payload["codex_homes"] = {
                 label: {
@@ -417,7 +425,9 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
         print()
         _print_codex_windows(e_latest, e_current, e_expired, label=label)
     print()
-    if not claude_latest:
+    if claude_error is not None:
+        print(f"claude: {claude_error}")
+    elif not claude_latest:
         print("claude: no windows captured yet — run `rl install statusline` to start capturing")
     else:
         print("claude subscription windows")

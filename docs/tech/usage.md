@@ -225,7 +225,8 @@ twice. `rl usage --merge <dir>` is the consumer.
 - `usage/base.py` — `UsageRecord`, `WindowSnapshot`, `UsageReader`.
 - `usage/aggregate.py` — `READERS`, `rollup()`, `in_window()`.
 - `usage/pricing.py` — `PRICES`, `estimate()`.
-- `usage/claude_limits.py` — `read_windows()`, `default_capture_path()`.
+- `usage/capture.py` — shared status-line capture reader (`read_capture_json()`, `parse_captured_at()`, `CaptureError`, 64 KiB cap, non-blocking regular-file check, 60s future-timestamp tolerance).
+- `usage/claude_limits.py` — `read_windows()`, `read_windows_report()`, `read_capture()`, `default_capture_path()`.
 - `usage/antigravity_limits.py` — `read_capture()`, `default_capture_path()`.
 - `usage/antigravity_subscription.py` — `read_usage()`, `parse_usage()`, bounded `agy usage --json` runner.
 - `usage/antigravity_capture.py` — `rl usage capture antigravity`, the capture's writer. `cli.main`

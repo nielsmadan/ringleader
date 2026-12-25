@@ -250,3 +250,51 @@ def test_an_invalid_capture_is_an_error(capsys):
         None,
         "capture_invalid",
     )
+
+
+def test_empty_unreadable_fifo_and_nan_antigravity_captures(tmp_path):
+    empty = tmp_path / "empty.json"
+    empty.write_text("", encoding="utf-8")
+    with pytest.raises(CaptureError):
+        read_capture(empty, NOW)
+
+    unreadable = tmp_path / "locked.json"
+    unreadable.write_text(json.dumps(capture_body()), encoding="utf-8")
+    unreadable.chmod(0)
+    try:
+        with pytest.raises(CaptureError):
+            read_capture(unreadable, NOW)
+    finally:
+        unreadable.chmod(0o600)
+
+    fifo = tmp_path / "fifo.json"
+    import os
+    import signal
+
+    os.mkfifo(fifo)
+    previous = signal.signal(
+        signal.SIGALRM, lambda *_: pytest.fail("antigravity capture read blocked")
+    )
+    signal.alarm(5)
+    try:
+        with pytest.raises(CaptureError):
+            read_capture(fifo, NOW)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    nan_cap = tmp_path / "nan.json"
+    nan_cap.write_text('{"version": 1, "captured_at": NaN, "quota": {}}', encoding="utf-8")
+    with pytest.raises(CaptureError):
+        read_capture(nan_cap, NOW)
+
+
+def test_antigravity_damaged_window_keeps_sibling_window():
+    quota = {
+        "gemini-weekly": {"remaining_fraction": float("nan"), "reset_time": RESET.isoformat()},
+        "3p-weekly": {"remaining_fraction": 0.9, "reset_time": RESET.isoformat()},
+    }
+    _, windows = read_capture(write_capture(capture_body(quota=quota)), NOW)
+    by_key = {w.key: w for w in windows}
+    assert by_key["gemini-weekly"].used_percent is None
+    assert by_key["3p-weekly"].used_percent == 10.0

@@ -421,3 +421,98 @@ def test_the_combined_report_opens_only_saved_usage(capsys, monkeypatch, tmp_pat
         ("open", f"{saved}/usage/remote-v2.json"),
     }
     assert {event for event, _ in audit["events"]} <= {"open", "os.listdir", "os.scandir"}
+
+
+@pytest.mark.parametrize(
+    "capture",
+    [
+        {
+            "captured_at": int((NOW + timedelta(minutes=5)).timestamp()),
+            "rate_limits": {
+                "five_hour": {"used_percentage": 10, "resets_at": int(RESET.timestamp())}
+            },
+        },
+    ],
+)
+def test_future_claude_capture_is_rejected_across_limits_and_subscription(
+    capsys, monkeypatch, capture
+):
+    _fleet(capsys, monkeypatch)
+    (state_dir() / "claude-limits.json").write_text(json.dumps(capture))
+    results = _limits(capsys)["results"]
+    assert [(r["provider"], r["status"]) for r in results] == [
+        ("claude", "error"),
+        ("codex", "ok"),
+        ("antigravity", "ok"),
+        ("droid", "uncached"),
+    ]
+    assert results[0]["diagnostic"]["code"] == "capture_invalid"
+    assert "future" in results[0]["diagnostic"]["message"].lower()
+
+    code, out, _ = _run(capsys, "subscription", "--json", f"--account={_claude_id()}", "--cached")
+    assert code == 0
+    sub_doc = json.loads(out)
+    assert sub_doc["results"][0]["status"] == "error"
+    assert sub_doc["results"][0]["diagnostic"]["code"] == "capture_invalid"
+
+
+def test_negative_claude_percentage_does_not_crash_subscription_or_limits(capsys, monkeypatch):
+    _fleet(capsys, monkeypatch)
+    (state_dir() / "claude-limits.json").write_text(
+        json.dumps(
+            {
+                "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
+                "rate_limits": {
+                    "five_hour": {"used_percentage": -5, "resets_at": int(RESET.timestamp())},
+                    "seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())},
+                },
+            }
+        )
+    )
+    results = _limits(capsys)["results"]
+    assert [(r["provider"], r["status"]) for r in results] == [
+        ("claude", "ok"),
+        ("codex", "ok"),
+        ("antigravity", "ok"),
+        ("droid", "uncached"),
+    ]
+    claude_windows = {w["key"]: w["used_percent"] for w in results[0]["data"]["windows"]}
+    assert claude_windows == {"five_hour": None, "seven_day": 64.0}
+
+    code, out, _ = _run(capsys, "subscription", "--json", f"--account={_claude_id()}", "--cached")
+    assert code == 0
+    sub_doc = json.loads(out)
+    assert sub_doc["results"][0]["status"] == "ok"
+
+
+def test_damaged_claude_capture_reported_in_windows_text_and_json(capsys, monkeypatch):
+    _fleet(capsys, monkeypatch)
+    (state_dir() / "claude-limits.json").write_text(
+        '{"captured_at": ' + "9" * 5000 + ', "rate_limits": {}}'
+    )
+    code, out, _ = _run(capsys, "windows", "--json")
+    assert code == 0
+    payload = json.loads(out)
+    assert "claude_error" in payload
+    assert payload["claude"] == {}
+
+    code, out, _ = _run(capsys, "windows")
+    assert code == 0
+    assert "claude:" in out
+    assert "no windows captured yet" not in out
+
+
+def test_plain_error_never_leaks_capture_contents(capsys, monkeypatch):
+    _fleet(capsys, monkeypatch)
+    secret_marker = "sk-ant-secret-account-detail-12345"
+    (state_dir() / "claude-limits.json").write_text(
+        f'{{"captured_at": "bad-{secret_marker}", "rate_limits": {{}}}}'
+    )
+    results = _limits(capsys)["results"]
+    assert secret_marker not in results[0]["diagnostic"]["message"]
+    code, out, err = _run(capsys, "limits")
+    assert code == 0
+    assert secret_marker not in out and secret_marker not in err
+    code, out, err = _run(capsys, "windows")
+    assert code == 0
+    assert secret_marker not in out and secret_marker not in err
