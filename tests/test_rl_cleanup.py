@@ -3041,3 +3041,39 @@ def test_list_type_fields_count_as_left_out_without_crashing(agent, row, tmp_pat
         doc["fingerprint"],
     )
     assert code == 1 and "unshown items" in err["message"]
+
+
+def test_cleanup_read_codex_counts_non_object_payloads_as_left_out(tmp_path, capsys):
+    sid = session_id("codex", "non-object-payloads")
+    _write_codex(
+        sid,
+        [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": sid,
+                    "cwd": "/work/app",
+                    "timestamp": "2026-09-01T10:00:00Z",
+                    "source": "cli",
+                },
+            },
+            {"type": "response_item", "payload": ["unexpected"]},
+            {"type": "response_item", "payload": "unexpected"},
+            {"type": "response_item", "payload": 123},
+            {"type": "response_item", "payload": None},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "keep going"}],
+                },
+            },
+        ],
+    )
+    listed = allow(tmp_path, ("codex", sid))
+    name = f"codex:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0
+    assert doc["leftOutItems"] == 4
+    assert "keep going" in doc["untrustedText"]
