@@ -58,7 +58,8 @@ windows` likewise does not cover droid: those figures exist only behind Factory'
   ones (Codex profile folders, Factory, OpenCode Go and OpenRouter keys in the Keychain).
   `--account=<id>` reads one; the circus app shows them as cards.
 - `rl usage limits` shows every subscription account's saved usage and reset times together,
-  offline. Antigravity's figures come from a capture its status line writes.
+  offline. Antigravity's figures come from a capture its status line writes, set up by
+  `rl install statusline`.
 - `--cached` shows the last fetched scope offline. A saved snapshot carries its timestamp
   and stale status. `--refresh` requests new data and honors retry times. The CLI may
   return successful reports alongside other scopes' errors.

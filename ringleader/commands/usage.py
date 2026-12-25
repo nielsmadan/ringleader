@@ -634,6 +634,17 @@ def _cmd_daily(argv: list[str], prog: str) -> int:
     return cmd_daily(argv, f"{prog} daily")
 
 
+def _cmd_capture(argv: list[str], prog: str) -> int:
+    if argv[:1] == ["antigravity"]:
+        from ..usage.antigravity_capture import main  # noqa: PLC0415
+
+        return main(argv[1:])
+    help_asked = argv[:1] in (["-h"], ["--help"])
+    stream = sys.stdout if help_asked else sys.stderr
+    print(f"usage: {prog} capture antigravity [--state-dir DIR]", file=stream)
+    return 0 if help_asked else 2
+
+
 # dispatched from, and enumerated by `commands.command_paths()`
 _LOCAL_ACTIONS: dict[str, Callable[[list[str], str], int]] = {
     "session": _cmd_session,
@@ -662,6 +673,7 @@ _ACTIONS = {
     "subscription": _cmd_subscription,
     "token": _cmd_token,
     "limits": _cmd_limits,
+    "capture": _cmd_capture,
     "account": _cmd_account,
 }
 ACCOUNT_ACTIONS = ("list", "add", "update", "remove", "unhide", "sign-in")

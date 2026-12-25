@@ -59,6 +59,7 @@ rl
 | `rl usage local` | Explicit local accounting; same output and flags as bare `rl usage`. Nested `local session`, `local windows` and `local export` accept their root aliases' arguments. | Same flags as `rl usage` |
 | `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--home <source[:label]=path\|label>`, `--account ID` (one usage account), `--cached\|--refresh`, `--json` |
 | `rl usage limits` | Every subscription account's saved usage and reset times. Offline: reads status-line captures and saved reports, and contacts no provider. | `--json` |
+| [`rl usage capture antigravity`](#rl-usage-capture-antigravity) | Save the quota from an Antigravity status-line payload on stdin. | `--state-dir DIR` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--account ID` (one usage account), `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
 | `rl usage account list` | Usage accounts: added keys and Codex profiles, plus detected ones (the Claude Code and Antigravity captures, a signed-in default Codex home, provider keys in the environment). | `--all` (include hidden), `--json` |
 | `rl usage account add` | Add a Codex profile or a key account. Keys are read as one JSON object on stdin, or prompted for on a terminal, and kept in the Keychain. | `--provider codex\|droid\|opencode-go\|openrouter`, `--label`, `--json` |
@@ -107,6 +108,30 @@ is `missing`, `mismatch`, `unreadable` or `unwritable`.
 the Codex start cache stay under the state dir. For a trial run on real data, pair `--index` with a
 temporary `XDG_DATA_HOME`.
 
+## `rl usage capture antigravity`
+
+```sh
+rl usage capture antigravity [--state-dir DIR]    # the status-line payload on stdin
+```
+
+For an Antigravity status line: it saves each quota bucket's remaining share and reset time to
+`antigravity-limits.json`, which `rl usage limits` reads. Nothing else in the payload is stored
+([rules](../tech/json-contract.md#antigravity-status-line-capture)). `--state-dir` names the
+folder; set it when the status line runs with another `HOME` or `XDG_DATA_HOME` than your shell.
+
+It prints nothing, never waits for another capture's lock and gives up after about a second. It
+exits 0 whether or not it saved anything, so it can't break a status line; 2 means bad arguments,
+which is also what an `rl` without this command returns. A capture can therefore be skipped
+silently: `rl doctor` shows the capture file's age.
+
+Antigravity stops a status line by killing only the process it started, so a capture left in the
+background finishes on its own. Don't wait for it, and send its output elsewhere so it does not
+hold the status line open:
+
+```sh
+printf '%s' "$payload" | rl usage capture antigravity >/dev/null 2>&1 &
+```
+
 ## Starting a fresh session
 
 ```sh
@@ -147,11 +172,13 @@ Each noun takes `--yes`.
 | Noun | Wires up | install | update | uninstall |
 |---|---|---|---|---|
 | `skills` | the bundled `ringleader-*` skills, symlinked into each agent's skills dir | ✓ | ✓ | ✓ |
-| `statusline` | the Claude Code `statusLine` snippet that captures rate-limit windows | ✓ | — | ✓ |
+| `statusline` | the status line capture of Claude Code's and Antigravity's usage limits | ✓ | — | ✓ |
 | `hooks` | the session-end hook that archives finished sessions | ✓ | ✓ | ✓ |
 | `all` | every noun above | ✓ | ✓ | ✓ |
 
-`rl install statusline` also takes `--settings PATH`. The `hooks` verbs also take `--dry-run`,
+`rl install statusline` and `rl uninstall statusline` also take `--agent claude|antigravity`
+(default: every agent found) and `--settings PATH`, which means Claude's file unless `--agent`
+says otherwise ([agent setup](agent-setup.md#the-status-line-capture)). The `hooks` verbs also take `--dry-run`,
 which prints the diff and writes nothing; `--dry-run` with any other noun (or none) is refused.
 The hooks and statusline verbs never edit a file loadout generates: they print the entry to add
 to (or remove from) loadout's source instead.

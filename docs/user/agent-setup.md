@@ -73,9 +73,19 @@ replace yours rather than run alongside it.
 ## The status-line capture
 
 ```sh
-rl install statusline [--settings PATH] [--yes]
-rl uninstall statusline
+rl install statusline [--agent claude|antigravity] [--settings PATH] [--yes]
+rl uninstall statusline [--agent claude|antigravity] [--settings PATH] [--yes]
 ```
+
+Captures the subscription limits that Claude Code and Antigravity hand to their status line, so
+Ringleader can show them.
+
+**Which agent.** Without a flag, every agent found is handled: Claude Code if `~/.claude` exists,
+Antigravity if `~/.gemini/antigravity-cli` exists. One that is not there is skipped with a line
+saying so. `--agent` picks one. `--settings PATH` names that agent's settings file, and without
+`--agent` it means Claude's.
+
+### Claude Code's status line
 
 Wires a snippet into Claude Code's statusLine command so `rl usage windows` can report 5h and
 weekly limits. Path resolution is `--settings PATH` → `RINGLEADER_CLAUDE_SETTINGS` →
@@ -98,6 +108,38 @@ right after the line that reads stdin (e.g. `input=$(cat)`).
 
 `rl doctor` reports which target is in use, whether the snippet is installed, and whether a
 current capture exists.
+
+### Antigravity's status line
+
+The settings file is `--settings PATH` → `RINGLEADER_ANTIGRAVITY_SETTINGS` →
+`~/.gemini/antigravity-cli/settings.json`. `install` shows the diff, asks, and keeps the old file
+as `settings.json.bak`. Restart Antigravity afterwards.
+
+**With a status line of your own**, `statusLine.command` becomes a short shell command that
+starts [`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity) in the background and
+then turns into your command (`exec sh -c`), with the same payload, byte for byte, on stdin. So
+its output and exit code are what Antigravity sees, and Antigravity can still stop it when it
+hangs. Your script is not edited. A script that already runs `rl usage capture antigravity` is
+left as it is.
+
+**With no status line**, it adds one that only captures and prints nothing, with
+`"stack_with_default": true`, so Antigravity's built-in line stays.
+
+Your command reads the payload from a temporary file instead of a pipe. The file is in `TMPDIR`,
+readable only by you, and loses its name before the payload is written to it, so a stopped redraw
+can leave an empty `rl-status.*` file there and never the payload. Preparing it adds about 20 ms
+to a redraw. Without a temporary folder your command still runs, and nothing is captured.
+
+If `rl` is later removed or moved, your status line still shows; run `rl install statusline` again
+to point at the new `rl` or state folder. `statusLine.enabled: false` is left as it is, and
+nothing is captured while the status line is off.
+
+A file loadout generates is not edited: `install` prints the `"statusLine"` entry to put in
+loadout's source. `uninstall` puts the settings file back as it was, keeping any `statusLine` key added since, and
+refuses if the installed command has been edited by hand. Neither writes a file that changed while
+it was asking. Windows is not supported.
+
+`rl doctor` reports whether the capture is installed and how old the capture file is.
 
 ## On-demand usage
 

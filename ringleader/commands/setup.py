@@ -25,7 +25,7 @@ NOUNS = {
 
 NOUN_HELP = {
     "skills": "the bundled ringleader-* skills, linked into each agent's skills dir",
-    "statusline": "the Claude Code statusLine snippet that captures rate-limit windows",
+    "statusline": "the status line capture of Claude Code's and Antigravity's usage limits",
     "hooks": "the session-end hook that archives finished sessions",
 }
 

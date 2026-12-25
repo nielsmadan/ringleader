@@ -211,6 +211,7 @@ def build_world(root: Path, *, now: datetime, threads: int = 80) -> World:
         **fixture.env,
         **secrets_env,
         "RINGLEADER_CLAUDE_SETTINGS": str(root / "claude-settings.json"),
+        "RINGLEADER_ANTIGRAVITY_SETTINGS": str(root / "antigravity-cli" / "settings.json"),
     }
     return World(
         root=root,

@@ -125,8 +125,28 @@ rather than replacing the command, and refuses rather than guessing when the fil
 - more than one top-level `statusLine` key → refuse, "refusing to guess which is live";
 - a non-string `statusLine.command` → refuse.
 
-`rl install statusline --help` also prints the snippet for manual placement, for a status line
-the installer will not touch.
+A Claude status line the installer will not touch gets the snippet printed for manual placement.
+
+`commands/statusline.py` picks the agents and handles Claude; `commands/statusline_antigravity.py`
+handles Antigravity, which runs `statusLine.command` with `sh -c`
+([Antigravity's docs](https://antigravity.google/docs/cli/statusline)). The installed command:
+
+- `exec`s the previous command with `sh -c`, so it is the process Antigravity started and can
+  stop, with the same shell, environment, output and exit code. Antigravity kills that process
+  alone ([observed](../reference/provider-usage.md)); anything left in a subshell or pipeline
+  would run on, holding its stdout;
+- gives it the payload on a temporary file, because feeding a pipe needs a second process (a
+  heredoc would add a newline). The file is opened and unlinked before the payload is written:
+  `SIGKILL` cannot be trapped, so a stopped redraw may leave an empty `rl-status.*`, never a
+  full one;
+- starts the capture in the background and does not wait, so it survives that kill;
+- names `rl` and the state folder absolutely, because `HOME` may differ, and starts with a JSON
+  comment recording them and the text it replaced. Uninstall rebuilds the command from that record
+  and refuses if the two differ. So a change to the wrapper must keep recognising the earlier
+  form, or existing installs read as edited by hand.
+
+A command, or a script it names, that contains `usage capture antigravity` is not wrapped. The
+settings file is read again after the confirmation, and left alone if it has changed.
 
 ### Safe writes
 
@@ -266,7 +286,9 @@ exports no session-id variable to probe — only `DROID_PARENT_SESSION_ID` — s
 
 - `commands/skills.py` — `_install_dirs()`, `_owned()`, `_unique_dirs()`.
 - `commands/hooks.py` — `_json_agents()`, `_is_ours()`.
-- `commands/statusline.py` — `_validated_command()`, `_installed_block()`.
+- `commands/statusline.py` — `_targets()`, `_validated_command()`, `_installed_block()`.
+- `commands/statusline_antigravity.py` — `installed_command()`, `install_edit()`,
+  `uninstall_edit()`.
 - `commands/doctor.py` — reports what is wired.
 - `session_env.PROBES` / `current_session()`.
 - `safe_write.backup_and_write()`.
@@ -276,8 +298,8 @@ exports no session-id variable to probe — only `DROID_PARENT_SESSION_ID` — s
 - **OpenCode's `--current` probe is forward-looking.** Its Source supplies registry entries,
   but OpenCode does not yet export `OPENCODE_SESSION_ID`, and lifecycle operations deliberately
   decline its database-backed sessions.
-- **Droid is not probeable and has no status line to capture.** `rl install statusline` is
-  Claude-Code-only, and droid's status-line payload carries no rate-limit data, so there is
+- **Droid is not probeable and has no status line to capture.** `rl install statusline` covers
+  Claude Code and Antigravity, and droid's status-line payload carries no rate-limit data, so there is
   nothing for it to capture — that is a deliberate omission, not a missing case.
 - **Symlinked skills mean repo edits are live** in every wired agent immediately. Convenient
   while iterating, surprising if you forget.
