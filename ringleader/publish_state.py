@@ -23,11 +23,13 @@ from .publish_git import (
     PublishGitError,
     destination_is_clear,
     find_landing,
+    git_ok,
     has_landed,
     memory_instruction_targets,
     require_clean_base,
     verify_published_commit,
 )
+from .slug import is_beneath, remap
 from .stateio import atomic_write_text, publish_lock
 
 MAX_ITEMS = 100
@@ -812,6 +814,124 @@ def retarget_worktree(receipt_id: str, target: str) -> PublishReceipt:
         updated = replace(receipt, worktree=replace(claim, target=target))
         _save_receipt_unlocked(updated)
         return updated
+
+
+def relocate_worktree(
+    receipt_id: str,
+    *,
+    repository: str,
+    git_dir: str,
+    repo_key: str | None = None,
+    target: str | None = None,
+) -> PublishReceipt:
+    with publish_lock():
+        receipt, claim = load_worktree_receipt(receipt_id)
+        if receipt.state == "finishing":
+            return receipt
+        updated = replace(
+            receipt,
+            repo_key=repo_key if repo_key is not None else receipt.repo_key,
+            worktree=replace(
+                claim,
+                repository=repository,
+                git_dir=git_dir,
+                target=target if target is not None else claim.target,
+            ),
+        )
+        _save_receipt_unlocked(updated)
+        return updated
+
+
+def _move_roots(
+    old: str, new: str, *, old_real: str | None, new_real: str | None
+) -> tuple[tuple[str, str], ...]:
+    pairs: list[tuple[str, str]] = []
+    if old_real and new_real:
+        pairs.append((old_real, new_real))
+    if (old, new) not in pairs:
+        pairs.append((old, new))
+    return tuple(pairs)
+
+
+def _remap_moved_path(path: str, roots: Sequence[tuple[str, str]]) -> str | None:
+    for src_root, dst_root in roots:
+        if is_beneath(path, src_root):
+            return remap(path, src_root, dst_root)
+    return None
+
+
+def _relocated_worktree_receipt(
+    receipt: PublishReceipt,
+    registry_path: str,
+    roots: Sequence[tuple[str, str]],
+    *,
+    verify_at: Literal["old", "new"],
+) -> PublishReceipt | None:
+    claim = receipt.worktree
+    if claim is None or receipt.state == "finishing":
+        return None
+    if not registry.owner_matches(receipt.registry_path, registry_path):
+        return None
+    new_repository = _remap_moved_path(claim.repository, roots)
+    new_git_dir = _remap_moved_path(claim.git_dir, roots)
+    new_checkout = _remap_moved_path(receipt.checkout, roots)
+    if new_repository is None and new_git_dir is None and new_checkout is None:
+        return None
+    target_repository = new_repository or claim.repository
+    target_git_dir = new_git_dir or claim.git_dir
+    target_checkout = new_checkout or receipt.checkout
+    check_git_dir = claim.git_dir if verify_at == "old" else target_git_dir
+    if not Path(check_git_dir).is_dir() or not git_ok(
+        check_git_dir, "rev-parse", "--verify", "-q", f"{receipt.base_commit}^{{commit}}"
+    ):
+        return None
+    target_repo_key = (
+        target_repository if receipt.repo_key == claim.repository else receipt.repo_key
+    )
+    return replace(
+        receipt,
+        repo_key=target_repo_key,
+        checkout=target_checkout,
+        worktree=replace(claim, repository=target_repository, git_dir=target_git_dir),
+    )
+
+
+def matching_worktree_receipts(
+    registry_path: str,
+    old: str,
+    new: str,
+    *,
+    old_real: str | None = None,
+    new_real: str | None = None,
+    verify_at: Literal["old", "new"] = "old",
+) -> tuple[PublishReceipt, ...]:
+    roots = _move_roots(old, new, old_real=old_real, new_real=new_real)
+    receipts, _ = _list_receipts_unlocked()
+    return tuple(
+        receipt
+        for receipt in receipts
+        if _relocated_worktree_receipt(receipt, registry_path, roots, verify_at=verify_at)
+        is not None
+    )
+
+
+def relocate_worktree_receipts_unlocked(
+    registry_path: str,
+    old: str,
+    new: str,
+    *,
+    old_real: str | None = None,
+    new_real: str | None = None,
+) -> tuple[PublishReceipt, ...]:
+    roots = _move_roots(old, new, old_real=old_real, new_real=new_real)
+    receipts, _ = _list_receipts_unlocked()
+    updated: list[PublishReceipt] = []
+    for receipt in receipts:
+        relocated = _relocated_worktree_receipt(receipt, registry_path, roots, verify_at="new")
+        if relocated is not None:
+            _save_receipt_unlocked(relocated)
+            updated.append(relocated)
+    return tuple(updated)
 
 
 def release_worktree_receipt(receipt_id: str, *, not_landed: bool = False) -> PublishReceipt:

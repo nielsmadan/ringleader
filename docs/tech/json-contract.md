@@ -628,7 +628,7 @@ rl harvests worktree begin   (--worktree PATH | --create PATH --repo PATH --base
                              [--branch NAME] [--subject TEXT] [--target REF] [--item TOKEN]...
                              [--check COMMAND]... [--registry PATH]
 rl harvests worktree commit  RECEIPT --report FILE
-rl harvests worktree settle  [RECEIPT [--merged-as COMMIT] [--target REF]] [--registry PATH]
+rl harvests worktree settle  [RECEIPT [--merged-as COMMIT] [--target REF] [--repo PATH]] [--registry PATH]
 rl harvests worktree release RECEIPT [--not-landed]
 ```
 
@@ -663,7 +663,8 @@ instead. `publication` is null when `begin` was `empty`.
 - **Refusal codes of `commit`**: `worktree-missing`, `worktree-changed`, `bad-report`,
   `not-text`, `filtered-path`, `too-large`, `secret-found`, `check-refused`, `check-failed`,
   `git-failed`, `commit-failed`, `commit-altered`.
-- **Refusal codes of `settle` with `--target`**: `unknown-target`.
+- **Refusal codes of `settle` with `--target` or `--repo`**: `unknown-target`, `not-a-repository`,
+  `wrong-repository`.
 - **Refusal codes of `release`**: `landed`, and `landing-unknown` when Git cannot tell and
   `--not-landed` was not given.
 

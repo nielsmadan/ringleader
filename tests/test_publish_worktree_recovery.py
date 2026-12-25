@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from typing import Any
 
 import pytest
 from ringleader import harvests, publish_git, publish_state, publish_worktree, registry
+from ringleader.commands import move_workspace
 from ringleader.commands.harvests import cmd_harvests
 
 from publish_worktree_helpers import (
@@ -717,3 +719,301 @@ def test_the_documents_keep_their_keys(world):
         "changedPaths",
         "harvests",
     }
+
+
+def _workspace_move(world: World, old: Path, new: Path, *, retarget: bool = False) -> int:
+    fn = move_workspace.cmd_retarget if retarget else move_workspace.cmd_move
+    return fn([str(old), str(new), "--registry", str(world.registry), "--yes", "--no-scan"])
+
+
+def test_workspace_move_updates_receipt_so_settle_finishes_a_merge(world):
+    write_harvest()
+    publication = world.published()
+    world.merge(publication["branch"])
+    moved = world.root / "main-moved"
+
+    assert _workspace_move(world, world.main, moved) == 0
+    assert moved.is_dir() and not world.main.exists()
+
+    (landed,) = world.settle()
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert landed["publication"]["repository"]["path"] == str(moved.resolve())
+    assert queue() == set()
+    assert world.settle() == []
+
+
+def test_workspace_move_updates_receipt_for_a_squash_with_merged_as(world):
+    write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    merged = squash(world, publication["branch"], extra="reviewer's edit\n")
+    _drop_branch(world, publication["branch"])
+    _collect_garbage(world)
+    moved = world.root / "main-moved"
+
+    assert _workspace_move(world, world.main, moved) == 0
+
+    (landed,) = world.settle(receipt_id, "--merged-as", merged)
+    assert (landed["status"], landed["landedAs"]) == ("published", "stated")
+    assert landed["publication"]["repository"]["path"] == str(moved.resolve())
+    assert queue() == set()
+
+
+def test_plain_mv_settles_a_merge_with_repo_option(world):
+    write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+    moved = world.root / "main-moved"
+    shutil.move(world.main, moved)
+
+    assert world.settle()[0]["status"] == "blocked"
+    assert len(queue()) == 1
+
+    (landed,) = world.settle(receipt_id, "--repo", str(moved))
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert landed["publication"]["repository"]["path"] == str(moved.resolve())
+    assert queue() == set()
+    assert world.settle() == []
+
+
+def test_plain_mv_settles_a_squash_with_repo_and_merged_as_after_gc(world):
+    write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    merged = squash(world, publication["branch"], extra="reviewer's edit\n")
+    _drop_branch(world, publication["branch"])
+    _collect_garbage(world)
+    moved = world.root / "main-moved"
+    shutil.move(world.main, moved)
+
+    assert world.settle()[0]["status"] == "blocked"
+    (landed,) = world.settle(receipt_id, "--repo", str(moved), "--merged-as", merged)
+    assert (landed["status"], landed["landedAs"]) == ("published", "stated")
+    assert landed["publication"]["repository"]["path"] == str(moved.resolve())
+    assert queue() == set()
+
+
+def test_plain_mv_with_renamed_target_settles_with_repo_and_target(world):
+    write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+    git(world.main, "branch", "-m", "main", "trunk")
+    moved = world.root / "main-moved"
+    shutil.move(world.main, moved)
+
+    (landed,) = world.settle(receipt_id, "--repo", str(moved), "--target", "trunk")
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert landed["publication"]["target"] == "refs/heads/trunk"
+    assert landed["publication"]["repository"]["path"] == str(moved.resolve())
+    assert queue() == set()
+
+
+def test_settle_repo_requires_a_receipt(world):
+    with pytest.raises(SystemExit) as exc:
+        cmd_harvests(["worktree", "settle", "--repo", str(world.main)])
+    assert exc.value.code == 2
+
+
+def test_settle_repo_refuses_missing_non_repo_other_repo_and_clone_without_commit(world):
+    item = write_harvest()
+    clone_without_commit = world.root / "clone-old"
+    shutil.copytree(world.main, clone_without_commit)
+    other_repo = build_repository(world.root / "other-repo")
+    plain_dir = world.root / "not-a-repo"
+    plain_dir.mkdir()
+    missing = world.root / "does-not-exist"
+
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+    moved = world.root / "main-moved"
+    shutil.move(world.main, moved)
+    before = publish_state.load_receipt(receipt_id)
+
+    for candidate, expected_code in (
+        (missing, "not-a-repository"),
+        (plain_dir, "not-a-repository"),
+        (other_repo, "wrong-repository"),
+        (clone_without_commit, "wrong-repository"),
+    ):
+        refused = world.ok(
+            "settle", receipt_id, "--repo", str(candidate), "--registry", str(world.registry)
+        )
+        assert (refused["status"], refused["code"]) == ("refused", expected_code)
+        assert refused["message"]
+        assert publish_state.load_receipt(receipt_id) == before
+        assert queue() == {item.harvest_id}
+
+    (landed,) = world.settle(receipt_id, "--repo", str(moved))
+    assert landed["status"] == "published"
+    assert queue() == set()
+
+
+def test_old_path_holding_another_repository_is_never_guessed(world):
+    item = write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+    moved = world.root / "main-moved"
+    shutil.move(world.main, moved)
+    build_repository(world.main)
+    before = publish_state.load_receipt(receipt_id)
+
+    assert world.settle()[0]["status"] == "blocked"
+    refused = world.ok(
+        "settle", receipt_id, "--repo", str(world.main), "--registry", str(world.registry)
+    )
+    assert (refused["status"], refused["code"]) == ("refused", "wrong-repository")
+    assert publish_state.load_receipt(receipt_id) == before
+
+    other_dst = world.root / "other-moved"
+    assert (
+        move_workspace.cmd_move(
+            [
+                str(world.main),
+                str(other_dst),
+                "--registry",
+                str(world.registry),
+                "--allow-empty",
+                "--yes",
+                "--no-scan",
+            ]
+        )
+        == 0
+    )
+    assert publish_state.load_receipt(receipt_id) == before
+    assert queue() == {item.harvest_id}
+
+    (landed,) = world.settle(receipt_id, "--repo", str(moved))
+    assert landed["status"] == "published"
+    assert queue() == set()
+
+
+def test_second_clone_with_commit_settles_only_when_landed(world):
+    item = write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+
+    open_clone = world.root / "clone-open"
+    shutil.copytree(world.main, open_clone)
+    world.merge(publication["branch"])
+    landed_clone = world.root / "clone-landed"
+    shutil.copytree(world.main, landed_clone)
+    shutil.rmtree(world.main)
+
+    (still_open,) = world.settle(receipt_id, "--repo", str(open_clone))
+    assert still_open["status"] == "open"
+    assert queue() == {item.harvest_id}
+
+    (landed,) = world.settle(receipt_id, "--repo", str(landed_clone))
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert queue() == set()
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "after"),
+    (
+        (publish_worktree, "relocate_worktree", False),
+        (publish_worktree, "relocate_worktree", True),
+        (publish_state, "_save_receipt_unlocked", True),
+        (registry, "commit_registry", False),
+    ),
+)
+def test_settle_repo_killed_at_any_step_consumes_once(world, monkeypatch, module, name, after):
+    item = write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+    moved = world.root / "main-moved"
+    shutil.move(world.main, moved)
+
+    restore = _killed_at(monkeypatch, module, name, after=after)
+    with pytest.raises(Killed):
+        world.settle(receipt_id, "--repo", str(moved))
+    restore()
+
+    if (module, name, after) == (publish_worktree, "relocate_worktree", False):
+        (resumed,) = world.settle(receipt_id, "--repo", str(moved))
+    else:
+        (resumed,) = world.settle()
+    assert resumed["status"] == "published"
+    assert [row["harvestId"] for row in resumed["publication"]["harvests"]] == [item.harvest_id]
+    assert queue() == set()
+    assert publish_state.list_receipts() == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "after"),
+    (
+        (move_workspace, "_apply_relocation", False),
+        (publish_state, "relocate_worktree_receipts_unlocked", False),
+        (publish_state, "relocate_worktree_receipts_unlocked", True),
+    ),
+)
+def test_workspace_move_killed_between_steps_recovers_and_consumes_once(
+    world, monkeypatch, module, name, after
+):
+    write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+    moved = world.root / "main-moved"
+
+    restore = _killed_at(monkeypatch, module, name, after=after)
+    with pytest.raises(Killed):
+        _workspace_move(world, world.main, moved)
+    restore()
+    assert moved.is_dir() and not world.main.exists()
+
+    if after:
+        (landed,) = world.settle()
+    else:
+        assert _workspace_move(world, world.main, moved, retarget=True) == 0
+        (landed,) = world.settle()
+    assert (landed["status"], landed["publication"]["receiptId"]) == ("published", receipt_id)
+    assert queue() == set()
+    assert publish_state.list_receipts() == ((), ())
+
+
+def test_old_receipt_written_by_installed_version_settles_after_move(world):
+    item = write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+
+    receipt_path = publish_state._receipt_path(receipt_id)
+    raw = json.loads(receipt_path.read_text())
+    legacy_payload = {
+        "receiptId": raw["receiptId"],
+        "repoKey": raw["repoKey"],
+        "checkout": raw["checkout"],
+        "branch": raw["branch"],
+        "baseCommit": raw["baseCommit"],
+        "registryPath": raw["registryPath"],
+        "items": raw["items"],
+        "state": "committed",
+        "outcome": "changed",
+        "expectedTree": raw["expectedTree"],
+        "changedPaths": raw["changedPaths"],
+        "commit": raw["commit"],
+        "createdAt": raw["createdAt"],
+        "worktree": {
+            "repository": raw["worktree"]["repository"],
+            "gitDir": raw["worktree"]["gitDir"],
+            "target": raw["worktree"]["target"],
+            "subject": raw["worktree"]["subject"],
+            "checks": raw["worktree"]["checks"],
+            "changedHarvests": [],
+        },
+    }
+    receipt_path.write_text(json.dumps(legacy_payload, indent=2) + "\n")
+
+    moved = world.root / "main-moved"
+    shutil.move(world.main, moved)
+
+    (landed,) = world.settle(receipt_id, "--repo", str(moved))
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert [row["harvestId"] for row in landed["publication"]["harvests"]] == [item.harvest_id]
+    assert queue() == set()

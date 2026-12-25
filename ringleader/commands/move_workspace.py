@@ -40,7 +40,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from .. import exclusions, gitinfo, refresh, registry, scanner
+from .. import exclusions, gitinfo, publish_state, refresh, registry, scanner
 from ..agents import source_of
 from ..slug import is_beneath, normalize, remap
 from ..sources.base import IndexUpdate, WorkspaceRebindingSource, WorkspaceRelocatingSource
@@ -58,6 +58,7 @@ class _Plan:
     per: list[tuple[dict[str, Any], str, str]] = field(default_factory=list)
     rebind: list[tuple[dict[str, Any], str, str]] = field(default_factory=list)
     unsupported: list[dict[str, Any]] = field(default_factory=list)  # storage can't be followed
+    receipts: list[publish_state.PublishReceipt] = field(default_factory=list)
     already_done: bool = False  # nothing beneath OLD, but NEW already has sessions
 
 
@@ -113,7 +114,15 @@ def _listing(relocating: WorkspaceRelocatingSource, slug_dir: Path) -> list[Path
 _LISTINGS: dict[str, list[Path]] = {}
 
 
-def build_plan(reg: dict[str, Any], old: str, new: str, srcs: _Sources) -> _Plan:
+def build_plan(
+    reg: dict[str, Any],
+    old: str,
+    new: str,
+    srcs: _Sources,
+    *,
+    registry_path: str | None = None,
+    move_files: bool = True,
+) -> _Plan:
     _LISTINGS.clear()
     for record in (*reg.get("threads", []), *reg.get("archived", [])):
         if is_beneath((record.get("thread") or record).get("project"), old):
@@ -128,8 +137,19 @@ def build_plan(reg: dict[str, Any], old: str, new: str, srcs: _Sources) -> _Plan
         embedded = record.get("thread") or {}
         if is_beneath(embedded.get("project"), old):
             plan.arch.append((record, remap(embedded["project"], old, new)))
+    if registry_path is not None:
+        plan.receipts = list(
+            publish_state.matching_worktree_receipts(
+                registry_path,
+                old,
+                new,
+                old_real=os.path.realpath(old),
+                new_real=os.path.realpath(new),
+                verify_at="old" if move_files else "new",
+            )
+        )
 
-    if not plan.threads and not plan.arch:
+    if not plan.threads and not plan.arch and not plan.receipts:
         plan.already_done = any(is_beneath(t.get("project"), new) for t in reg.get("threads", []))
     matched = {t.get("file") for t, _ in plan.threads}
     seen: set[str] = set()
@@ -269,7 +289,7 @@ def _refuse_empty(
     near-certain mistake — matching is lexical and case-sensitive while the filesystem
     is neither, so a mistyped, case-differing or symlinked OLD would move the directory
     and orphan every session under it without any error."""
-    if plan.threads or plan.arch:
+    if plan.threads or plan.arch or plan.receipts:
         return None
     if not move_files:
         if plan.already_done:
@@ -426,6 +446,8 @@ def _describe(plan: _Plan, srcs: _Sources, *, move_files: bool) -> None:
         print(f"  session  {thread['sessionId'][:8]}  rebound in place ({thread.get('source')})")
     for thread in plan.unsupported:
         print(f"  session  {thread['sessionId'][:8]}  registry only ({thread.get('source')})")
+    for receipt in plan.receipts:
+        print(f"  receipt  {receipt.receipt_id[:8]}  will be updated to the new location")
     print(f"{len(plan.threads)} session(s), {len(plan.arch)} archived")
     if move_files:
         for pth in editable_installs(plan.old):
@@ -567,6 +589,8 @@ def _retarget_registry(  # noqa: PLR0913
     stranded: set[str],
     *,
     rescan: bool = False,
+    old_real: str | None = None,
+    new_real: str | None = None,
 ) -> _Plan:
     """Commit the move to the registry, under the lock.
 
@@ -607,6 +631,15 @@ def _retarget_registry(  # noqa: PLR0913
             # the tombstone's own `project` is often a git label, not a path
             if record.get("project") == was:
                 record["project"] = new_project
+        plan.receipts = list(
+            publish_state.relocate_worktree_receipts_unlocked(
+                registry_path,
+                old,
+                new,
+                old_real=old_real or os.path.realpath(old),
+                new_real=new_real or physical,
+            )
+        )
         registry.commit_registry(registry_path, reg)
         return plan
 
@@ -644,7 +677,7 @@ def _repoint_editables(old: str, new: str) -> None:
         )
 
 
-def _apply_relocation(
+def _apply_relocation(  # noqa: PLR0913
     plan: _Plan,
     srcs: _Sources,
     args: argparse.Namespace,
@@ -652,6 +685,8 @@ def _apply_relocation(
     new: str,
     *,
     move_files: bool,
+    old_real: str,
+    new_real: str,
 ) -> int:
     verb = "move" if move_files else "retarget"
     warnings: list[str] = []
@@ -666,7 +701,15 @@ def _apply_relocation(
                 allow_already_moved=not move_files,
             )
             applied = _retarget_registry(
-                args.registry, old, new, moved, srcs, stranded, rescan=not args.no_scan
+                args.registry,
+                old,
+                new,
+                moved,
+                srcs,
+                stranded,
+                rescan=not args.no_scan,
+                old_real=old_real,
+                new_real=new_real,
             )
             saved = True
     finally:
@@ -677,6 +720,8 @@ def _apply_relocation(
     if move_files:
         print(f"moved {old} -> {new}")
     print(f"retargeted {len(applied.threads)} session(s), {len(applied.arch)} archived")
+    if applied.receipts:
+        print(f"updated {len(applied.receipts)} publish receipt(s)")
     if stranded:
         print(
             f"{len(stranded)} session(s) left in place and NOT retargeted — "
@@ -713,6 +758,7 @@ def _run(argv: list[str], *, move_files: bool) -> int:
         args.allow_empty = False
 
     old, new = normalize(args.old), normalize(args.new)
+    old_real, new_real = os.path.realpath(old), os.path.realpath(new)
     problem = _preflight(old, new, move_files=move_files)
     if problem is not None:
         print(f"rl-workspace-{verb}: {problem}", file=sys.stderr)
@@ -720,16 +766,31 @@ def _run(argv: list[str], *, move_files: bool) -> int:
 
     srcs = _resolve_sources()
     reg = _planning_registry(args.registry, no_scan=args.no_scan)
-    plan = build_plan(reg, old, new, srcs)
+    plan = build_plan(
+        reg,
+        old,
+        new,
+        srcs,
+        registry_path=args.registry,
+        move_files=move_files,
+    )
     if (
         not move_files
         and not args.no_scan
         and not plan.threads
         and not plan.arch
+        and not plan.receipts
         and plan.already_done
     ):
-        disk_plan = build_plan(registry.load_registry(args.registry), old, new, srcs)
-        if disk_plan.threads or disk_plan.arch:
+        disk_plan = build_plan(
+            registry.load_registry(args.registry),
+            old,
+            new,
+            srcs,
+            registry_path=args.registry,
+            move_files=move_files,
+        )
+        if disk_plan.threads or disk_plan.arch or disk_plan.receipts:
             plan = disk_plan
     empty = _refuse_empty(plan, old, verb, move_files=move_files, allow_empty=args.allow_empty)
     if empty is not None:
@@ -763,7 +824,9 @@ def _run(argv: list[str], *, move_files: bool) -> int:
             return 1
         _repoint_editables(old, new)
 
-    return _apply_relocation(plan, srcs, args, old, new, move_files=move_files)
+    return _apply_relocation(
+        plan, srcs, args, old, new, move_files=move_files, old_real=old_real, new_real=new_real
+    )
 
 
 def _confirmed() -> bool:
