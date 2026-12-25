@@ -48,6 +48,10 @@ class Landing:
 _OID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?\Z")
 _OPERATIONS = ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 _DISALLOWED_BASENAMES = {"agents.md", "claude.md"}
+_DOCUMENTATION_DIRS = {"docs", "doc", "documentation"}
+_DOCUMENTATION_NAMES = ("readme", "changelog", "contributing", "security", "support")
+_DOCUMENT_SUFFIXES = {".md", ".markdown", ".rst", ".adoc", ".asciidoc"}
+_REGULAR_FILE_MODES = {"100644", "100755"}
 COMMIT_SUBJECT = "chore: update docs"
 _STATUS_PREFIX_LENGTH = 3
 _RAW_DIFF_FIELD_COUNT = 5
@@ -261,9 +265,29 @@ def is_documentation_path(path: str) -> bool:
     basename = parts[-1].casefold()
     if ".git" in {part.casefold() for part in parts} or basename in _DISALLOWED_BASENAMES:
         return False
-    if len(parts) > 1 and parts[0].casefold() in {"docs", "doc", "documentation"}:
+    if len(parts) > 1 and parts[0].casefold() in _DOCUMENTATION_DIRS:
         return True
-    return basename.startswith(("readme", "changelog", "contributing", "security", "support"))
+    return basename.startswith(_DOCUMENTATION_NAMES)
+
+
+def is_document(path: str) -> bool:
+    """The narrower rule for a branch that nobody has seen: prose files only, so neither a
+    workflow, a build script nor an agent's instructions can be among them."""
+    parts = [part.casefold() for part in _validated_report_path(path).parts]
+    basename, suffix = parts[-1], PurePosixPath(parts[-1]).suffix
+    if any(part.startswith(".") for part in parts) or basename in AGENT_INSTRUCTION_BASENAMES:
+        return False
+    if len(parts) > 1:
+        return parts[0] in _DOCUMENTATION_DIRS and suffix in _DOCUMENT_SUFFIXES
+    if not suffix:
+        return basename in _DOCUMENTATION_NAMES
+    return basename.startswith(_DOCUMENTATION_NAMES) and suffix in _DOCUMENT_SUFFIXES | {".txt"}
+
+
+def _require_documentation(receipt: PublishReceipt, paths: Sequence[str]) -> None:
+    allowed = is_document if receipt.worktree else is_documentation_path
+    if not all(allowed(path) for path in paths):
+        raise PublishGitError("integrator changed a non-documentation path")
 
 
 def _memory_instruction_path(path: Path, claude_config: PurePath) -> bool:
@@ -334,6 +358,7 @@ def _has_staged_gitlink(checkout: str | Path) -> bool:
         "-z",
         "--no-abbrev",
         "--no-renames",
+        "--ignore-submodules=none",
     )
     records = raw_diff.split(b"\0")
     if records[-1] != b"" or (len(records) - 1) % 2:
@@ -381,8 +406,7 @@ def validate_prepared_changes(
     actual_paths = status_paths(state.status)
     if actual_paths != set(report_paths):
         raise PublishGitError("integrator report does not match Git status")
-    if any(not is_documentation_path(path) for path in report_paths):
-        raise PublishGitError("integrator changed a non-documentation path")
+    _require_documentation(receipt, report_paths)
     if _diff_is_empty(receipt.checkout, "--cached"):
         raise PublishGitError("staged documentation diff is empty")
     if not _diff_is_empty(receipt.checkout):
@@ -402,8 +426,7 @@ def common_dir(directory: str | Path) -> Path | None:
 
 def validate_report(receipt: PublishReceipt, report_paths: Sequence[str], status: bytes) -> None:
     _validate_report_targets(receipt, report_paths)
-    if any(not is_documentation_path(path) for path in report_paths):
-        raise PublishGitError("integrator changed a non-documentation path")
+    _require_documentation(receipt, report_paths)
     if status_paths(status) != set(report_paths):
         raise PublishGitError("integrator report does not match Git status")
 
@@ -411,8 +434,8 @@ def validate_report(receipt: PublishReceipt, report_paths: Sequence[str], status
 def stage_paths(checkout: str | Path, paths: Sequence[str]) -> str:
     staged = subprocess.run(
         [
-            *("git", "-C", str(checkout), "--literal-pathspecs", "add", "-A"),
-            *("--pathspec-from-file=-", "--pathspec-file-nul"),
+            *("git", "-C", str(checkout), "update-index"),
+            *("--add", "--remove", "--replace", "-z", "--stdin"),
         ],
         input=b"".join(path.encode() + b"\0" for path in paths),
         check=False,
@@ -423,9 +446,24 @@ def stage_paths(checkout: str | Path, paths: Sequence[str]) -> str:
     return git_text(checkout, "write-tree")
 
 
-def read_blob(checkout: str | Path, tree: str, path: str) -> str | None:
+def filtered_paths(checkout: str | Path, paths: Sequence[str]) -> tuple[str, ...]:
+    """Paths whose committed bytes differ from the file, as with Git LFS or encryption."""
+    fields = _git_bytes(checkout, "check-attr", "-z", "filter", "--", *paths).split(b"\0")
+    rows = zip(fields[::3], fields[2::3], strict=False)
+    return tuple(
+        os.fsdecode(path) for path, value in rows if value not in {b"unspecified", b"unset"}
+    )
+
+
+def irregular_paths(checkout: str | Path, tree: str, paths: Sequence[str]) -> tuple[str, ...]:
+    rows = _git_bytes(checkout, "ls-tree", "-z", "--full-tree", tree, "--", *paths).split(b"\0")
+    entries = [os.fsdecode(row).split("\t", 1) for row in rows if row]
+    return tuple(path for head, path in entries if head.split()[0] not in _REGULAR_FILE_MODES)
+
+
+def read_blob(checkout: str | Path, tree: str, path: str) -> bytes | None:
     blob = _run(checkout, "cat-file", "blob", f"{tree}:{path}")
-    return blob.stdout.decode("utf-8", "replace") if blob.returncode == 0 else None
+    return blob.stdout if blob.returncode == 0 else None
 
 
 def _require_oid(value: str, message: str) -> None:
@@ -456,12 +494,17 @@ def verify_published_commit(receipt: PublishReceipt, commit: str) -> str:
         raise PublishGitError("published commit is not a direct child of the base")
     if tree != receipt.expected_tree:
         raise PublishGitError("published commit has the wrong tree")
-    subject = receipt.worktree.subject if receipt.worktree else COMMIT_SUBJECT
-    if git_text(history, "show", "-s", "--format=%s", commit) != subject:
+    if receipt.worktree:
+        if git_text(history, "show", "-s", "--format=%B", commit) != receipt.worktree.subject:
+            raise PublishGitError("published commit has the wrong message")
+    elif git_text(history, "show", "-s", "--format=%s", commit) != COMMIT_SUBJECT:
         raise PublishGitError("published commit has the wrong subject")
-    if not git_ok(history, "rev-parse", "--verify", f"{receipt.branch}^{{commit}}"):
-        raise PublishGitError("published commit is not reachable from the recorded branch")
-    if not git_ok(history, "merge-base", "--is-ancestor", commit, receipt.branch):
+    refs = (receipt.branch, receipt.worktree.target) if receipt.worktree else (receipt.branch,)
+    if not any(
+        git_ok(history, "rev-parse", "--verify", f"{ref}^{{commit}}")
+        and git_ok(history, "merge-base", "--is-ancestor", commit, ref)
+        for ref in refs
+    ):
         raise PublishGitError("published commit is not reachable from the recorded branch")
     return commit
 
@@ -470,17 +513,34 @@ def branch_exists(receipt: PublishReceipt) -> bool:
     return git_ok(_history(receipt), "rev-parse", "--verify", "-q", f"{receipt.branch}^{{commit}}")
 
 
+def _ref_commit(history: str, ref: str) -> str | None:
+    found = _run(history, "rev-parse", "--verify", "-q", ref)
+    if found.returncode not in {0, 1}:
+        raise PublishGitError("Git could not read the repository")
+    return found.stdout.decode("ascii", "replace").strip() or None
+
+
+def _is_ancestor(history: str, older: str, newer: str) -> bool:
+    status = _run(history, "merge-base", "--is-ancestor", older, newer).returncode
+    if status not in {0, 1}:
+        raise PublishGitError("Git could not compare the commit with the target")
+    return status == 0
+
+
 def find_prepared_commit(receipt: PublishReceipt) -> str | None:
-    if receipt.expected_tree is None or not branch_exists(receipt):
+    """The checked commit, as the branch's tip or already on the target. A commit that is only
+    below the tip has something unchecked on top of it."""
+    if receipt.worktree is None or receipt.expected_tree is None:
         return None
-    rows = git_text(
-        _history(receipt), "rev-list", "--parents", f"{receipt.base_commit}..{receipt.branch}"
-    )
-    for row in rows.splitlines():
-        commit, *parents = row.split()
-        if parents == [receipt.base_commit]:
-            with contextlib.suppress(PublishGitError):
-                return verify_published_commit(receipt, commit)
+    history, base = _history(receipt), receipt.base_commit
+    tip = _ref_commit(history, receipt.branch)
+    candidates = [tip] if tip else []
+    if target := target_commit(receipt):
+        rows = git_text(history, "rev-list", "--parents", f"{base}..{target}").splitlines()
+        candidates += [row.split()[0] for row in rows if row.split()[1:] == [base]]
+    for commit in candidates:
+        with contextlib.suppress(PublishGitError):
+            return verify_published_commit(receipt, commit)
     return None
 
 
@@ -492,42 +552,72 @@ def _changes_a_published_path(history: str, commit: str, paths: Sequence[str]) -
 
 def _same_content(history: str, target: str, commit: str, paths: Sequence[str]) -> bool:
     published, landed = (
-        _run(history, "ls-tree", "-z", "--full-tree", tree, "--", *paths)
+        _git_bytes(history, "ls-tree", "-z", "--full-tree", tree, "--", *paths)
         for tree in (commit, target)
     )
-    return published.returncode == landed.returncode == 0 and published.stdout == landed.stdout
+    return published == landed
+
+
+def _same_patches(history: str, target: str, commit: str, base: str) -> bool:
+    rows = git_text(history, "cherry", target, commit, base).splitlines()
+    return bool(rows) and all(row.startswith("- ") for row in rows)
 
 
 def target_commit(receipt: PublishReceipt) -> str | None:
     if receipt.worktree is None:
         return None
-    return optional_git_text(
-        _history(receipt), "rev-parse", "--verify", "-q", f"{receipt.worktree.target}^{{commit}}"
-    )
+    return _ref_commit(_history(receipt), receipt.worktree.target)
+
+
+def _stated_landing(receipt: PublishReceipt, merged_as: str, target: str) -> Landing:
+    assert receipt.worktree is not None
+    history = _history(receipt)
+    _require_oid(merged_as, "merged commit must be a full object ID")
+    if not _is_ancestor(history, merged_as, target):
+        raise PublishGitError(f"merged commit is not reachable from {receipt.worktree.target}")
+    if _is_ancestor(history, merged_as, receipt.base_commit):
+        raise PublishGitError("merged commit is older than the publication")
+    if not _changes_a_published_path(history, merged_as, receipt.changed_paths):
+        raise PublishGitError("merged commit changes none of the published paths")
+    return Landing("stated", target)
 
 
 def find_landing(
     receipt: PublishReceipt, commit: str, *, merged_as: str | None = None
 ) -> Landing | None:
+    """None means that Git showed the commit is not there; not being able to tell raises."""
     if receipt.worktree is None:
         raise PublishGitError("only a worktree publication lands on a target")
     history, target = _history(receipt), target_commit(receipt)
     if target is None:
-        raise PublishGitError(f"target ref is missing: {receipt.worktree.target}")
+        raise PublishGitError(
+            f"target ref is missing: {receipt.worktree.target}; name the new one with --target"
+        )
     if merged_as is not None:
-        _require_oid(merged_as, "merged commit must be a full object ID")
-        if not git_ok(history, "merge-base", "--is-ancestor", merged_as, target):
-            raise PublishGitError(f"merged commit is not reachable from {receipt.worktree.target}")
-        if not _changes_a_published_path(history, merged_as, receipt.changed_paths):
-            raise PublishGitError("merged commit changes none of the published paths")
-        return Landing("stated", target)
-    if git_ok(history, "merge-base", "--is-ancestor", commit, target):
+        return _stated_landing(receipt, merged_as, target)
+    if _is_ancestor(history, commit, target):
         return Landing("commit", target)
-    if optional_git_text(history, "cherry", target, commit, receipt.base_commit) == f"- {commit}":
+    if _same_patches(history, target, commit, receipt.base_commit):
         return Landing("equivalent", target)
     if _same_content(history, target, commit, receipt.changed_paths):
         return Landing("content", target)
+    if git_text(history, "rev-parse", "--is-shallow-repository") == "true":
+        raise PublishGitError("the clone is shallow, so its history may hide the commit")
     return None
+
+
+def has_landed(receipt: PublishReceipt) -> bool:
+    """Whether any commit made for the receipt is on the target; raises when Git cannot tell."""
+    if receipt.outcome != "changed":
+        return False
+    commit = receipt.commit or find_prepared_commit(receipt)
+    if commit is None:
+        commit = _ref_commit(_history(receipt), receipt.branch)
+        if commit == receipt.base_commit:
+            return False
+        if commit is None:
+            raise PublishGitError("the branch is gone, so a commit on it may have landed")
+    return find_landing(receipt, commit) is not None
 
 
 def can_abandon(receipt: PublishReceipt) -> bool:

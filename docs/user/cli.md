@@ -386,9 +386,9 @@ rl harvests worktree commit "$receipt" --report "$private/report.txt"
 | Command | Does |
 |---|---|
 | `begin` | Claims the harvests that belong to the repository, oldest first, up to 100 items or 128 KiB, and writes them to `--bundle`. Opens the branch in a new worktree (`--create PATH --repo PATH --base REF`) or in a clean one you name (`--worktree PATH`). |
-| `commit RECEIPT --report FILE` | Checks that exactly the reported documentation files changed, checks the added text, and commits with the repository's hooks on. |
+| `commit RECEIPT --report FILE` | Checks that exactly the reported files changed and that they are documentation, checks the added text, and commits with the repository's hooks on. |
 | `settle [RECEIPT]` | Resumes interrupted publications and consumes the harvests of those that have landed. |
-| `release RECEIPT` | Gives the harvests of a rejected or abandoned branch back to the queue. Leaves the branch and worktree alone. |
+| `release RECEIPT` | Gives the harvests of a rejected or abandoned branch back to the queue. Leaves the branch and worktree alone. Refuses when the text has landed, and also when Git cannot tell, unless you state `--not-landed`. |
 
 - **Branch and subject** are yours: `--branch NAME` (default `harvest-docs-<id>`) and
   `--subject TEXT` (default `chore: update docs`). With `--worktree`, `--branch` can also name the
@@ -396,16 +396,24 @@ rl harvests worktree commit "$receipt" --report "$private/report.txt"
 - **Published means landed.** A harvest stays in the queue, and out of other publications, until
   its commit reaches `--target`. The default target is `--base` when that is a branch, else
   origin's default branch. Use `origin/main` as the base when your local `main` can be old.
-- **Fetch before `settle`.** It compares against local refs and names the ref and commit in
-  `target` and `targetCommit`. It recognises merge, rebase and squash. If review changed the text,
-  name the merged commit: `settle RECEIPT --merged-as COMMIT`, with the full ID.
+- **Fetch before `settle` and before `release`.** They compare against local refs, and with an old
+  one a merged branch looks open. `settle` names the ref and commit in `target` and
+  `targetCommit`. It recognises merge, rebase and squash. If review changed the text in a squash,
+  name the merged commit: `settle RECEIPT --merged-as COMMIT`, with the full ID. `rl` cannot see
+  whether that commit carries the knowledge, so you vouch for it. After the target branch was
+  renamed, name the new one: `settle RECEIPT --target BRANCH`.
+- **Documentation only:** Markdown, reStructuredText and AsciiDoc files under `docs`, `doc` or
+  `documentation`, and `README`, `CHANGELOG`, `CONTRIBUTING`, `SECURITY` and `SUPPORT` files in the
+  root. Not `AGENTS.md` and its kind, dot files, symlinks, files that are not UTF-8, or files
+  behind a Git filter such as LFS. A commit adds at most 256 KiB.
 - **Extra checks.** `--check COMMAND` (repeatable) gets each text on stdin and accepts it with
-  exit 0; use absolute paths in its arguments. It runs at `begin` on every harvest and at `commit`
+  exit 0; use absolute paths in its arguments. It inherits your whole environment, tokens
+  included. It runs at `begin` on the subject, the branch name and every harvest, and at `commit`
   on the added text, next to the built-in secret patterns. A command that is missing, crashes or
   takes more than two minutes blocks too. Only added lines are checked, so a secret split over a
   new and an existing line can be missed.
-- **Archive the sessions yourself.** `settle` reports a harvest as `blocked` while its session is
-  not archived, and does not archive it.
+- **Archive the sessions yourself.** `settle` reports a publication as `blocked` while a session
+  behind it is still live, and does not archive it.
 
 The output is always [JSON](../tech/json-contract.md#harvest-worktree-json-version-1). A refusal
 is a document with a `code` and exit 0.

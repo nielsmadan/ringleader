@@ -16,7 +16,6 @@ from ..publish_state import (
     ReceiptProblem,
     list_receipts,
     load_receipt,
-    release_worktree_receipt,
 )
 from ..publish_worktree import (
     BeginRequest,
@@ -25,6 +24,7 @@ from ..publish_worktree import (
     WorktreeRefused,
     begin,
     commit,
+    release,
     settle,
 )
 from . import default_registry
@@ -109,6 +109,7 @@ def _settlement(item: Settlement) -> dict[str, Any]:
         "targetCommit": item.target_commit,
         "landedAs": item.landing.how if item.landing else None,
         "liveSessions": list(item.live_sessions),
+        "changedHarvests": list(item.changed),
         "publication": _publication(item.receipt),
     }
 
@@ -223,13 +224,24 @@ def _cmd_settle(argv: list[str]) -> int:
         metavar="COMMIT",
         help="with a receipt: the commit on the target that carries the reviewed text",
     )
+    ap.add_argument(
+        "--target", help="with a receipt: the branch to compare with from now on, after a rename"
+    )
     ap.add_argument("--registry", type=Path, default=default_registry())
     args = ap.parse_args(argv)
-    if args.merged_as and not args.receipt_id:
-        ap.error("--merged-as needs a receipt")
+    if (args.merged_as or args.target) and not args.receipt_id:
+        ap.error("--merged-as and --target need a receipt")
 
     def work() -> dict[str, Any]:
-        settled = settle(str(args.registry), receipt_id=args.receipt_id, merged_as=args.merged_as)
+        try:
+            settled = settle(
+                str(args.registry),
+                receipt_id=args.receipt_id,
+                merged_as=args.merged_as,
+                target=args.target,
+            )
+        except WorktreeRefused as error:
+            return _refusal("settle", error, _publication(load_receipt(args.receipt_id)))
         return _document(
             "settle",
             results=[_settlement(item) for item in settled],
@@ -245,10 +257,18 @@ def _cmd_release(argv: list[str]) -> int:
         "Give the harvests of a rejected, abandoned or dead publication back to the queue.",
     )
     ap.add_argument("receipt_id")
+    ap.add_argument(
+        "--not-landed",
+        action="store_true",
+        help="you state that the text is not on the target; needed only when Git cannot tell",
+    )
     args = ap.parse_args(argv)
 
     def work() -> dict[str, Any]:
-        receipt = release_worktree_receipt(args.receipt_id)
+        try:
+            receipt = release(args.receipt_id, not_landed=args.not_landed)
+        except WorktreeRefused as error:
+            return _refusal("release", error, _publication(load_receipt(args.receipt_id)))
         return _document("release", status="released", publication=_publication(receipt))
 
     return contract_io.run_json(work)

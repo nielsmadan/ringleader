@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from ringleader import harvests, publish_state, publish_worktree, registry
+from ringleader import harvests, publish_git, publish_state, publish_worktree, registry
 from ringleader.commands.harvests import cmd_harvests
 
 from publish_worktree_helpers import (
     GIT_ENV,
+    REMOTE,
     Killed,
     World,
     build_repository,
@@ -145,10 +147,9 @@ def test_a_landed_publication_cannot_be_released_and_published_again(world):
     publication = world.published()
     world.merge(publication["branch"])
 
-    code, doc = world.run("release", publication["receiptId"])
+    refused = world.ok("release", publication["receiptId"], "--not-landed")
 
-    assert (code, doc["kind"]) == (1, "error")
-    assert doc["message"] == "publication has landed on its target; settle it"
+    assert (refused["status"], refused["code"]) == ("refused", "landed")
     assert world.settle()[0]["status"] == "published"
 
 
@@ -296,20 +297,230 @@ def test_a_removed_worktree_inside_the_checkout_never_falls_through_to_it(world)
     assert fingerprint(world.main) == before
 
 
-def test_a_vanished_repository_blocks_settling_but_not_the_release(world):
-    item = write_harvest()
+def _only_released_on_the_callers_word(world: World, receipt_id: str) -> None:
+    pending = queue()
+    assert world.settle()[0]["status"] == "blocked"
+    refused = world.ok("release", receipt_id)
+    assert (refused["status"], refused["code"]) == ("refused", "landing-unknown")
+    assert len(publish_state.list_receipts()[0]) == 1
+    assert world.ok("release", receipt_id, "--not-landed")["status"] == "released"
+    assert queue() == pending
+
+
+def test_a_vanished_repository_does_not_count_as_a_rejection(world):
+    write_harvest()
     publication = world.published()
     shutil.rmtree(world.main)
-    (blocked,) = world.settle()
-    assert (blocked["status"], blocked["message"]) == (
+    _only_released_on_the_callers_word(world, publication["receiptId"])
+
+
+def _drop_branch(world: World, branch: str) -> None:
+    git(world.main, "worktree", "remove", "--force", str(world.tree))
+    git(world.main, "branch", "-qD", branch)
+
+
+def _collect_garbage(world: World) -> None:
+    git(world.main, "reflog", "expire", "--expire=now", "--all")
+    git(world.main, "gc", "-q", "--prune=now")
+
+
+def test_a_squashed_commit_that_git_deleted_does_not_count_as_a_rejection(world):
+    write_harvest()
+    publication = world.published()
+    squash(world, publication["branch"])
+    _drop_branch(world, publication["branch"])
+    _collect_garbage(world)
+    _only_released_on_the_callers_word(world, publication["receiptId"])
+
+
+def test_the_merged_commit_can_be_named_after_git_deleted_the_original(world):
+    write_harvest()
+    publication = world.published()
+    merged = squash(world, publication["branch"])
+    _drop_branch(world, publication["branch"])
+    _collect_garbage(world)
+    (landed,) = world.settle(publication["receiptId"], "--merged-as", merged)
+    assert (landed["status"], landed["landedAs"]) == ("published", "stated")
+    assert queue() == set()
+
+
+@pytest.mark.parametrize("command", ("merge-base", "cherry", "ls-tree"))
+def test_a_failing_git_does_not_count_as_a_rejection(world, monkeypatch, command):
+    write_harvest()
+    publication = world.published()
+    real = publish_git._run
+
+    def broken(checkout: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+        failed = subprocess.CompletedProcess(args, 128, b"", b"fatal")
+        return failed if args[0] == command else real(checkout, *args)
+
+    monkeypatch.setattr(publish_git, "_run", broken)
+    _only_released_on_the_callers_word(world, publication["receiptId"])
+
+
+def test_a_shallow_clone_does_not_count_as_a_rejection(world):
+    write_harvest()
+    publication = world.published()
+    head = git(world.main, "rev-parse", "main")
+    (world.main / ".git" / "shallow").write_text(f"{head}\n")
+    _only_released_on_the_callers_word(world, publication["receiptId"])
+
+
+def test_a_renamed_target_can_be_named(world):
+    write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+    git(world.main, "branch", "-m", "main", "trunk")
+
+    assert world.settle()[0]["status"] == "blocked"
+    assert world.ok("release", receipt_id)["code"] == "landing-unknown"
+    own = world.ok("settle", receipt_id, "--target", publication["branch"])
+    assert (own["status"], own["code"]) == ("refused", "unknown-target")
+    (landed,) = world.settle(receipt_id, "--target", "trunk")
+
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert landed["publication"]["target"] == "refs/heads/trunk"
+    assert queue() == set()
+
+
+@pytest.mark.parametrize("older", (0, 1))
+def test_a_commit_from_before_the_publication_cannot_be_the_merged_one(world, older):
+    item = write_harvest()
+    for text in ("before\none\n", "before\ntwo\n"):
+        (world.main / "README.md").write_text(text)
+        git(world.main, "commit", "-qam", "earlier")
+    publication = world.published()
+    early = git(world.main, "rev-parse", f"main~{older}")
+    (refused,) = world.settle(publication["receiptId"], "--merged-as", early)
+    assert (refused["status"], refused["message"]) == (
         "blocked",
-        "target ref is missing: refs/heads/main",
+        "merged commit is older than the publication",
     )
-    world.ok("release", publication["receiptId"])
     assert queue() == {item.harvest_id}
 
 
-def _live_session(world: World, item: harvests.Harvest) -> Path:
+@pytest.mark.parametrize("change", ("edit", "damage", "delete"))
+def test_a_changed_harvest_does_not_hold_up_the_others(world, change):
+    changed, _other = write_harvest("s1"), write_harvest("s2", "cache")
+    publication = world.published()
+    world.merge(publication["branch"])
+    if change == "edit":
+        changed.path.write_text(changed.path.read_text() + "\nmore\n")
+    elif change == "damage":
+        changed.path.write_text("no metadata")
+    else:
+        changed.path.unlink()
+    assert world.ok("release", publication["receiptId"])["code"] == "landed"
+
+    (landed,) = world.settle()
+
+    left = [] if change == "delete" else [changed.harvest_id]
+    assert (landed["status"], landed["changedHarvests"]) == ("published", left)
+    assert [path.name for path in harvests.harvests_dir().rglob("*.md")] == (
+        [changed.path.name] if left else []
+    )
+    assert publish_state.list_receipts() == ((), ())
+
+
+def test_an_unreadable_harvest_file_is_not_taken_for_a_changed_one(world, monkeypatch):
+    item = write_harvest()
+    publication = world.published()
+    world.merge(publication["branch"])
+    real = harvests.load_harvest_path
+
+    def broken(path: Path) -> harvests.Harvest:
+        raise OSError("input/output error")
+
+    monkeypatch.setattr(harvests, "load_harvest_path", broken)
+    assert world.settle()[0]["status"] == "blocked"
+    monkeypatch.setattr(harvests, "load_harvest_path", real)
+    assert queue() == {item.harvest_id}
+    assert world.settle()[0]["status"] == "published"
+
+
+def test_a_harvest_edited_during_review_stays_claimed(world):
+    item = write_harvest()
+    world.published()
+    item.path.write_text(item.path.read_text() + "\nmore\n")
+    again = world.begin("--create", str(world.root / "again"))
+    assert (again["status"], [row["code"] for row in again["retained"]]) == ("empty", ["claimed"])
+    token = harvests.load_harvest_path(item.path).token
+    base = git(world.main, "rev-parse", "main")
+    code = cmd_harvests(
+        [
+            *("begin", "--repo-key", REMOTE, "--checkout", str(world.main), "--branch"),
+            *("refs/heads/main", "--base", base, "--bundle", str(world.root / "private" / "b2.md")),
+            *("--registry", str(world.registry), "--item", token),
+        ]
+    )
+    assert code == 1
+    assert "item is already claimed" in world.capsys.readouterr().err
+
+
+def test_a_commit_merged_before_it_was_recorded_is_consumed(world, monkeypatch):
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit()
+    restore = _killed_at(monkeypatch, publish_worktree, "record_commit")
+    with pytest.raises(Killed):
+        world.commit(publication["receiptId"])
+    restore()
+    world.merge(publication["branch"])
+    _drop_branch(world, publication["branch"])
+
+    (landed,) = world.settle()
+
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert queue() == set()
+
+
+def test_an_unrecorded_commit_without_its_branch_needs_the_callers_word(world, monkeypatch):
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit()
+    restore = _killed_at(monkeypatch, publish_worktree, "record_commit")
+    with pytest.raises(Killed):
+        world.commit(publication["receiptId"])
+    restore()
+    merged = squash(world, publication["branch"])
+    _drop_branch(world, publication["branch"])
+
+    assert world.settle()[0]["status"] == "blocked"
+    assert world.ok("release", publication["receiptId"])["code"] == "landing-unknown"
+    (landed,) = world.settle(publication["receiptId"], "--merged-as", merged)
+    assert (landed["status"], landed["landedAs"]) == ("published", "stated")
+    assert queue() == set()
+
+
+def test_an_unchecked_commit_that_landed_is_not_given_back(world):
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit()
+    hook = world.main / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\necho more >> README.md; git add README.md\n")
+    hook.chmod(0o755)
+    assert world.commit(publication["receiptId"])["code"] == "commit-altered"
+    hook.unlink()
+    world.merge(publication["branch"])
+
+    assert world.settle()[0]["status"] == "blocked"
+    assert world.ok("release", publication["receiptId"])["code"] == "landed"
+    tip = git(world.main, "rev-parse", publication["branch"])
+    assert world.settle(publication["receiptId"], "--merged-as", tip)[0]["status"] == "published"
+
+
+def test_a_landed_text_that_was_reverted_stays_published(world):
+    write_harvest()
+    publication = world.published()
+    world.merge(publication["branch"])
+    git(world.main, "revert", "--no-edit", "-m", "1", "HEAD")
+    assert world.settle()[0]["status"] == "published"
+    assert queue() == set()
+
+
+def _live_session(world: World, item: harvests.Harvest, decision: str) -> Path:
     transcript = world.root / "s1.jsonl"
     transcript.write_text('{"type":"user","message":{"content":"hi"}}\n')
     reg = registry.empty_registry()
@@ -319,7 +530,7 @@ def _live_session(world: World, item: harvests.Harvest) -> Path:
             "file": str(transcript),
             "project": "/gone/repo",
             "gitProjectLabel": "repo",
-            "decision": "harvested",
+            "decision": decision,
             "harvestPath": [str(item.path)],
         }
     ]
@@ -334,7 +545,8 @@ def _without_paths(record: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def test_no_step_touches_a_session(world, monkeypatch):
+@pytest.mark.parametrize("decision", ("harvested", "finished"))
+def test_no_step_touches_a_session(world, monkeypatch, decision):
     def refuse(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("a publication reached a session or started a scan")
 
@@ -346,7 +558,7 @@ def test_no_step_touches_a_session(world, monkeypatch):
     ):
         monkeypatch.setattr(target, refuse)
     item = write_harvest()
-    transcript = _live_session(world, item)
+    transcript = _live_session(world, item, decision)
     seen = (transcript.read_bytes(), transcript.stat().st_mtime_ns, transcript.stat().st_atime_ns)
     before = registry.load_registry(world.registry)["threads"]
     publication = world.published()
@@ -410,6 +622,7 @@ def test_the_documents_keep_their_keys(world):
         "targetCommit",
         "landedAs",
         "liveSessions",
+        "changedHarvests",
         "publication",
     }
     assert [doc["kind"] for doc in (begun, done, settled, released)] == [

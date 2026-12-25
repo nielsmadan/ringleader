@@ -19,11 +19,21 @@ target is a branch recorded at the start, by default the branch the work was bas
   the target has a commit with the same patch, or when the published files are identical there.
   Each of the three survives the removal of the worktree, and the last two cover rebase and
   squash merges.
-- A merge that review changed cannot be recognised. The caller names the merged commit, and `rl`
-  verifies that it is on the target and changes a published file.
+- A squash or rebase whose text review changed cannot be recognised. The caller names the merged
+  commit. `rl` verifies that it is on the target, is not part of the publication's base and
+  changes a published file. It cannot verify that the commit carries the knowledge: an unrelated
+  later commit to the same file passes, so the caller vouches for it.
+- **Landed once is landed.** A commit that was merged and later reverted counts, and so does a
+  merge commit from whose branch a reviewer removed the text first: people saw the text and
+  decided. The same rule covers a target that gained and lost an identical patch after the base.
 - `rl harvests worktree release` ends a rejected or abandoned publication and returns the
   harvests to the queue. It refuses a publication that has landed.
-- `rl` reads local refs and never fetches, so the caller decides how fresh the answer is.
+- **"Cannot tell" is never "not landed".** When the target ref, the branch or the commit is gone,
+  the clone is shallow or Git fails, `settle` reports `blocked` and `release` refuses until the
+  caller states `--not-landed`.
+- A harvest that changed during the review goes back to the queue when the others are consumed.
+- `rl` reads local refs and never fetches, so the caller decides how fresh the answer is, for
+  `release` as much as for `settle`.
 
 ## Alternatives considered
 
@@ -38,6 +48,8 @@ target is a branch recorded at the start, by default the branch the work was bas
 
 - The queue holds harvests for as long as their branch is open, and pending counts include them.
 - A caller has to run `settle` now and then, and has to say when a branch was rejected.
+- Patches are compared as `git cherry` does, which ignores white space. A publication that only
+  deletes text counts as landed when the target no longer has that file, even if it was moved.
 - Reviewers who reject the knowledge itself get it proposed again after a release, until someone
   accepts a no-change outcome for it.
 - `rl` versions before this one cannot read a worktree receipt and stop publishing until it is

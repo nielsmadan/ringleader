@@ -33,13 +33,20 @@ The caller fetches first, because `settle` reads local refs only. For each resul
 
 If the caller says that a branch was merged with changes made in review, pass the commit on the
 target that carries the text: `rl harvests worktree settle "$receipt_id" --merged-as "$commit"`.
+If the caller says that the target branch was renamed, pass its new name with `--target`.
 If the caller says that a branch was rejected or abandoned, run
-`rl harvests worktree release "$receipt_id"`. Never conclude either yourself.
+`rl harvests worktree release "$receipt_id"`. Never conclude any of these yourself.
+
+`release` refuses with `landed` when the text is on the target: settle it instead. It refuses with
+`landing-unknown` when Git cannot tell. Add `--not-landed` only if the caller states that the text
+did not reach the target; otherwise report the code and leave the receipt.
+
+Report `changedHarvests`: those harvests were edited meanwhile and are pending again.
 
 ## 2. Begin
 
 Make one private `mktemp -d` directory outside every checkout for the bundle and the report, and
-remove it on every exit. Then either have a worktree made, or name an existing clean one:
+remove it on every exit. The bundle has to be a new file. Then either have a worktree made, or name an existing clean one:
 
 ```sh
 rl harvests worktree begin --create "$new_path" --repo "$checkout" --base origin/main \
@@ -62,9 +69,10 @@ exact `--item` tokens.
 Read the bundle and decide what belongs in the repository's living documentation. Keep what is
 durable and not already covered, in the place where a reader would look for it, in the style of
 that document. Leave out personal details, credentials, and anything about the session itself.
-Eligible paths are files under `docs`, `doc` or `documentation`, and files whose name starts with
-`readme`, `changelog`, `contributing`, `security` or `support`. `AGENTS.md` and `CLAUDE.md` are
-not eligible. Do not use the `doc` adapter unless it can run without questions.
+Eligible are Markdown, reStructuredText and AsciiDoc files under `docs`, `doc` or `documentation`,
+and files in the root whose name starts with `readme`, `changelog`, `contributing`, `security` or
+`support` in those formats, as `.txt`, or without a suffix. Agent instruction files such as
+`AGENTS.md` and `CLAUDE.md`, names that start with a dot, and symlinks are not eligible. Do not use the `doc` adapter unless it can run without questions.
 
 Write every changed path to the report, relative to the worktree, one per line. A rename needs
 both paths.
@@ -87,6 +95,8 @@ rl harvests worktree commit "$receipt_id" --report "$private/report.txt"
 - `refused` with `bad-report`: correct the report or undo the stray edit, then retry once.
 - `refused` with `secret-found` or `check-refused`: `paths` names the file. Rewrite that passage
   without the value and retry once. Do not disguise the value.
+- `refused` with `commit-altered`: a hook changed the commit, so unchecked text is on the branch.
+  Tell the caller not to push it, `release` the receipt and report the code.
 - Any other refusal, or a second one: `release` the receipt and report the code.
 
 After an interruption, run the same `commit` again. It never makes a second commit.

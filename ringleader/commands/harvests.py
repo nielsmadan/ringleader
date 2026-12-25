@@ -229,7 +229,7 @@ def _cmd_list(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     rows = store.pending_snapshot(args.registry).items
     in_review = {
-        item.token: receipt.branch.removeprefix("refs/heads/")
+        item.harvest_id: receipt.branch.removeprefix("refs/heads/")
         for receipt in list_receipts()[0]
         if receipt.state == "committed"
         for item in receipt.items
@@ -260,7 +260,7 @@ def _cmd_list(argv: list[str]) -> int:
         preview = " ".join(h.content.split())[:80]
         print(f"{h.name or h.origin_id}  [{h.repo_url or h.folder_path or '?'}]")
         print(f"  {h.folder_path or ''}  — {preview}")
-        if branch := in_review.get(h.token):
+        if branch := in_review.get(h.harvest_id):
             print(f"  waiting for branch {branch} to land")
     print(f"\n{len(rows)} harvest(s)")
     return 0

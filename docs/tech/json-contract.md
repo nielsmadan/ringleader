@@ -596,8 +596,8 @@ rl harvests worktree begin   (--worktree PATH | --create PATH --repo PATH --base
                              [--branch NAME] [--subject TEXT] [--target REF] [--item TOKEN]...
                              [--check COMMAND]... [--registry PATH]
 rl harvests worktree commit  RECEIPT --report FILE
-rl harvests worktree settle  [RECEIPT [--merged-as COMMIT]] [--registry PATH]
-rl harvests worktree release RECEIPT
+rl harvests worktree settle  [RECEIPT [--merged-as COMMIT] [--target REF]] [--registry PATH]
+rl harvests worktree release RECEIPT [--not-landed]
 ```
 
 | `kind` | Other keys |
@@ -607,8 +607,8 @@ rl harvests worktree release RECEIPT
 | `harvest-worktree-settle` | `results`, `problems` |
 | `harvest-worktree-release` | `status` (`released`), `publication` |
 
-A refused `begin` or `commit` has `status: "refused"`, `code`, `message`, `paths` and
-`publication` (null for `begin`) instead. `publication` is null when `begin` was `empty`.
+A refusal has `status: "refused"`, `code`, `message`, `paths` and `publication` (null for `begin`)
+instead. `publication` is null when `begin` was `empty`.
 
 - **`publication`**: `receiptId`, `state`, `outcome`, `createdAt`, `repository` (`key`, `path` of
   the main checkout, `gitDir`), `worktree`, `worktreeExists`, `branch` (short name),
@@ -621,13 +621,19 @@ A refused `begin` or `commit` has `status: "refused"`, `code`, `message`, `paths
   be read.
 - **`results`**: `status` (`published`, `open`, `unfinished`, `blocked`), `message`,
   `targetCommit` (what `publication.target` named at the comparison), `landedAs` (`commit`,
-  `equivalent`, `content`, `stated` or null), `liveSessions` and `publication`.
+  `equivalent`, `content`, `stated` or null), `liveSessions`, `changedHarvests` (IDs that changed
+  since `begin` and went back to the queue instead of being consumed) and `publication`.
 - **Refusal codes of `begin`**: `not-a-worktree`, `main-checkout`, `dirty-worktree`,
   `operation-in-progress`, `worktree-busy`, `path-exists`, `path-in-checkout`, `bad-branch`,
   `branch-exists`, `unknown-base`, `unknown-target`, `base-not-in-target`, `bundle-in-checkout`,
-  `recovery-required`, `state-changed`, `git-failed`, `check-failed`.
+  `bundle-exists`, `recovery-required`, `state-changed`, `git-failed`, and `secret-found`,
+  `check-refused` or `check-failed` for the subject and branch name.
 - **Refusal codes of `commit`**: `worktree-missing`, `worktree-changed`, `bad-report`,
-  `secret-found`, `check-refused`, `check-failed`, `commit-failed`, `commit-altered`.
+  `not-text`, `filtered-path`, `too-large`, `secret-found`, `check-refused`, `check-failed`,
+  `commit-failed`, `commit-altered`.
+- **Refusal codes of `settle` with `--target`**: `unknown-target`.
+- **Refusal codes of `release`**: `landed`, and `landing-unknown` when Git cannot tell and
+  `--not-landed` was not given.
 
 A document never contains harvest text, matched text, or the arguments of a check.
 `rl harvests recover --json` lists worktree receipts too, with a `worktree` object.

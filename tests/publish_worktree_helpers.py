@@ -69,6 +69,7 @@ class World:
         return doc
 
     def begin(self, *extra: str) -> dict[str, Any]:
+        self.bundle.unlink(missing_ok=True)
         return self.ok(
             *("begin", "--create", str(self.tree), "--repo", str(self.main), "--base", "main"),
             *("--bundle", str(self.bundle), "--registry", str(self.registry), *extra),

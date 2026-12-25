@@ -124,33 +124,62 @@ begun -> prepared -> committed -> finishing -> (removed)
 |---|---|---|
 | after the claim | `begun`; worktree and branch may be missing | `release`, then begin again |
 | before or while Git commits | `begun` or `prepared`, no commit | `commit` again, or `release` |
-| after Git committed | `prepared`, the commit on the branch | `commit` or `settle` finds it by parent, tree and subject and records it |
+| after Git committed | `prepared`, the commit on the branch | `commit` or `settle` finds it by parent, tree and message, as the branch's tip or on the target, and records it |
+| the same, and the branch was squashed and deleted | `prepared`, nothing to find | `settle --merged-as`, or `release --not-landed` |
 | while harvests are consumed | `finishing` | `settle` resumes; items already removed are skipped |
 
 - **The claim comes before the worktree.** A crash between the two leaves a receipt that `settle`
   reports. The other order would leave a worktree that nothing knows about.
-- **The branch holds one commit.** `begin` refuses a base that is not contained in the target.
+- **The branch holds one commit.** `begin` refuses a base that is not contained in the target, and
+  `commit` accepts only a branch whose tip is the checked commit with exactly the given message.
+  A hook that adds a line to the message or makes a commit of its own ends in `commit-altered`.
+- **`begin` cleans up only what it made.** It removes the worktree and branch when its own
+  `git worktree add` succeeded and a later step failed. If the command failed, the path or branch
+  may be another process's, and both stay.
+- **The bundle is a new file.** An existing file is never overwritten.
 - **The main checkout is refused as a worktree,** and `rl` runs no command in it that refreshes
   its index. Git's location variables, which a Git hook sets, are dropped first. A new worktree
-  inside a checkout has to be ignored there.
+  inside a checkout, of any repository, has to be ignored there. Git answers whether a path is
+  inside one, so letter case and separate Git directories do not matter. The local branch with
+  the target's name is refused as a branch to commit on.
+- **Only prose is committed.** In a checkout the user sees the commit; here a pushed branch can
+  start a changed workflow. `publish_git.is_document` allows Markdown, reStructuredText and
+  AsciiDoc files under `docs`, `doc` or `documentation`, and in the root the usual names
+  (`README`, `CHANGELOG`, `CONTRIBUTING`, `SECURITY`, `SUPPORT`) in those formats, as `.txt` or
+  without a suffix. It refuses names that start with a dot, agent instruction files and symlinks.
 - **A published harvest is a landed one.** `publish_git.find_landing` accepts the commit itself, a
-  commit with the same patch, or identical files at the target, in that order. `consume_publish`
-  calls it under the publish lock. See
+  commit with the same patch, or identical files at the target, in that order. It returns None
+  only when Git showed that none of them is there, and raises when Git cannot tell. `settle`
+  turns that into `blocked`, and `release` needs `--not-landed`. `consume_publish` calls it under
+  the publish lock. See
   [0020](../decisions/0020-count-a-harvest-as-published-when-it-lands.md).
-- **A consumed harvest needs an archived session,** as in a checkout. `settle` reports the live
-  ones as `blocked`. The only change to a session's registry record is that the consumed queue
-  file leaves its `harvestPath`.
+- **The claim is on the harvest, not on its text.** A harvest that is edited while its branch is
+  open stays claimed. When the publication lands, the unchanged harvests are consumed and the
+  edited one returns to the queue, reported in `changedHarvests`.
+- **A consumed harvest needs a session that is archived or gone.** `settle` reports `blocked` for
+  any session that is still live, whatever its decision. A publication in a checkout stops only
+  for a live session marked `harvested` that has no other pending harvest. The only change to a
+  session's registry record is that the consumed queue file leaves its `harvestPath`.
 
 **Checks.** `publish_checks.find_failure` runs the patterns that redact text for compaction, then
 each caller command, without a shell, with the text on stdin. Exit 0 accepts. Another exit refuses
 the text. A command that cannot start, is killed, or runs for more than two minutes counts as
 failed, and both outcomes block. Its output is discarded, because it can quote the secret.
 
-- `begin` checks each harvest's title and body and leaves a refused one out of the bundle, so the
-  report can name it. A check that cannot start stops `begin` before anything is claimed.
+- `begin` first checks the commit subject and branch name. Then it checks each harvest's title and
+  body and leaves a refused one out of the bundle, so the report can name it. A check that cannot
+  start stops `begin` before anything is claimed.
 - `commit` checks what the commit adds: its subject, the names of new files, and in each file the
   lines that were not there before. The text comes from the staged tree, and the commit has to
   have that tree, so a hook that rewrites a file is refused with `commit-altered`.
+- What the checks would misread is refused: a file that is not UTF-8 or holds a NUL (`not-text`),
+  and a path with a Git filter such as LFS, where the commit holds something else than the file
+  (`filtered-path`).
+- The built-in patterns have no time limit of their own, and hostile text can make them slow. The
+  size of the text bounds them: 128 KiB for a harvest, and 256 KiB of added text for a commit
+  (`too-large`).
+- **A caller's command inherits the whole environment,** tokens included, like any program the
+  caller starts.
 - The commands are stored in the receipt. `commit` always runs them and has no flag to skip them.
 - Existing lines are not checked, so an example key in the docs does not block later commits.
   **A secret split over a new line and an existing one can be missed**, and pattern checks miss

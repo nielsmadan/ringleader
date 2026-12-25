@@ -278,7 +278,6 @@ def test_the_callers_check_can_refuse_one_harvest(world):
         (f"before\ntoken {GITHUB_TOKEN}\n", "README.md", None, "secret-found", ["README.md"]),
         ("bluebird\n", "docs/new.md", "'bluebird' in text", "check-refused", ["docs/new.md"]),
         ("fine\n", "docs/bluebird.md", "'bluebird' in text", "check-refused", []),
-        ("fine\n", "docs/new.md", "'chore: update docs' in text", "check-refused", []),
     ),
 )
 def test_a_refused_text_is_not_committed(world, text, path, check, code, paths):
@@ -359,11 +358,31 @@ def test_the_receipt_listing_does_not_show_check_arguments(world):
     assert "hidden-argument" not in listing
 
 
+_NOT_DOCS = "integrator changed a non-documentation path"
+
+
+@pytest.mark.parametrize("path", ("docs/a/guide.rst", "README", "SECURITY.txt", "CHANGELOG.md"))
+def test_documents_can_be_committed(world, path):
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit("text\n", path)
+    assert world.commit(publication["receiptId"])["publication"]["changedPaths"] == [path]
+
+
 @pytest.mark.parametrize(
     ("path", "reported", "message"),
     (
-        ("src/app.py", "src/app.py", "integrator changed a non-documentation path"),
-        ("AGENTS.md", "AGENTS.md", "integrator changed a non-documentation path"),
+        ("src/app.py",) * 2 + (_NOT_DOCS,),
+        ("AGENTS.md",) * 2 + (_NOT_DOCS,),
+        (".github/workflows/security.yml",) * 2 + (_NOT_DOCS,),
+        ("src/security.py",) * 2 + (_NOT_DOCS,),
+        ("prompts/support-agent.md",) * 2 + (_NOT_DOCS,),
+        ("security.sh",) * 2 + (_NOT_DOCS,),
+        ("docs/conf.py",) * 2 + (_NOT_DOCS,),
+        ("docs/requirements.txt",) * 2 + (_NOT_DOCS,),
+        ("docs/.gitattributes",) * 2 + (_NOT_DOCS,),
+        ("docs/.claude/rules.md",) * 2 + (_NOT_DOCS,),
+        ("docs/GEMINI.md",) * 2 + (_NOT_DOCS,),
         ("docs/new.md", "README.md", "integrator report does not match Git status"),
     ),
 )
@@ -377,8 +396,8 @@ def test_only_reported_documentation_is_committed(world, path, reported, message
     assert git(world.tree, "diff", "--cached", "--name-only") == ""
 
 
-def _hook(world: World, body: str) -> None:
-    hook = world.main / ".git" / "hooks" / "pre-commit"
+def _hook(world: World, body: str, name: str = "pre-commit") -> None:
+    hook = world.main / ".git" / "hooks" / name
     hook.parent.mkdir(exist_ok=True)
     hook.write_text(f"#!/bin/sh\n{body}\n")
     hook.chmod(0o755)
@@ -395,11 +414,22 @@ def test_a_hook_that_refuses_leaves_the_publication_retryable(world):
     assert world.commit(publication["receiptId"])["status"] == "committed"
 
 
-def test_a_hook_that_changes_the_text_is_not_taken_for_the_checked_commit(world):
+@pytest.mark.parametrize(
+    ("name", "body"),
+    (
+        ("pre-commit", "echo unchecked >> README.md; git add README.md"),
+        ("commit-msg", 'printf "\\nunchecked\\n" >> "$1"'),
+        (
+            "post-commit",
+            '[ -n "$AGAIN" ] || { echo unchecked >> README.md; AGAIN=1 git commit -qam more; }',
+        ),
+    ),
+)
+def test_a_hook_that_adds_text_is_not_taken_for_the_checked_commit(world, name, body):
     item = write_harvest()
     publication = world.begin()["publication"]
     world.edit()
-    _hook(world, "echo unchecked >> README.md; git add README.md")
+    _hook(world, body, name)
     assert world.commit(publication["receiptId"])["code"] == "commit-altered"
     assert world.settle()[0]["status"] == "unfinished"
     world.ok("release", publication["receiptId"])
@@ -450,6 +480,7 @@ def test_a_damaged_receipt_is_reported_and_stops_new_claims(world):
         ("begin", "--worktree", "x", "--bundle", "b", "--subject", "two\nlines"),
         ("begin", "--worktree", "x", "--bundle", "b", "--check", " "),
         ("settle", "--merged-as", "a" * 40),
+        ("settle", "--target", "main"),
         ("merge",),
     ),
 )
@@ -469,3 +500,179 @@ def test_an_unreadable_harvest_is_reported_and_does_not_stop_the_others(world):
     assert begun["status"] == "begun"
     assert [problem["path"] for problem in begun["problems"]] == [str(broken)]
     assert broken.exists()
+
+
+def _refs(world: World) -> list[str]:
+    return git(world.main, "for-each-ref", "--format=%(refname)").splitlines()
+
+
+def _during_the_harvest_check(world: World, action: str) -> str:
+    return _checker(
+        world,
+        f"import pathlib, subprocess\nif 'retry twice' in text:\n    {action}",
+    )
+
+
+def _add_worktree(world: World, branch: str, path: Path) -> str:
+    add = ["git", "-C", str(world.main), "worktree", "add", "-q", "-b", branch, str(path)]
+    return f"subprocess.run({add})"
+
+
+def test_a_branch_made_by_someone_else_meanwhile_is_left_alone(world):
+    item = write_harvest()
+    theirs = world.root / "theirs"
+    check = _during_the_harvest_check(world, _add_worktree(world, "docs-x", theirs))
+    refused = world.begin("--branch", "docs-x", "--check", check)
+    assert (refused["status"], refused["code"]) == ("refused", "git-failed")
+    assert git(theirs, "rev-parse", "docs-x") == git(world.main, "rev-parse", "main")
+    assert queue() == {item.harvest_id}
+    assert publish_state.list_receipts()[0] == ()
+
+
+@pytest.mark.parametrize("branch", ("theirs", "docs-x"))
+def test_a_worktree_made_by_someone_else_meanwhile_is_left_alone(world, branch):
+    write_harvest()
+    (world.main / ".git" / "info" / "exclude").write_text(".env\n")
+    env = world.tree / ".env"
+    made = _add_worktree(world, branch, world.tree)
+    check = _during_the_harvest_check(
+        world, f"{made}; pathlib.Path({str(env)!r}).write_text('local')"
+    )
+    refused = world.begin("--branch", "docs-x", "--check", check)
+    assert refused["code"] == "git-failed"
+    assert str(world.tree) in refused["message"]
+    assert env.read_text() == "local"
+    assert f"refs/heads/{branch}" in _refs(world)
+
+
+def test_a_failed_begin_removes_the_worktree_and_branch_it_made(world):
+    write_harvest()
+    _hook(world, '[ -n "$AGAIN" ] || AGAIN=1 git switch -q --detach', "post-checkout")
+    assert world.begin("--branch", "docs-x")["code"] == "git-failed"
+    assert not world.tree.exists()
+    assert not world.bundle.exists()
+    assert _refs(world) == ["refs/heads/main"]
+    assert publish_state.list_receipts()[0] == ()
+
+
+def test_a_failed_begin_keeps_a_worktree_that_a_hook_wrote_into(world):
+    write_harvest()
+    _hook(world, "echo stray > README.md", "post-checkout")
+    refused = world.begin("--branch", "docs-x")
+    assert (refused["code"], str(world.tree) in refused["message"]) == ("git-failed", True)
+    assert (world.tree / "README.md").read_text() == "stray\n"
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    (
+        (f"token {GITHUB_TOKEN}\n".encode("utf-16"), "not-text"),
+        (b"caf\xe9 " + GITHUB_TOKEN.encode(), "not-text"),
+        (b"text\0" + GITHUB_TOKEN.encode(), "not-text"),
+        (b"\xef\xbb\xbf" + GITHUB_TOKEN.encode(), "secret-found"),
+        (b"word\n" * 40_000, None),
+        (b"".join(b"line %d of a long file\n" % n for n in range(12_000)), "too-large"),
+    ),
+)
+def test_text_that_the_checks_cannot_read_is_refused(world, data, code):
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit("", "docs/new.md")
+    (world.tree / "docs/new.md").write_bytes(data)
+    assert world.commit(publication["receiptId"]).get("code") == code
+
+
+def test_a_file_behind_a_git_filter_is_refused(world):
+    (world.main / ".gitattributes").write_text("docs/*.md filter=pointer\n")
+    git(world.main, "add", ".gitattributes")
+    git(world.main, "commit", "-qm", "attributes")
+    git(world.main, "config", "filter.pointer.clean", "shasum")
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit(f"{GITHUB_TOKEN}\n", "docs/new.md")
+    refused = world.commit(publication["receiptId"])
+    assert (refused["code"], refused["paths"]) == ("filtered-path", ["docs/new.md"])
+
+
+def test_a_symlink_is_not_a_document(world):
+    write_harvest()
+    publication = world.begin()["publication"]
+    (world.tree / "docs").mkdir()
+    (world.tree / "docs" / "link.md").symlink_to("../README.md")
+    world.report.write_text("docs/link.md\n")
+    refused = world.commit(publication["receiptId"])
+    assert (refused["code"], refused["message"]) == ("bad-report", "not a regular file")
+
+
+@pytest.mark.parametrize("by_git", (False, True))
+def test_a_renamed_document_is_committed(world, by_git):
+    write_harvest()
+    publication = world.begin()["publication"]
+    (world.tree / "docs").mkdir()
+    if by_git:
+        git(world.tree, "mv", "README.md", "docs/guide.md")
+    else:
+        (world.tree / "README.md").rename(world.tree / "docs" / "guide.md")
+    world.report.write_text("README.md\ndocs/guide.md\n")
+    done = world.commit(publication["receiptId"])["publication"]
+    assert git(world.main, "ls-tree", "-r", "--name-only", done["branch"]) == "docs/guide.md"
+
+
+@pytest.mark.parametrize(
+    "arguments", (("--subject", f"docs {GITHUB_TOKEN}"), ("--branch", f"docs/{GITHUB_TOKEN}"))
+)
+def test_a_secret_in_the_subject_or_branch_stops_begin(world, arguments):
+    write_harvest()
+    refused = world.begin(*arguments)
+    assert (refused["status"], refused["code"]) == ("refused", "secret-found")
+    assert GITHUB_TOKEN not in json.dumps(refused)
+    assert publish_state.list_receipts()[0] == ()
+
+
+def test_an_existing_bundle_file_is_never_overwritten(world):
+    write_harvest()
+    mine = world.root / "private" / "mine.md"
+    mine.write_text("mine")
+    assert world.begin("--bundle", str(mine))["code"] == "bundle-exists"
+    assert mine.read_text() == "mine"
+
+
+def test_a_bundle_that_appears_during_begin_is_not_overwritten(world):
+    write_harvest()
+    check = _during_the_harvest_check(world, f"open({str(world.bundle)!r}, 'w').write('mine')")
+    assert world.begin("--check", check)["code"] == "bundle-exists"
+    assert world.bundle.read_text() == "mine"
+    assert publish_state.list_receipts()[0] == ()
+
+
+@pytest.mark.parametrize("where", ("case", "separate", "unrelated"))
+def test_paths_inside_any_checkout_are_recognised(world, where):
+    write_harvest()
+    source = world.main
+    if where == "case":
+        checkout = world.main.with_name("MAIN")
+        if not checkout.exists():
+            pytest.skip("the file system tells upper and lower case apart")
+    else:
+        checkout = world.root / "elsewhere"
+        checkout.mkdir()
+        git(checkout, "init", "-q", "--separate-git-dir", str(world.root / "gitdir"))
+        if where == "separate":
+            git(checkout, "remote", "add", "origin", f"https://{REMOTE}.git")
+            git(checkout, "fetch", "-q", str(world.main), "main:main", "--update-head-ok")
+            git(checkout, "reset", "-q", "--hard", "main")
+            source = checkout
+    inside = world.begin("--repo", str(source), "--create", str(checkout / "tree"))
+    assert inside["code"] == "path-in-checkout"
+    bundle = world.begin("--repo", str(source), "--bundle", str(checkout / "bundle.md"))
+    assert bundle["code"] == "bundle-in-checkout"
+    assert not (checkout / "tree").exists()
+
+
+def test_the_local_namesake_of_the_target_is_not_a_fresh_branch(world):
+    write_harvest()
+    git(world.main, "update-ref", "refs/remotes/origin/main", "main")
+    git(world.main, "switch", "-qc", "work")
+    git(world.main, "worktree", "add", "-q", str(world.tree), "main")
+    refused = _begin_named(world, "--branch", "main", "--target", "origin/main")
+    assert (refused["status"], refused["code"]) == ("refused", "bad-branch")
