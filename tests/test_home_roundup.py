@@ -149,7 +149,9 @@ async def test_the_plan_reuses_the_fresh_scan_and_excludes_the_prune_candidate(t
         assert [item.identity for item in plan.prune_items] == [("claude-code", CANDIDATE)]
         assert len(plan.enrich_all_ids) == 29
         assert ("claude-code", CANDIDATE) not in plan.enrich_all_ids
-        assert "delete 1 tiny session older than 7 days (prune)" in screen_text(app)
+        await until(
+            pilot, lambda: "delete 1 tiny session older than 7 days (prune)" in screen_text(app)
+        )
 
 
 async def test_enter_offers_the_four_enrich_choices(tmp_path):
@@ -159,13 +161,15 @@ async def test_enter_offers_the_four_enrich_choices(tmp_path):
         await _open_plan(app, pilot)
         await pilot.press("enter")
         await until(pilot, lambda: isinstance(app.screen, ChoiceModal))
-        text = screen_text(app)
-        assert "Run the roundup? deletes 1, purges 0, archives 0." in text
-        assert "Enrich 29 sessions? about 1 min" in text
-        assert "Run, enrich all 29 — about 1 min" in text
-        assert "Run, enrich the 2 from the last 7 days — about 1 min" in text
-        assert "Run, skip enrich" in text
-        assert "Cancel" in text
+        expected = (
+            "Run the roundup? deletes 1, purges 0, archives 0.",
+            "Enrich 29 sessions? about 1 min",
+            "Run, enrich all 29 — about 1 min",
+            "Run, enrich the 2 from the last 7 days — about 1 min",
+            "Run, skip enrich",
+            "Cancel",
+        )
+        await until(pilot, lambda: all(text in screen_text(app) for text in expected))
 
 
 async def test_recent_enriches_the_two_recent_deletes_the_candidate_and_stamps(tmp_path):
@@ -183,7 +187,7 @@ async def test_recent_enriches_the_two_recent_deletes_the_candidate_and_stamps(t
         assert len(model.prompts) == 2
         assert not _transcript(CANDIDATE).exists()
         assert reg["lastRoundupAt"] == NOW
-        assert "Roundup finished." in screen_text(app)
+        await until(pilot, lambda: "Roundup finished." in screen_text(app))
         await until(pilot, lambda: "roundup finished" in _toasts(app))
 
 
@@ -196,7 +200,7 @@ async def test_cancel_in_the_choice_deletes_nothing(tmp_path):
         await pilot.pause()
         assert app.roundup is None
         assert _transcript(CANDIDATE).exists()
-        assert "enter run · escape back" in screen_text(app)
+        await until(pilot, lambda: "enter run · escape back" in screen_text(app))
 
 
 async def test_enter_alone_in_the_choice_cancels_and_deletes_nothing(tmp_path):
@@ -210,7 +214,7 @@ async def test_enter_alone_in_the_choice_cancels_and_deletes_nothing(tmp_path):
         assert app.roundup is None
         assert _transcript(CANDIDATE).exists()
         assert model.prompts == []
-        assert "enter run · escape back" in screen_text(app)
+        await until(pilot, lambda: "enter run · escape back" in screen_text(app))
 
 
 async def test_few_pending_asks_yes_or_no_and_no_deletes_nothing(tmp_path):
@@ -244,7 +248,7 @@ async def test_c_mid_enrich_cancels_without_stamping(tmp_path):
             gate.set()
         await until(pilot, lambda: app.roundup.stage == "cancelled")
         await until(pilot, lambda: app.idle)
-        assert "Roundup cancelled — not stamped" in screen_text(app)
+        await until(pilot, lambda: "Roundup cancelled — not stamped" in screen_text(app))
         assert _stored(path)[1].get("lastRoundupAt") is None
         assert not _transcript(CANDIDATE).exists()
 
@@ -266,7 +270,7 @@ async def test_leaving_and_returning_shows_the_same_run_continuing(tmp_path):
             await until(pilot, lambda: isinstance(app.screen, RoundupScreen))
             await until(pilot, lambda: "Roundup running" in screen_text(app))
             assert app.roundup is run
-            assert "▸ enrich  enrich 29 sessions (all)" in screen_text(app)
+            await until(pilot, lambda: "▸ enrich  enrich 29 sessions (all)" in screen_text(app))
         finally:
             gate.set()
         await until(pilot, lambda: app.roundup.stage == "done", timeout=10)
@@ -297,9 +301,8 @@ async def test_unknown_presence_skips_the_prune_item_and_keeps_its_transcript(tm
             )
         ]
         assert _transcript(CANDIDATE).exists()
-        assert f"  title {CANDIDATE}: can't tell whether title {CANDIDATE} is running" in (
-            screen_text(app)
-        )
+        unknown_row = f"  title {CANDIDATE}: can't tell whether title {CANDIDATE} is running"
+        await until(pilot, lambda: unknown_row in screen_text(app))
 
 
 async def test_read_only_refuses_enter(tmp_path):
@@ -319,7 +322,10 @@ async def test_read_only_plan_names_the_model_it_would_use(tmp_path):
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_plan(app, pilot)
         await until(pilot, lambda: "enrich: read-only" in screen_text(app))
-        assert "enrich: read-only — skipped (would use claude (fake))" in screen_text(app)
+        await until(
+            pilot,
+            lambda: "enrich: read-only — skipped (would use claude (fake))" in screen_text(app),
+        )
 
 
 async def test_read_only_plan_without_a_model_says_none_is_configured(tmp_path):
@@ -404,8 +410,8 @@ async def test_phase_progress_reaches_the_screen(tmp_path):
             await _start_few(app, pilot)
             await until(pilot, lambda: app.roundup.progress is not None)
             await pilot.pause()
-            assert "▸ prune" in screen_text(app)
-            assert "delete 1 tiny session — 3 / 14" in screen_text(app)
+            await until(pilot, lambda: "▸ prune" in screen_text(app))
+            await until(pilot, lambda: "delete 1 tiny session — 3 / 14" in screen_text(app))
         finally:
             gate.set()
         await until(pilot, lambda: app.roundup.stage == "done")
@@ -447,7 +453,7 @@ async def test_c_on_a_queued_roundup_drops_it_before_anything_is_deleted(tmp_pat
         await until(pilot, lambda: app.idle)
         assert _transcript(CANDIDATE).exists()
         assert _stored(path)[1].get("lastRoundupAt") is None
-        assert "Roundup cancelled — not stamped" in screen_text(app)
+        await until(pilot, lambda: "Roundup cancelled — not stamped" in screen_text(app))
 
 
 async def test_q_during_phases_finishes_them_then_exits_without_stamping(tmp_path):
@@ -526,7 +532,7 @@ async def test_another_roundup_taking_the_lock_after_phases_fails_the_run_withou
         finally:
             holder.close()
         await until(pilot, lambda: app.idle)
-        assert "Roundup failed: another roundup is running" in screen_text(app)
+        await until(pilot, lambda: "Roundup failed: another roundup is running" in screen_text(app))
         assert _stored(path)[1].get("lastRoundupAt") is None
 
 
@@ -567,7 +573,9 @@ async def test_a_session_changed_during_enrich_is_reported_as_stale_not_enriched
         await until(pilot, lambda: app.roundup.stage == "done", timeout=10)
         await until(pilot, lambda: app.idle)
         assert app.roundup.enrich.stale == 1
-        assert "enriched 4 of 5 (0 failed, 1 changed meanwhile)" in screen_text(app)
+        await until(
+            pilot, lambda: "enriched 4 of 5 (0 failed, 1 changed meanwhile)" in screen_text(app)
+        )
 
 
 def test_purged_text_counts_handoff_exports():
@@ -658,9 +666,11 @@ async def test_the_first_inbox_roundup_under_the_new_default_shows_the_notice_an
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_plan(app, pilot)
         assert app.screen.plan.purge_ids == ()
-        text = screen_text(app)
-        assert "archived sessions are now purged 12mo after archiving" in text
-        assert "skipping the archive purge until a preview has shown it" in text
+        expected = (
+            "archived sessions are now purged 12mo after archiving",
+            "skipping the archive purge until a preview has shown it",
+        )
+        await until(pilot, lambda: all(text in screen_text(app) for text in expected))
         await _run_confirmed(app, pilot)
     assert transcript.exists()
     assert delete_default_notice() is not None
@@ -674,6 +684,6 @@ async def test_an_acknowledged_notice_lets_the_inbox_roundup_purge(tmp_path):
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_plan(app, pilot)
         assert app.screen.plan.purge_ids == (("claude-code", ARCHIVED),)
-        assert "purge 1 archived session past retention" in screen_text(app)
+        await until(pilot, lambda: "purge 1 archived session past retention" in screen_text(app))
         await _run_confirmed(app, pilot)
     assert not transcript.exists()
