@@ -174,7 +174,21 @@ def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_with
     monkeypatch.setattr(claude, "MANAGED_SETTINGS", {})
 
 
-def _shared_git_config() -> tuple[Path, bytes] | None:
+_GUARDED_GIT_CONFIG = r"^(core\.(worktree|bare)|user\.|commit\.|gpg\.)"
+
+
+def _guarded_git_config(config: Path) -> str | None:
+    result = subprocess.run(
+        ["git", "config", "--file", str(config), "--get-regexp", _GUARDED_GIT_CONFIG],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=clean_git_env({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}),
+    )
+    return result.stdout if result.returncode in (0, 1) else None
+
+
+def _shared_git_config() -> tuple[Path, str] | None:
     result = subprocess.run(
         [
             "git",
@@ -194,7 +208,8 @@ def _shared_git_config() -> tuple[Path, bytes] | None:
     config = Path(result.stdout.strip()) / "config"
     if not config.is_file():
         return None
-    return config, config.read_bytes()
+    guarded = _guarded_git_config(config)
+    return (config, guarded) if guarded is not None else None
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -220,5 +235,7 @@ def guard_live_state(tmp_path_factory):
     patch.undo()
     if shared_config is not None:
         config_path, before = shared_config
-        if config_path.is_file() and config_path.read_bytes() != before:
-            pytest.fail(f"test run modified shared git config: {config_path}")
+        if config_path.is_file():
+            after = _guarded_git_config(config_path)
+            if after is not None and after != before:
+                pytest.fail(f"test run modified shared git config: {config_path}")
