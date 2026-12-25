@@ -30,7 +30,11 @@ def text_blocks(message: dict[str, Any]) -> str:
         return content
     if isinstance(content, list):
         parts = [
-            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+            text
+            for b in content
+            if isinstance(b, dict)
+            and b.get("type") == "text"
+            and isinstance(text := b.get("text"), str)
         ]
         return " ".join(p for p in parts if p)
     return ""

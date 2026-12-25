@@ -199,8 +199,19 @@ def is_codex_injected(text: str) -> bool:
 
 def is_injected_record(record: dict[str, Any]) -> bool:
     kind = record.get("type")
-    if kind in ("user", "assistant"):
+    if not isinstance(kind, str):
+        return False
+    if kind in ("user", "assistant", "queue-operation"):
         return bool(record.get("isMeta")) and not record.get("origin")
+    if kind == "attachment":
+        attachment = record.get("attachment")
+        if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+            return (bool(attachment.get("isMeta")) and not attachment.get("origin")) or (
+                bool(record.get("isMeta"))
+                and not record.get("origin")
+                and not attachment.get("origin")
+            )
+        return False
     if kind == "response_item":
         payload = record.get("payload")
         if (
@@ -210,6 +221,85 @@ def is_injected_record(record: dict[str, Any]) -> bool:
         ):
             return is_codex_injected(_block_text(payload.get("content")))
     return False
+
+
+def _codex_compacted_text(record: dict[str, Any]) -> str:
+    payload = record.get("payload")
+    message = payload.get("message") if isinstance(payload, dict) else record.get("message")
+    return message if isinstance(message, str) else ""
+
+
+def _codex_agent_message_section(payload: dict[str, Any]) -> tuple[str, str]:
+    author = str(payload.get("author") or "agent").rstrip("/").rsplit("/", 1)[-1]
+    return f"SUBAGENT {author}", _block_text(payload.get("content"))
+
+
+def _queued_command_title(attachment: dict[str, Any]) -> str:
+    origin = attachment.get("origin")
+    origin_kind = origin.get("kind") if isinstance(origin, dict) else None
+    command_mode = attachment.get("commandMode")
+    detail = (
+        origin_kind
+        if isinstance(origin_kind, str) and origin_kind
+        else command_mode
+        if isinstance(command_mode, str) and command_mode
+        else None
+    )
+    return f"QUEUED ({detail})" if detail else "QUEUED"
+
+
+def _cleanup_extra_section(record: dict[str, Any]) -> tuple[str, str] | None:
+    kind = record.get("type")
+    if not isinstance(kind, str):
+        return None
+    section: tuple[str, str] | None = None
+    if kind == "attachment":
+        attachment = record.get("attachment")
+        if (
+            isinstance(attachment, dict)
+            and attachment.get("type") == "queued_command"
+            and isinstance(prompt := attachment.get("prompt"), str)
+        ):
+            section = (_queued_command_title(attachment), prompt)
+    elif kind == "queue-operation":
+        op = record.get("operation")
+        title = f"QUEUED ({op})" if isinstance(op, str) and op else "QUEUED"
+        if isinstance(content := record.get("content"), str | list):
+            section = (title, _block_text(content))
+        elif isinstance(prompt := record.get("prompt"), str):
+            section = (title, prompt)
+    elif kind in ("summary", "compaction", "branch_summary"):
+        if isinstance(summary := record.get("summary"), str):
+            titles = {
+                "summary": "SUMMARY",
+                "compaction": "EARLIER SUMMARY",
+                "branch_summary": "BRANCH SUMMARY",
+            }
+            section = (titles[kind], summary)
+    elif kind == "compacted":
+        section = ("EARLIER SUMMARY", _codex_compacted_text(record))
+    elif kind == "response_item":
+        payload = record.get("payload")
+        if isinstance(payload, dict) and payload.get("type") == "agent_message":
+            section = _codex_agent_message_section(payload)
+    elif kind == "custom_message":
+        custom_type = record.get("customType")
+        title = (
+            f"CUSTOM MESSAGE ({custom_type})"
+            if isinstance(custom_type, str) and custom_type
+            else "CUSTOM MESSAGE"
+        )
+        section = (title, _block_text(record.get("content")))
+    return section
+
+
+def cleanup_record_chunks(record: dict[str, Any]) -> list[str]:
+    section = _cleanup_extra_section(record)
+    if section is None:
+        return []
+    title, text = section
+    stripped = text.strip()
+    return [f"## {title}\n\n{stripped}\n"] if stripped else []
 
 
 def _codex_message(payload: dict[str, Any], out: _Out) -> None:
@@ -227,8 +317,7 @@ def _codex(record: dict[str, Any], out: _Out) -> None:
         out.skipped += 1
         return
     if record["type"] == "compacted":
-        message = payload.get("message")
-        out.section("EARLIER SUMMARY", message if isinstance(message, str) else "")
+        out.section("EARLIER SUMMARY", _codex_compacted_text(record))
         return
     kind = payload.get("type")
     if not isinstance(kind, str):
@@ -238,8 +327,8 @@ def _codex(record: dict[str, Any], out: _Out) -> None:
     elif kind == "message":
         _codex_message(payload, out)
     elif kind == "agent_message":
-        author = str(payload.get("author") or "agent").rstrip("/").rsplit("/", 1)[-1]
-        out.section(f"SUBAGENT {author}", _block_text(payload.get("content")))
+        title, text = _codex_agent_message_section(payload)
+        out.section(title, text)
     elif kind.endswith("_call"):
         out.tool_call(
             payload.get("call_id"), payload.get("name") or kind, _codex_arguments(payload)
