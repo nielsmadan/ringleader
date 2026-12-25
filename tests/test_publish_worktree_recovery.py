@@ -891,7 +891,7 @@ def test_old_path_holding_another_repository_is_never_guessed(world):
     assert queue() == set()
 
 
-def test_second_clone_with_commit_settles_only_when_landed(world):
+def test_second_clone_with_commit_settles_only_when_original_is_gone(world):
     item = write_harvest()
     publication = world.published()
     receipt_id = publication["receiptId"]
@@ -901,14 +901,114 @@ def test_second_clone_with_commit_settles_only_when_landed(world):
     world.merge(publication["branch"])
     landed_clone = world.root / "clone-landed"
     shutil.copytree(world.main, landed_clone)
+
+    receipt_path = publish_state._receipt_path(receipt_id)
+    before_bytes = receipt_path.read_bytes()
+    for clone in (open_clone, landed_clone):
+        refused = world.ok(
+            "settle", receipt_id, "--repo", str(clone), "--registry", str(world.registry)
+        )
+        assert (refused["status"], refused["code"]) == ("refused", "not-moved")
+        assert str(world.main.resolve()) in refused["message"]
+        assert receipt_path.read_bytes() == before_bytes
+        assert queue() == {item.harvest_id}
+
     shutil.rmtree(world.main)
 
     (still_open,) = world.settle(receipt_id, "--repo", str(open_clone))
     assert still_open["status"] == "open"
     assert queue() == {item.harvest_id}
 
+    shutil.rmtree(open_clone)
     (landed,) = world.settle(receipt_id, "--repo", str(landed_clone))
     assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert queue() == set()
+
+
+@pytest.mark.parametrize("merged_in_clone", (True, False))
+def test_settle_repo_refuses_another_clone_while_original_is_still_in_place(world, merged_in_clone):
+    item = write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    branch = publication["branch"]
+
+    clone = world.root / "second-clone"
+    shutil.copytree(world.main, clone)
+    if merged_in_clone:
+        git(clone, "merge", "-q", "--no-ff", "-m", "merge in clone", branch)
+
+    receipt_path = publish_state._receipt_path(receipt_id)
+    before_bytes = receipt_path.read_bytes()
+
+    refused = world.ok(
+        "settle", receipt_id, "--repo", str(clone), "--registry", str(world.registry)
+    )
+    assert (refused["status"], refused["code"]) == ("refused", "not-moved")
+    assert str(world.main.resolve()) in refused["message"]
+    assert receipt_path.read_bytes() == before_bytes
+    assert queue() == {item.harvest_id}
+
+    world.merge(branch)
+    (landed,) = world.settle()
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert queue() == set()
+
+
+def test_settle_repo_allows_linked_worktree_of_same_repository(world):
+    write_harvest()
+    publication = world.published()
+    receipt_id = publication["receiptId"]
+    world.merge(publication["branch"])
+
+    (landed,) = world.settle(receipt_id, "--repo", str(world.tree))
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert landed["publication"]["repository"]["path"] == str(world.main.resolve())
+    assert queue() == set()
+
+
+def test_workspace_move_of_parent_folder_updates_nested_repository_receipt(world):
+    parent = world.root / "projects"
+    (parent / "group").mkdir(parents=True)
+    nested = build_repository(parent / "group" / "nested")
+    write_harvest(folder=str(nested))
+    tree = world.root / "trees" / "nested-docs"
+    begun = world.ok(
+        *("begin", "--create", str(tree), "--repo", str(nested), "--base", "main"),
+        *("--bundle", str(world.bundle), "--registry", str(world.registry)),
+    )["publication"]
+    (tree / "README.md").write_text("before\nlearned\n")
+    world.report.write_text("README.md\n")
+    publication = world.commit(begun["receiptId"])["publication"]
+    git(nested, "merge", "-q", "--no-ff", "-m", "merge docs", publication["branch"])
+
+    moved_parent = world.root / "projects-moved"
+    assert _workspace_move(world, parent, moved_parent) == 0
+
+    (landed,) = world.settle()
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert landed["publication"]["repository"]["path"] == str(
+        (moved_parent / "group" / "nested").resolve()
+    )
+    assert queue() == set()
+
+
+def test_workspace_move_updates_publication_worktree_inside_moved_folder(world):
+    write_harvest()
+    (world.main / ".git" / "info" / "exclude").write_text("trees/\n")
+    inside = world.main / "trees" / "docs"
+    begun = world.begin("--create", str(inside))["publication"]
+    (inside / "README.md").write_text("before\nlearned\n")
+    world.report.write_text("README.md\n")
+    publication = world.commit(begun["receiptId"])["publication"]
+    world.merge(publication["branch"])
+
+    moved = world.root / "main-moved"
+    assert _workspace_move(world, world.main, moved) == 0
+
+    (landed,) = world.settle()
+    assert (landed["status"], landed["landedAs"]) == ("published", "commit")
+    assert landed["publication"]["repository"]["path"] == str(moved.resolve())
+    assert landed["publication"]["worktree"] == str((moved / "trees" / "docs").resolve())
     assert queue() == set()
 
 

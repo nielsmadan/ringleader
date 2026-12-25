@@ -96,6 +96,7 @@ type RefusalCode = (
         "landing-unknown",
         "not-a-repository",
         "wrong-repository",
+        "not-moved",
     ]
 )
 type RetainedCode = (
@@ -653,6 +654,13 @@ def _has_commit(git_dir: Path, oid: str) -> bool:
     return git_ok(git_dir, "rev-parse", "--verify", "-q", f"{oid}^{{commit}}")
 
 
+def _same_dir(first: Path, second: Path) -> bool:
+    try:
+        return first.resolve().samefile(second.resolve())
+    except OSError:
+        return False
+
+
 def _validate_moved_repo(
     receipt: PublishReceipt,
     claim: WorktreeClaim,
@@ -665,6 +673,16 @@ def _validate_moved_repo(
     if not repo.is_dir() or common_dir(repo) is None:
         raise WorktreeRefused("not-a-repository", f"not a Git repository: {repo}")
     new_repo = _repository(repo)
+    old_git_dir = Path(claim.git_dir)
+    if (
+        old_git_dir.is_dir()
+        and not _same_dir(old_git_dir, new_repo.git_dir)
+        and _has_commit(old_git_dir, receipt.base_commit)
+    ):
+        raise WorktreeRefused(
+            "not-moved",
+            f"the recorded repository is still at {claim.repository}",
+        )
     if not _has_commit(new_repo.git_dir, receipt.base_commit):
         raise WorktreeRefused(
             "wrong-repository", f"repository does not contain this publication: {repo}"

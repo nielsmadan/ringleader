@@ -664,7 +664,7 @@ instead. `publication` is null when `begin` was `empty`.
   `not-text`, `filtered-path`, `too-large`, `secret-found`, `check-refused`, `check-failed`,
   `git-failed`, `commit-failed`, `commit-altered`.
 - **Refusal codes of `settle` with `--target` or `--repo`**: `unknown-target`, `not-a-repository`,
-  `wrong-repository`.
+  `wrong-repository`, `not-moved`.
 - **Refusal codes of `release`**: `landed`, and `landing-unknown` when Git cannot tell and
   `--not-landed` was not given.
 
