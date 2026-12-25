@@ -108,7 +108,7 @@ class Client:
             stderr=self.stderr,
             text=True,
         )
-        self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.queue: queue.Queue[dict[str, Any] | VerificationFailed] = queue.Queue()
         self.notified: list[str] = []
         self.counter = 0
         self.reader = threading.Thread(target=self._receive, daemon=True)
@@ -132,13 +132,47 @@ class Client:
         return stream
 
     def _receive(self) -> None:
-        for line in self._pipe(self.process.stdout):
-            self.queue.put(json.loads(line))
+        try:
+            for line in self._pipe(self.process.stdout):
+                try:
+                    parsed = json.loads(line)
+                except ValueError as exc:
+                    self.queue.put(
+                        VerificationFailed(
+                            f"self-verification failed: codex app-server returned invalid JSON: {exc}"
+                        )
+                    )
+                    return
+                if not isinstance(parsed, dict):
+                    self.queue.put(
+                        VerificationFailed(
+                            "self-verification failed: codex app-server returned non-object JSON: "
+                            f"{type(parsed).__name__}"
+                        )
+                    )
+                    return
+                self.queue.put(parsed)
+        except OSError as exc:
+            self.queue.put(
+                VerificationFailed(f"self-verification failed: codex app-server pipe error: {exc}")
+            )
+            return
+        self.queue.put(
+            VerificationFailed(
+                "self-verification failed: codex app-server closed stdout before responding "
+                f"(exit={self.process.poll()}, stderr tail: {self._stderr_tail()!r})"
+            )
+        )
 
     def _send(self, value: dict[str, Any]) -> None:
         stdin = self._pipe(self.process.stdin)
-        stdin.write(json.dumps(value) + "\n")
-        stdin.flush()
+        try:
+            stdin.write(json.dumps(value) + "\n")
+            stdin.flush()
+        except OSError as exc:
+            raise VerificationFailed(
+                f"self-verification failed: codex app-server stdin closed: {exc}"
+            ) from exc
 
     def call(self, method: str, params: dict[str, Any]) -> Any:
         self.counter += 1
@@ -149,10 +183,16 @@ class Client:
                 result = self.queue.get(timeout=max(0.01, deadline - time.monotonic()))
             except queue.Empty:
                 break
+            if isinstance(result, VerificationFailed):
+                raise result
             if result.get("id") == self.counter:
                 if "error" in result:
                     raise VerificationFailed(
                         f"self-verification failed: codex {method}: {result['error']}"
+                    )
+                if "result" not in result:
+                    raise VerificationFailed(
+                        f"self-verification failed: codex {method} response missing result"
                     )
                 return result["result"]
             self.notified.append(result.get("method", ""))
@@ -173,6 +213,8 @@ class Client:
                 raise VerificationFailed(
                     "self-verification failed: codex turn did not complete"
                 ) from exc
+            if isinstance(message, VerificationFailed):
+                raise message
             self.notified.append(message.get("method", ""))
 
     def _stderr_tail(self, limit: int = REPR_LIMIT) -> str:

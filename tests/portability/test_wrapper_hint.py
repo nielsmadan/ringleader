@@ -288,3 +288,56 @@ def test_checkpoint_refusal_wrapper_hint(
     assert str(wrapper) in out
     assert "may be a wrapper script" in out
     assert SECRET_BODY not in out
+
+
+@pytest.mark.parametrize("cli_name", ["claude", "codex", "pi"])
+def test_verify_conversion_with_version_echo_wrapper_has_no_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    cli_name: str,
+) -> None:
+    wrapper = _make_executable(
+        tmp_path / "wrap" / cli_name,
+        f"#!/bin/zsh\n# {SECRET_BODY}\necho 0.0.1\n".encode(),
+    )
+    monkeypatch.setenv("PATH", str(wrapper.parent))
+    code = doctor.verify_conversion(cli_name, tmp_path / "verified.json")
+    captured = capsys.readouterr()
+    assert code == 1
+    assert f"✖ {cli_name}:" in captured.out
+    assert str(wrapper) in captured.out
+    assert "may be a wrapper script" in captured.out
+    assert SECRET_BODY not in captured.out
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("#!/bin/sh\necho 0.0.1\n", "invalid JSON"),
+        ("#!/bin/sh\necho 123\n", "non-object JSON"),
+        ("#!/bin/sh\nexit 0\n", "closed stdout"),
+    ],
+)
+def test_codex_rpc_client_turns_bad_wrapper_output_into_verification_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    body: str,
+    expected: str,
+) -> None:
+    wrapper = _make_executable(tmp_path / "wrap" / "codex", body.encode())
+    monkeypatch.setenv("PATH", str(wrapper.parent))
+    code = doctor.verify_conversion("codex", tmp_path / "verified.json")
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "✖ codex:" in captured.out
+    assert (
+        expected in captured.out
+        or "codex --version" in captured.out
+        or "closed stdout" in captured.out
+    )
+    assert str(wrapper) in captured.out
+    assert "may be a wrapper script" in captured.out
+    assert "Traceback" not in captured.err
