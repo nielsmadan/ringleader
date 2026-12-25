@@ -305,7 +305,7 @@ def test_shell_command_reuses_ready_sandbox_and_enters_it(tmp_path, monkeypatch)
     assert invocation["environment"]["XDG_DATA_HOME"] == str(target / "data")
 
 
-def test_sandbox_recipe_wires_skills_then_enters_shell():
+def test_sandbox_recipe_enters_shell_without_writing_home():
     result = subprocess.run(
         ["just", "--dry-run", "sandbox"],
         cwd=REPO,
@@ -315,7 +315,6 @@ def test_sandbox_recipe_wires_skills_then_enters_shell():
     )
 
     assert result.stderr.splitlines() == [
-        "uv run rl install skills --yes",
         "uv run python scripts/sandbox.py --shell",
     ]
 
