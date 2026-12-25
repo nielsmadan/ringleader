@@ -47,7 +47,7 @@ def cmd_inbox(argv: list[str]) -> int:
         )
         return 2
 
-    from .. import commands  # noqa: PLC0415 -- the package imports this module
+    from .. import commands, stateio  # noqa: PLC0415 -- the package imports this module
     from ..config import key_preset, load_config  # noqa: PLC0415 -- keeps rl inbox --json light
     from ..home import launch  # noqa: PLC0415 -- only importable once textual is present
     from ..home.app import InboxApp  # noqa: PLC0415 -- only importable once textual is present
@@ -66,12 +66,13 @@ def cmd_inbox(argv: list[str]) -> int:
         keymap=keymap,
         shell_wrapped=cwd_file is not None,
     )
-    try:
-        intent = app.run()
-    finally:
-        app.abort_background_work()
-        app.writer.join_current()
-        proc.kill_all_children()
+    with stateio.deferrable_signals():
+        try:
+            intent = app.run()
+        finally:
+            app.abort_background_work()
+            app.writer.stop(timeout=0.1 if stateio.deferral_expired() else None)
+            proc.kill_all_children()
     if app.return_code:
         return app.return_code
     if intent is None:

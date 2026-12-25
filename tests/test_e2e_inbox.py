@@ -1,6 +1,12 @@
+import os
+import signal
+import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pexpect
+import pytest
 from ringleader import registry
 from ringleader.devtools.tui_fixture import Fixture, build_fixture
 from ringleader.home.state import project_queue
@@ -12,6 +18,7 @@ from tui_e2e import (
     ExpectExit,
     Scenario,
     Send,
+    _Terminal,
     isolated_env,
     make_fake_agents,
     run_scenario,
@@ -185,3 +192,79 @@ def test_read_only_handoff_prints_a_dry_run_and_launches_nothing(tmp_path):
     assert result.exit_status == 0
     assert "dry run — nothing launched" in result.screens[-1]
     assert [name for name, record in records.items() if record.exists()] == []
+
+
+_ARCHIVE_HOOK_SITECUSTOMIZE = """
+import os
+import time
+from pathlib import Path
+from ringleader import lifecycle
+
+_real_archive_thread = lifecycle.archive_thread
+
+def _hooked_archive_thread(*args, **kwargs):
+    result = _real_archive_thread(*args, **kwargs)
+    marker = os.environ.get("RL_HOOK_MOVED")
+    if marker:
+        Path(marker).write_text(result.path, encoding="utf-8")
+        time.sleep(0.3)
+    return result
+
+lifecycle.archive_thread = _hooked_archive_thread
+"""
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_inbox_signal_between_move_and_commit_still_records_archive(tmp_path, sig):
+    fixture, env, _ = _world(tmp_path)
+    hls = tmp_path / "bin" / "hooklinesinker"
+    hls.write_text(
+        '#!/bin/sh\necho \'{"protocol": 1, "sessions": [], "problems": []}\'\n',
+        encoding="utf-8",
+    )
+    hls.chmod(0o755)
+
+    hook_dir = tmp_path / "hook"
+    hook_dir.mkdir()
+    (hook_dir / "sitecustomize.py").write_text(_ARCHIVE_HOOK_SITECUSTOMIZE, encoding="utf-8")
+    moved_marker = tmp_path / "moved.marker"
+
+    env["PYTHONPATH"] = f"{hook_dir}:{env.get('PYTHONPATH', '')}".rstrip(":")
+    env["RL_HOOK_MOVED"] = str(moved_marker)
+
+    child = pexpect.spawn(
+        sys.executable,
+        ["-P", "-m", "ringleader", "inbox", "--registry", str(fixture.registry_path)],
+        env=env,
+        dimensions=(30, 100),
+        encoding=None,
+    )
+    terminal = _Terminal(child, 30, 100)
+    try:
+        terminal.pump(lambda: "Next steps" in terminal.display(), 15.0, "Next steps")
+        child.send(b"2")
+        terminal.pump(lambda: "tab next view" in terminal.display(), 10.0, "ProjectsScreen")
+        child.send(b"\r")
+        terminal.pump(lambda: "archive" in terminal.display(), 10.0, "TriageScreen")
+        child.send(b"a")
+
+        deadline = time.monotonic() + 10.0
+        while not moved_marker.exists():
+            if time.monotonic() > deadline:
+                raise AssertionError(f"moved marker not created; screen:\n{terminal.display()}")
+            time.sleep(0.02)
+
+        archived_path = Path(moved_marker.read_text(encoding="utf-8"))
+        os.kill(child.pid, sig)
+        terminal.pump(lambda: terminal.eof, 10.0, "exit")
+        child.close()
+    finally:
+        if child.isalive():
+            child.terminate(force=True)
+
+    assert child.signalstatus == sig
+    assert archived_path.exists()
+    reg = registry.load_registry(fixture.registry_path)
+    sid = archived_path.stem
+    assert not any(t.get("sessionId") == sid for t in reg.get("threads", []))
+    assert any(a.get("sessionId") == sid for a in reg.get("archived", []))

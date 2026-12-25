@@ -4,7 +4,7 @@ import argparse
 import sys
 from typing import Any
 
-from .. import lifecycle, registry
+from .. import lifecycle, registry, stateio
 from ..sources.base import IndexUpdate
 from . import default_registry
 
@@ -38,12 +38,13 @@ def cmd_unarchive(argv: list[str]) -> int:
     if ts is None:
         print(f"rl-unarchive: no archived session {args.id}", file=sys.stderr)
         return 1
-    try:
-        dest, shown = lifecycle.restore(reg, ts)
-    except RuntimeError as e:
-        print(f"rl-unarchive: {e}", file=sys.stderr)
-        return 1
-    registry.commit_registry(args.registry, reg)
+    with stateio.sigterm_deferred():
+        try:
+            dest, shown = lifecycle.restore(reg, ts)
+        except RuntimeError as e:
+            print(f"rl-unarchive: {e}", file=sys.stderr)
+            return 1
+        registry.commit_registry(args.registry, reg)
 
     report_restored(args.id, dest, shown)
     return 0

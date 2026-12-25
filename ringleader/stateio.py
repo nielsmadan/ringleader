@@ -5,12 +5,37 @@ import json
 import os
 import signal
 import tempfile
+import threading
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 from .paths import ensure_state_dir
+
+# Only guards against a hung protected section; never meant to cut a slow disk short.
+DEFER_BOUND_SECONDS = 60.0
+_DEFERRED_SIGNALS: tuple[int, ...] = (
+    (signal.SIGTERM, signal.SIGHUP) if hasattr(signal, "SIGHUP") else (signal.SIGTERM,)
+)
+
+
+@dataclass
+class _SignalState:
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    defer_depth: int = 0
+    pending_signal: int | None = None
+    defer_expired: bool = False
+    bound_timer: threading.Timer | None = None
+    bound_seconds: float = DEFER_BOUND_SECONDS
+    installed_depth: int = 0
+    saved_handlers: dict[int, Any] = field(default_factory=dict)
+    caught_signal: int | None = None
+
+
+_STATE = _SignalState()
 
 
 @contextmanager
@@ -24,13 +49,105 @@ def publish_lock() -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _cancel_bound_timer_locked() -> None:
+    if _STATE.bound_timer is not None:
+        _STATE.bound_timer.cancel()
+        _STATE.bound_timer = None
+
+
+def _on_bound_expired() -> None:
+    with _STATE.lock:
+        if _STATE.defer_depth <= 0 or _STATE.pending_signal is None:
+            return
+        _STATE.defer_expired = True
+        pending = _STATE.pending_signal
+    os.kill(os.getpid(), pending)
+
+
+def _start_bound_timer_locked() -> None:
+    _cancel_bound_timer_locked()
+    timer = threading.Timer(_STATE.bound_seconds, _on_bound_expired)
+    timer.daemon = True
+    _STATE.bound_timer = timer
+    timer.start()
+
+
+def _on_signal(signum: int, frame: FrameType | None) -> None:
+    with _STATE.lock:
+        if _STATE.defer_depth > 0 and not _STATE.defer_expired:
+            if _STATE.pending_signal is None:
+                _STATE.pending_signal = signum
+                _start_bound_timer_locked()
+            return
+        _cancel_bound_timer_locked()
+        _STATE.caught_signal = signum
+        prev = _STATE.saved_handlers.get(signum, signal.SIG_DFL)
+    if callable(prev) and prev is not _on_signal:
+        prev(signum, frame)
+        return
+    raise SystemExit(128 + signum)
+
+
+def deferral_expired() -> bool:
+    with _STATE.lock:
+        return _STATE.defer_expired
+
+
 @contextmanager
-def sigterm_deferred() -> Iterator[None]:
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+def deferrable_signals() -> Iterator[None]:
+    """Install process-wide SIGTERM/SIGHUP handlers that respect `sigterm_deferred`."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    with _STATE.lock:
+        if _STATE.installed_depth == 0:
+            _STATE.caught_signal = None
+            _STATE.defer_expired = False
+            for sig in _DEFERRED_SIGNALS:
+                prev = signal.getsignal(sig)
+                _STATE.saved_handlers[sig] = prev
+                if prev is not signal.SIG_IGN and prev is not _on_signal:
+                    signal.signal(sig, _on_signal)
+        _STATE.installed_depth += 1
     try:
         yield
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        re_raise: int | None = None
+        with _STATE.lock:
+            _STATE.installed_depth -= 1
+            if _STATE.installed_depth == 0:
+                _cancel_bound_timer_locked()
+                caught = _STATE.caught_signal
+                _STATE.caught_signal = None
+                _STATE.pending_signal = None
+                _STATE.defer_expired = False
+                for sig, prev in _STATE.saved_handlers.items():
+                    signal.signal(sig, prev)
+                _STATE.saved_handlers.clear()
+                if caught is not None and signal.getsignal(caught) is signal.SIG_DFL:
+                    re_raise = caught
+        if re_raise is not None:
+            os.kill(os.getpid(), re_raise)
+
+
+@contextmanager
+def sigterm_deferred() -> Iterator[None]:
+    """Defer SIGTERM and SIGHUP across all threads while this section is active."""
+    with deferrable_signals():
+        with _STATE.lock:
+            _STATE.defer_depth += 1
+        try:
+            yield
+        finally:
+            pending: int | None = None
+            with _STATE.lock:
+                _STATE.defer_depth -= 1
+                if _STATE.defer_depth == 0:
+                    _cancel_bound_timer_locked()
+                    pending = _STATE.pending_signal
+                    _STATE.pending_signal = None
+            if pending is not None:
+                os.kill(os.getpid(), pending)
 
 
 @contextmanager

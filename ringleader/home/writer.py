@@ -129,6 +129,7 @@ class Writer:
         self._queue: list[_Entry] = []
         self._current: tuple[_Entry, ...] = ()
         self._busy = False
+        self._stopping = False
         self._cancel_requested = False
         self._generation = 0
         self._next_ticket = 1
@@ -139,8 +140,25 @@ class Writer:
         with self._cond:
             if self._thread is not None:
                 return
+            self._stopping = False
             self._thread = threading.Thread(target=self._run, name="rl-writer", daemon=True)
         self._thread.start()
+
+    def stop(self, timeout: float | None = None) -> bool:
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
+            thread = self._thread
+        if thread is None:
+            return True
+        if thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+        if not thread.is_alive():
+            with self._cond:
+                if self._thread is thread:
+                    self._thread = None
+            return True
+        return False
 
     def submit(self, ops: Sequence[Op], *, label: str) -> Batch | Refused:
         if self._read_only and not all(isinstance(op, ReloadOp) for op in ops):
@@ -254,9 +272,11 @@ class Writer:
         )
         return tuple(ready[: min(run, GROUP_LIMIT)])
 
-    def _take(self) -> tuple[_Entry, ...]:
+    def _take(self) -> tuple[_Entry, ...] | None:
         with self._cond:
             while True:
+                if self._stopping:
+                    return None
                 now = self._clock()
                 ready = self._ready(now)
                 if ready:
@@ -282,6 +302,8 @@ class Writer:
     def _run(self) -> None:
         while True:
             group = self._take()
+            if group is None:
+                return
             try:
                 results = self._results(group)
             except Exception as error:  # noqa: BLE001 -- the writer thread must survive

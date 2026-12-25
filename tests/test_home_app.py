@@ -1015,3 +1015,11 @@ async def test_the_hosted_picker_offers_configured_launchers_and_warns_about_bad
         await pilot.press("enter")
         await until(pilot, lambda: "resume with which agent?" in screen_text(app))
         assert "cl-opus   (resume existing) claude --model opus" in screen_text(app)
+
+
+async def test_no_rl_writer_thread_remains_after_inbox_exits(tmp_path):
+    path = _write(tmp_path / "registry.json", _thread("a", days=2))
+    app = _app(path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(pilot, lambda: app.idle)
+    assert [t for t in threading.enumerate() if t.name == "rl-writer"] == []

@@ -29,6 +29,7 @@ from .. import (
     resume,
     revalidate,
     scanner,
+    stateio,
 )
 from ..agents import source_of
 from ..config import key_preset, load_config
@@ -558,6 +559,8 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
         self.set_interval(SUBTITLE_REFRESH_SECONDS, self._update_subtitle)
 
     def on_unmount(self) -> None:
+        self.abort_background_work()
+        self.writer.stop(timeout=0.1 if stateio.deferral_expired() else 5.0)
         proc.kill_all_children()
         self.roundups.release_lock()
 
