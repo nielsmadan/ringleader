@@ -97,3 +97,23 @@ def optional_epoch_iso(value: object) -> str | None:
         return datetime.fromtimestamp(int(value), UTC).isoformat()
     except (OverflowError, ValueError, OSError):
         return None
+
+
+def window_issue(
+    label: str,
+    *,
+    raw_pct: object,
+    parsed_pct: float | None,
+    raw_reset: object,
+    parsed_reset: str | None,
+) -> str | None:
+    """Plain-word description when a present window field is unusable; None when valid or absent."""
+    bad_pct = raw_pct is not None and parsed_pct is None
+    bad_reset = raw_reset is not None and parsed_reset is None
+    if bad_pct and bad_reset:
+        return f"{label} window has an invalid percentage and reset time."
+    if bad_pct:
+        return f"{label} window has an invalid percentage."
+    if bad_reset:
+        return f"{label} window has an invalid reset time."
+    return None

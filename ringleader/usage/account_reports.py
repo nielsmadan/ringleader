@@ -37,7 +37,6 @@ from .remote_types import (
     InvalidPayload,
     JsonGet,
     ProviderResult,
-    QuotaWindow,
     ReportData,
     ReportKind,
     ReportMode,
@@ -163,23 +162,12 @@ def _cached(run: _Run, query: AccountQuery) -> ProviderResult:
 # Claude: the status-line capture is the report
 
 
-def _partial_window_diagnostic(windows: tuple[QuotaWindow, ...]) -> Diagnostic | None:
-    bad = [w.label for w in windows if w.used_percent is None or w.resets_at is None]
-    if not bad:
-        return None
-    noun = "window has" if len(bad) == 1 else "windows have"
-    return Diagnostic(
-        "capture_partial",
-        f"{', '.join(bad)} {noun} an invalid figure; showing unknown where unreadable.",
-    )
-
-
 def _claude(run: _Run) -> ProviderResult:
     now = run.clock()
     if run.account.capture is None:
         return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
     try:
-        capture = claude_limits.read_capture(Path(run.account.capture), now)
+        capture = claude_limits.read_capture_report(Path(run.account.capture), now)
     except claude_limits.CaptureError as exc:
         return _result(
             run,
@@ -199,13 +187,13 @@ def _claude(run: _Run) -> ProviderResult:
                 "No Claude status-line capture yet; it appears after the next Claude Code reply.",
             ),
         )
-    captured_at, windows = capture
+    captured_at, windows, issues = capture
     age = (now - datetime.fromisoformat(captured_at)).total_seconds()
     return replace(
         _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
         cached=True,
         stale=age > claude_limits.DEFAULT_TTL_SECONDS,
-        diagnostic=_partial_window_diagnostic(windows),
+        diagnostic=Diagnostic("capture_partial", " ".join(issues)) if issues else None,
     )
 
 
@@ -218,7 +206,7 @@ def _antigravity_capture(
     if run.account.capture is None:
         return None, None
     try:
-        capture = antigravity_limits.read_capture(Path(run.account.capture), now)
+        capture = antigravity_limits.read_capture_report(Path(run.account.capture), now)
     except antigravity_limits.CaptureError as exc:
         return None, _result(
             run,
@@ -230,14 +218,14 @@ def _antigravity_capture(
         )
     if capture is None:
         return None, None
-    captured_at, windows = capture
+    captured_at, windows, issues = capture
     age = (now - datetime.fromisoformat(captured_at)).total_seconds()
     return (
         replace(
             _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
             cached=True,
             stale=age > antigravity_limits.DEFAULT_TTL_SECONDS,
-            diagnostic=_partial_window_diagnostic(windows),
+            diagnostic=Diagnostic("capture_partial", " ".join(issues)) if issues else None,
         ),
         None,
     )

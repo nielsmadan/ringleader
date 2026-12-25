@@ -541,21 +541,22 @@ def test_damaged_window_figures_reported_in_windows_limits_and_subscription(caps
     code, out, _ = _run(capsys, "windows")
     assert code == 0
     assert "no windows captured yet" not in out
-    assert "5h, weekly windows have an invalid figure." in out
+    assert "5-hour window has an invalid percentage." in out
+    assert "Weekly window has an invalid percentage." in out
 
     code, out, _ = _run(capsys, "windows", "--json")
     assert code == 0
     payload = json.loads(out)
     assert payload["claude"] == {}
-    assert "5h, weekly" in payload["claude_error"]
+    assert "5-hour" in payload["claude_error"] and "Weekly" in payload["claude_error"]
 
-    # One bad window + one good window: show the good one and name the bad one
+    # One bad window (reset time) + one good window: show the good one and name the bad one
     (state_dir() / "claude-limits.json").write_text(
         json.dumps(
             {
                 "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
                 "rate_limits": {
-                    "five_hour": {"used_percentage": -5, "resets_at": int(RESET.timestamp())},
+                    "five_hour": {"used_percentage": 12, "resets_at": "bad-reset"},
                     "seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())},
                 },
             }
@@ -564,20 +565,110 @@ def test_damaged_window_figures_reported_in_windows_limits_and_subscription(caps
     code, out, _ = _run(capsys, "windows")
     assert code == 0
     assert "64.0% used" in out
-    assert "5h window has an invalid figure." in out
+    assert "5-hour window has an invalid reset time." in out
 
     code, out, _ = _run(capsys, "windows", "--json")
     assert code == 0
     payload = json.loads(out)
     assert payload["claude"]["weekly"]["used_percent"] == 64.0
-    assert "5h" in payload["claude_error"]
+    assert "reset time" in payload["claude_error"]
 
     limits_doc = _limits(capsys)
     assert limits_doc["results"][0]["diagnostic"]["code"] == "capture_partial"
     assert "5-hour" in limits_doc["results"][0]["diagnostic"]["message"]
+    assert "reset time" in limits_doc["results"][0]["diagnostic"]["message"]
 
     code, out, _ = _run(capsys, "subscription", "--json", f"--account={_claude_id()}", "--cached")
     assert code == 0
     sub_doc = json.loads(out)
     assert sub_doc["results"][0]["diagnostic"]["code"] == "capture_partial"
     assert "5-hour" in sub_doc["results"][0]["diagnostic"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("claude_limits_body", "antigravity_quota"),
+    [
+        (
+            {
+                "five_hour": {"used_percentage": None, "resets_at": None},
+                "seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())},
+            },
+            {
+                "gemini-weekly": {"remaining_fraction": 0.6},
+                "3p-weekly": {"remaining_fraction": None, "reset_time": None},
+            },
+        ),
+        (
+            {"seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())}},
+            {"gemini-weekly": {"remaining_fraction": 0.6, "reset_time": RESET.isoformat()}},
+        ),
+    ],
+    ids=["null-fields", "absent-fields"],
+)
+def test_absent_or_null_capture_fields_stay_quiet_across_commands(
+    capsys, monkeypatch, claude_limits_body, antigravity_quota
+):
+    from ringleader.commands import usage as usage_cmd
+
+    monkeypatch.setattr(usage_cmd, "_now", lambda: NOW)
+    _fleet(capsys, monkeypatch)
+    (state_dir() / "claude-limits.json").write_text(
+        json.dumps(
+            {
+                "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
+                "rate_limits": claude_limits_body,
+            }
+        )
+    )
+    write_capture(
+        {
+            "version": 1,
+            "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
+            "quota": antigravity_quota,
+        }
+    )
+    limits_doc = _limits(capsys)
+    assert limits_doc["results"][0]["diagnostic"] is None
+    assert limits_doc["results"][2]["diagnostic"] is None
+
+    code, out, _ = _run(capsys, "windows", "--json")
+    assert code == 0
+    assert "claude_error" not in json.loads(out)
+
+    code, out, _ = _run(capsys, "subscription", "--json", f"--account={_claude_id()}", "--cached")
+    assert code == 0
+    assert json.loads(out)["results"][0]["diagnostic"] is None
+
+
+def test_healthy_capture_limits_json_matches_main_contract(capsys, monkeypatch):
+    _fleet(capsys, monkeypatch)
+    document = _limits(capsys)
+    assert document["results"][0] == {
+        "provider": "claude",
+        "scope": "subscription",
+        "identity": None,
+        "status": "ok",
+        "fetched_at": (NOW - timedelta(minutes=20)).isoformat(),
+        "cached": True,
+        "stale": True,
+        "data": {
+            "plan": None,
+            "account_label": None,
+            "windows": [
+                {
+                    "key": "seven_day",
+                    "label": "Weekly",
+                    "used_percent": 64.0,
+                    "duration_minutes": 10080,
+                    "resets_at": RESET.isoformat(),
+                }
+            ],
+        },
+        "diagnostic": None,
+        "account": {
+            "id": _claude_id(),
+            "label": "Claude Code",
+            "provider": "claude",
+            "origin": "detected",
+        },
+    }

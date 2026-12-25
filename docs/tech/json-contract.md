@@ -861,6 +861,7 @@ Result diagnostic codes (closed list):
 | `cache_miss` | `uncached` | no saved report for this account |
 | `no_capture` | `not_configured` | Claude has written no status-line capture yet |
 | `capture_invalid` | `error` | the capture file is unreadable or invalid |
+| `capture_partial` | `ok` | a readable capture has one or more windows with an unusable percentage or reset time (absent or `null` values stay quiet) |
 | `report_failed` | `error` | `usage limits` only: the account's saved data could not be read for another reason |
 | `not_signed_in` | `not_configured` | the Codex profile has no login, or Codex rejected it |
 | `opt_in_required` | `not_configured` | the Codex or Antigravity login is not enabled (`usage.codex_auth` / `usage.antigravity_auth`) |
@@ -968,6 +969,8 @@ Each bucket is one window: `key` is the bucket name, `label` is "Gemini weekly" 
 `rl usage local --json` (and bare `rl usage --json`) prints the local summary with `version: 1`
 and `kind: "usage_local"` added; its other keys are unchanged. Days are **UTC dates**: `--since`,
 `--until`, the `since` and `until` keys and the `per_day` keys all use the UTC date of each
+
+`rl usage windows --json` adds `claude_error` (a plain-word string) when the Claude capture file is unreadable, invalid, or contains a window with an unusable percentage or reset time; absent or `null` fields do not set `claude_error`.
 record's timestamp. `--since=YYYY-MM-DD` without `--until` runs to the newest record, so a client
 wanting a period ending today passes today's UTC date, not its local one. `--all` covers all time.
 

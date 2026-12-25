@@ -256,4 +256,20 @@ def test_all_damaged_windows_in_readable_capture_report_error(tmp_path):
     p = _write(tmp_path, _capture(five=-5.0, seven=float("nan")))
     windows, error = read_windows_report(p, NOW)
     assert windows == []
-    assert error is not None and "5h" in error and "weekly" in error
+    assert error is not None and "5-hour" in error and "Weekly" in error and "percentage" in error
+
+
+def test_absent_or_null_claude_window_fields_are_quiet(tmp_path):
+    p = _write(
+        tmp_path,
+        {
+            "captured_at": CAPTURED,
+            "rate_limits": {
+                "five_hour": {"used_percentage": None, "resets_at": None},
+                "seven_day": {"used_percentage": 20.0},
+            },
+        },
+    )
+    windows, error = read_windows_report(p, NOW)
+    assert windows == []
+    assert error is None
