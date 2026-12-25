@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from ringleader import contentsearch, jsonout, refresh, registry, searchview, slimetrail, slug
@@ -404,12 +405,17 @@ def fake_search(monkeypatch):
     calls = []
     answer = {"outcome": _outcome([_hit()])}
 
-    def fake(request):
+    def fake(request, *, binary=None):
         calls.append(request)
         if isinstance(answer["outcome"], Exception):
             raise answer["outcome"]
         return answer["outcome"]
 
+    monkeypatch.setattr(
+        slimetrail,
+        "resolve_binary",
+        lambda: slimetrail.BinaryChoice(Path("/v/slimetrail"), "bundled"),
+    )
     monkeypatch.setattr(slimetrail, "search", fake)
     monkeypatch.setattr(contentsearch, "available_agents", lambda: ["claude-code", "codex"])
     return calls, answer
@@ -500,7 +506,12 @@ def test_a_timed_out_search_starts_the_index_build_and_exits_two(
     _, answer = fake_search
     answer["outcome"] = SlimetrailTimeout("slimetrail search timed out after 300s")
     started = []
-    monkeypatch.setattr(slimetrail, "start_index", started.append)
+    started = []
+
+    def record_start(agents, *, binary=None):
+        started.append(agents)
+
+    monkeypatch.setattr(slimetrail, "start_index", record_start)
     assert _cli(registry_file, "flaky", "--content") == 2
     assert started == [("claude-code", "codex")]
     assert "now updating its index in the background" in capsys.readouterr().err
@@ -513,7 +524,7 @@ def test_a_timed_out_search_whose_index_build_fails_says_why(
     answer["outcome"] = SlimetrailTimeout("slimetrail search timed out after 300s")
     slimetrail.index_dir().mkdir(parents=True)
 
-    def broken(agents):
+    def broken(agents, *, binary=None):
         raise SlimetrailUnavailable("slimetrail index exited with status 2")
 
     monkeypatch.setattr(slimetrail, "start_index", broken)

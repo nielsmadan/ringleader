@@ -4,7 +4,9 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from .. import contentsearch, exclusions, jsonout, registry, search, searchview, slimetrail, tty
@@ -129,8 +131,11 @@ def _rescanned(registry_path: str, reg: dict[str, Any], now: str) -> tuple[dict[
         return reg, now
 
 
-def _timed_out(e: slimetrail.SlimetrailTimeout, agents: tuple[str, ...]) -> int:
-    _err(search.clean(slimetrail.after_timeout(e, agents, slimetrail.start_index)) or str(e))
+def _timed_out(e: slimetrail.SlimetrailTimeout, agents: tuple[str, ...], binary: Path) -> int:
+    def start(selected: Sequence[str]) -> None:
+        slimetrail.start_index(selected, binary=binary)
+
+    _err(search.clean(slimetrail.after_timeout(e, agents, start)) or str(e))
     return 2
 
 
@@ -179,9 +184,11 @@ def _content(args: argparse.Namespace, reg: dict[str, Any], scope: search.Scope,
     if sys.stderr.isatty():
         print("searching transcripts…", file=sys.stderr)
     try:
-        outcome = slimetrail.search(request)
+        slimetrail.refuse_with_exclusions()
+        executable = slimetrail.resolve_binary().path
+        outcome = slimetrail.search(request, binary=executable)
     except slimetrail.SlimetrailTimeout as e:
-        return _timed_out(e, agents)
+        return _timed_out(e, agents, executable)
     except (slimetrail.SlimetrailUnavailable, slimetrail.SlimetrailError) as e:
         _err(search.clean(str(e)) or "slimetrail failed")
         return 2

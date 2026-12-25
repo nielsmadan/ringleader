@@ -171,7 +171,7 @@ rl analyze reports [save ...]       # saved findings and recommendations
 rl harvests [--json]                # inbox of harvested knowledge
 rl harvests worktree <sub>          # publish harvests on a branch, with nobody watching
 rl session search <query>           # find a session by name, id prefix or cached blurb
-rl session search --content <query> # search what was said, through the bundled slimetrail
+rl session search --content <query> # search what was said, through slimetrail
 rl resume --content <query>         # the same search in the resume picker (ctrl+f there)
 rl handoff triage --project K --agent A # an agent triages one project; --dry-run previews
 rl doctor                           # what's linked, registered, and how retention is set
@@ -268,7 +268,9 @@ hooklinesinker and [slimetrail](https://github.com/nielsmadan/slimetrail), the s
 index. For each, it downloads the release pinned in `scripts/pins.json`, verifies each binary
 against the sha256 recorded in the pin and the release's `SHA256SUMS`, checks that the binary
 reports the pinned version, and copies it into `ringleader/_vendor/`. Without network access
-everything else still installs and works. Only `rl data presence` reports what is missing.
+everything else still installs and works: `rl data presence` reports what is missing, and
+content search falls back to an absolute `slimetrail` on `PATH` when no copy is staged (`rl doctor`
+shows whether the bundled copy or `PATH` is used).
 
 ```sh
 just check-hooklinesinker          # is a newer release published? (also check-slimetrail)

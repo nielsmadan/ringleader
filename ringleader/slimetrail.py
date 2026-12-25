@@ -8,12 +8,13 @@ report their size and never opens them.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import stat
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -39,8 +40,20 @@ _COMPACT = frozenset({"search_coverage", "coverage_excluded"})
 
 type Archived = Literal["include", "only", "exclude"]
 type CwdScope = Literal["current", "subtree"]
+type BinarySource = Literal["bundled", "path"]
+type PathLookup = Callable[[str, str | None], str | None]
 type Spawner = Callable[[list[str]], subprocess.Popen[bytes]]
 type IndexState = Literal["absent", "present", "unreadable"]
+
+
+@dataclass(frozen=True)
+class BinaryChoice:
+    path: Path
+    source: BinarySource
+
+    @property
+    def source_label(self) -> str:
+        return "bundled" if self.source == "bundled" else "PATH"
 
 
 class SlimetrailUnavailable(RuntimeError):
@@ -190,6 +203,42 @@ def staged_binary(
         raise SlimetrailUnavailable(str(e)) from e
 
 
+def _which(name: str, path: str | None) -> str | None:
+    return shutil.which(name, path=path)
+
+
+def _absolute_path_entries(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return os.pathsep.join(
+        entry for entry in raw.split(os.pathsep) if entry and os.path.isabs(entry)
+    )
+
+
+def resolve_binary(
+    vendor_dir: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    which: PathLookup = _which,
+    system: str | None = None,
+    machine: str | None = None,
+) -> BinaryChoice:
+    """The slimetrail binary to use: the verified bundled copy first, else an
+    absolute `slimetrail` on `PATH` when no copy is staged for this platform.
+    A staged copy that fails verification never falls back."""
+    try:
+        return BinaryChoice(
+            Path(os.path.abspath(staged_binary(vendor_dir, system, machine))), "bundled"
+        )
+    except SlimetrailNotStaged as staged_err:
+        environ = os.environ if env is None else env
+        search_path = _absolute_path_entries(environ.get("PATH"))
+        found = which("slimetrail", search_path) if search_path else None
+        if found and Path(found).is_absolute():
+            return BinaryChoice(Path(found), "path")
+        raise SlimetrailNotStaged(f"{staged_err}; none on PATH") from staged_err
+
+
 def _agent_list(agents: Iterable[str]) -> str:
     return ",".join(display_agent(a) for a in agents)
 
@@ -295,15 +344,18 @@ def _first_line(text: str) -> str | None:
     return next((line.strip() for line in text.splitlines() if line.strip()), None)
 
 
-def parse_search(result: RunResult, *, limit: int) -> SearchOutcome:
+def parse_search(
+    result: RunResult, *, limit: int, binary: Path | str | None = None
+) -> SearchOutcome:
     payload = presence.load_json_object(result.stdout)
     if payload is None:
         detail = _first_line(result.stderr) or f"exit {result.returncode}, no output"
         raise SlimetrailError(f"slimetrail search failed: {detail}")
     version = payload.get("version")
     if type(version) is not int or version != PROTOCOL:
+        target = f"slimetrail ({binary})" if binary is not None else "slimetrail"
         raise SlimetrailError(
-            f"slimetrail speaks protocol {version}, ringleader speaks protocol {PROTOCOL}"
+            f"{target} speaks protocol {version}, ringleader speaks protocol {PROTOCOL}"
         )
     raw_diagnostics = payload.get("diagnostics")
     diagnostics = tuple(
@@ -328,7 +380,7 @@ def parse_search(result: RunResult, *, limit: int) -> SearchOutcome:
     return SearchOutcome(hits, incomplete, diagnostics, limited=len(results) >= limit)
 
 
-def _refuse_with_exclusions() -> None:
+def refuse_with_exclusions() -> None:
     if reason := exclusions.whole_store_refusal("transcript search", "slimetrail"):
         raise SlimetrailUnavailable(reason)
 
@@ -343,8 +395,8 @@ def search(
     binary: Path | None = None,
     runner: Runner | None = None,
 ) -> SearchOutcome:
-    _refuse_with_exclusions()
-    executable = binary if binary is not None else staged_binary()
+    refuse_with_exclusions()
+    executable = binary if binary is not None else resolve_binary().path
     run = runner if runner is not None else presence.subprocess_runner(TIMEOUT_SECONDS)
     try:
         result = run(search_argv(executable, request))
@@ -352,7 +404,7 @@ def search(
         raise SlimetrailTimeout(f"slimetrail search timed out after {TIMEOUT_SECONDS}s") from e
     except OSError as e:
         raise SlimetrailUnavailable(f"could not run {executable}: {e}") from e
-    return parse_search(result, limit=request.limit)
+    return parse_search(result, limit=request.limit, binary=executable)
 
 
 def start_index(
@@ -365,8 +417,8 @@ def start_index(
     """Build the index in a detached process: a search killed by its timeout never gets
     to schedule slimetrail's own background update, so the next one would be as slow.
     Waits `settle` seconds so a build that fails at once is reported, not promised."""
-    _refuse_with_exclusions()
-    executable = binary if binary is not None else staged_binary()
+    refuse_with_exclusions()
+    executable = binary if binary is not None else resolve_binary().path
     try:
         process = (spawn or _detached)(index_argv(executable, agents))
     except OSError as e:
@@ -457,19 +509,24 @@ def search_rows(
     index: Path | None = None,
     system: str | None = None,
     machine: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """`rl doctor`'s search section. A missing binary is a warning, since only
     `rl session search --content` needs it; a staged one that fails its checks is an error."""
     try:
-        binary = staged_binary(vendor_dir, system, machine)
+        choice = resolve_binary(vendor_dir, env=env, system=system, machine=machine)
     except SlimetrailNotStaged as e:
         return [presence.doctor_row("slimetrail", "warn", str(e))]
     except SlimetrailUnavailable as e:
         return [presence.doctor_row("slimetrail", "error", str(e))]
-    reported = version(binary, runner)
+    reported = version(choice.path, runner)
     binary_row = (
-        presence.doctor_row("slimetrail", "ok", f"{reported} at {binary}")
+        presence.doctor_row(
+            "slimetrail", "ok", f"{reported} at {choice.path} ({choice.source_label})"
+        )
         if reported
-        else presence.doctor_row("slimetrail", "error", f"{binary} did not report a version")
+        else presence.doctor_row(
+            "slimetrail", "error", f"{choice.path} ({choice.source_label}) did not report a version"
+        )
     )
     return [binary_row, _index_row(index if index is not None else index_dir())]

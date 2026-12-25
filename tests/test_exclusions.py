@@ -570,8 +570,18 @@ def test_opencode_rows_of_an_excluded_session_are_not_read(tmp_path, capsys):
     assert "canary-hidden" not in err
 
 
-def test_content_search_and_daily_usage_refuse_and_name_the_way_out(store, tmp_path, capsys):
+def test_content_search_and_daily_usage_refuse_and_name_the_way_out(
+    store, tmp_path, capsys, monkeypatch
+):
     world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
+    marker = tmp_path / "slimetrail-ran"
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    stub = stub_dir / "slimetrail"
+    stub.write_text(f"#!/bin/sh\ntouch {marker}\necho 'slimetrail 0.4.0'\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+    monkeypatch.setenv("PATH", f"{stub_dir}:{slimetrail.os.environ.get('PATH', '')}")
 
     for argv in (
         ("session", "search", "--content", "canary"),
@@ -583,6 +593,7 @@ def test_content_search_and_daily_usage_refuse_and_name_the_way_out(store, tmp_p
         assert "rl config set session.exclude_file none" in err
     with pytest.raises(slimetrail.SlimetrailUnavailable, match="exclusion list has entries"):
         slimetrail.start_index(["codex"])
+    assert not marker.exists()
 
 
 def _index_text():

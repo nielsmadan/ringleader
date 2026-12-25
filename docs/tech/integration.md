@@ -225,12 +225,15 @@ At run time `bundled.py` finds a tool's binary under `_vendor/<platform>/` (or
 It raises `ArtifactNotStaged` when nothing is staged for this platform and `ArtifactUnavailable`
 when a staged binary is unreadable, unlisted or altered. `presence.py` turns both into
 `PresenceUnavailable`. `slimetrail.py` turns them into `SlimetrailNotStaged` (a doctor warning)
-or `SlimetrailUnavailable` (a doctor error).
+or `SlimetrailUnavailable` (a doctor error); `resolve_binary()` falls back to an absolute
+`slimetrail` on `PATH` only on `SlimetrailNotStaged`, never when a staged copy fails its checks.
 
 ### Transcript search (slimetrail)
 
-`rl session search --content` runs the bundled slimetrail. `slimetrail.py` builds its argv
-from the request, parses only its CLI JSON protocol 1 (envelope `version`, `incomplete`,
+`rl session search --content` and the resume picker resolve `slimetrail` once per command to an
+absolute path (bundled first, else `PATH`) so search and background index builds use the same
+copy; `rl doctor` reports the source (`bundled` or `PATH`), path, and version. `slimetrail.py`
+builds its argv from the request, parses only its CLI JSON protocol 1 (envelope `version`, `incomplete`,
 `diagnostics`, `data.results`) and maps its agent names to ringleader's at that boundary.
 `contentsearch.py` then joins the hits to the registry.
 

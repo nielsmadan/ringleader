@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from rich.text import Text
@@ -53,6 +55,28 @@ class TranscriptSearch:
 
     def new_runner(self) -> Killable:
         return self.runner(slimetrail.TIMEOUT_SECONDS)
+
+
+def default_transcript_search() -> TranscriptSearch:
+    """Resolve the slimetrail binary once per picker session so search and index
+    builds use the same absolute path."""
+    resolved: Path | None = None
+    lock = threading.Lock()
+
+    def binary() -> Path:
+        nonlocal resolved
+        with lock:
+            if resolved is None:
+                resolved = slimetrail.resolve_binary().path
+            return resolved
+
+    def search_with_binary(request: SearchRequest, runner: Runner) -> SearchOutcome:
+        return slimetrail.search(request, binary=binary(), runner=runner)
+
+    def start_index_with_binary(agents: Sequence[str], *, settle: float = 0.5) -> None:
+        slimetrail.start_index(agents, binary=binary(), settle=settle)
+
+    return TranscriptSearch(search=search_with_binary, start_index=start_index_with_binary)
 
 
 @dataclass(frozen=True)
