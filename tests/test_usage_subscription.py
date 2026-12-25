@@ -610,6 +610,19 @@ def test_cli_both_sources_partial_success_and_explicit_missing(monkeypatch, caps
     assert "default Codex login" in codex_text
     assert f"rl usage subscription --account={added.id}" in codex_text
 
+    # Reporting must not reconcile leftover intents on disk.
+    ctx = usage_accounts.default_context()
+    raw = json.loads(ctx.store_path.read_text())
+    orphan_home = ctx.codex_homes / "deadbeefdeadbeef"
+    orphan_home.mkdir(parents=True)
+    raw["intents"].append({"id": "deadbeefdeadbeef", "fields": [], "home": str(orphan_home)})
+    before = json.dumps(raw)
+    ctx.store_path.write_text(before)
+    assert main(["usage", "subscription", "--source", "codex"]) == 1
+    capsys.readouterr()
+    assert ctx.store_path.read_text() == before
+    assert orphan_home.exists()
+
     save_config(Config(usage_codex_auth="agent"))
 
     def auth_denied():

@@ -267,9 +267,7 @@ def _codex_not_configured_message() -> str:
     try:
         added = [
             account
-            for account in accounts.list_accounts(
-                accounts.default_context(), None, include_hidden=False
-            )
+            for account in accounts.saved_accounts(accounts.default_context())
             if account.provider == "codex" and account.origin == "added"
         ]
     except accounts.AccountError:

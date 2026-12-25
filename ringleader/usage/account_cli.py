@@ -112,35 +112,56 @@ def _use_device_auth(flag: bool | None) -> bool:
 
 
 def _stop_child(proc: subprocess.Popen[bytes]) -> None:
-    if proc.poll() is not None:
-        return
-    proc.send_signal(signal.SIGINT)
+    previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    previous_sigterm = signal.signal(signal.SIGTERM, signal.SIG_IGN)
     try:
-        proc.wait(timeout=2.0)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    proc.terminate()
-    try:
-        proc.wait(timeout=2.0)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    proc.kill()
-    proc.wait()
+        if proc.poll() is not None:
+            return
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        proc.kill()
+        proc.wait()
+    finally:
+        signal.signal(signal.SIGINT, previous_sigint)
+        signal.signal(signal.SIGTERM, previous_sigterm)
+
+
+class _SigtermError(BaseException):
+    pass
 
 
 def _run_login_child(command: list[str], environment: dict[str, str], *, lock_fd: int) -> int:
     os.set_inheritable(lock_fd, True)
+
+    def _on_sigterm(_signum: int, _frame: object) -> None:
+        raise _SigtermError
+
+    previous_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
-        proc = subprocess.Popen(command, env=environment, pass_fds=(lock_fd,))
-    except OSError as exc:
-        raise AccountError("codex_missing", f"Codex CLI could not be started: {exc}") from None
-    try:
-        return proc.wait()
-    except KeyboardInterrupt:
-        _stop_child(proc)
-        return -signal.SIGINT
+        try:
+            proc = subprocess.Popen(command, env=environment, pass_fds=(lock_fd,))
+        except OSError as exc:
+            raise AccountError("codex_missing", f"Codex CLI could not be started: {exc}") from None
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            _stop_child(proc)
+            return -signal.SIGINT
+        except _SigtermError:
+            _stop_child(proc)
+            return -signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 def _run_codex_login(
@@ -176,27 +197,41 @@ def _print_codex_allowance(account_id: str, prog: str, action: str) -> int:
     from .remote_render import remote_exit_code, render_results  # noqa: PLC0415
     from .remote_types import ReportMode  # noqa: PLC0415
 
-    document = account_document(
-        account_id, Request("subscription", ReportMode.REFRESH), clock=utc_now
-    )
-    if document.account is not None:
-        account = document.account
-        print(f"{account.label}  ({account.provider}, {account.id})")
-    if document.diagnostic is not None:
-        print(
-            f"{prog} {action}: signed in, but allowance fetch failed "
-            f"(the account and login stand): {document.diagnostic.message}",
-            file=sys.stderr,
+    try:
+        document = account_document(
+            account_id, Request("subscription", ReportMode.REFRESH), clock=utc_now
         )
-        return 0
-    render_results(document.results, kind="subscription", json_output=False, now=utc_now())
-    if remote_exit_code(document.results, cached=False, explicit=True) != 0:
+        if document.account is not None:
+            account = document.account
+            print(f"{account.label}  ({account.provider}, {account.id})")
+        if document.diagnostic is not None:
+            print(
+                f"{prog} {action}: signed in, but allowance fetch failed "
+                f"(the account and login stand): {document.diagnostic.message}",
+                file=sys.stderr,
+            )
+            return 0
+        render_results(document.results, kind="subscription", json_output=False, now=utc_now())
+        if remote_exit_code(document.results, cached=False, explicit=True) != 0:
+            print(
+                f"{prog} {action}: signed in, but allowance fetch failed "
+                "(the account and login stand).",
+                file=sys.stderr,
+            )
+    except KeyboardInterrupt:
         print(
-            f"{prog} {action}: signed in, but allowance fetch failed "
+            f"\n{prog} {action}: signed in, but allowance fetch cancelled "
             "(the account and login stand).",
             file=sys.stderr,
         )
     return 0
+
+
+def _is_signed_in(context: accounts.Context, account: Account) -> bool:
+    try:
+        return accounts.find_account(context, account.id).signed_in is True
+    except AccountError:
+        return False
 
 
 def _add(argv: list[str], prog: str) -> int:
@@ -269,7 +304,14 @@ def _add(argv: list[str], prog: str) -> int:
         )
         return 1
     if returncode != 0:
-        status_word = "cancelled" if returncode == -signal.SIGINT else "failed"
+        status_word = "cancelled" if returncode in (-signal.SIGINT, -signal.SIGTERM) else "failed"
+        if _is_signed_in(context, account):
+            print(
+                f"{prog} add: codex login {status_word}, but {account.label} ({account.id}) "
+                "is signed in.",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"{prog} add: codex login {status_word}; {account.label} ({account.id}) was added "
             f"but is not signed in. Sign in with: rl usage account sign-in {account.id}",
@@ -363,7 +405,14 @@ def _sign_in(argv: list[str], prog: str) -> int:
         print(f"{prog} sign-in: {exc.message}", file=sys.stderr)
         return 1
     if returncode != 0:
-        status_word = "cancelled" if returncode == -signal.SIGINT else "failed"
+        status_word = "cancelled" if returncode in (-signal.SIGINT, -signal.SIGTERM) else "failed"
+        if _is_signed_in(context, account):
+            print(
+                f"{prog} sign-in: codex login {status_word}, but {account.label} ({account.id}) "
+                "is signed in.",
+                file=sys.stderr,
+            )
+            return 1
         print(f"{prog} sign-in: codex login {status_word}.", file=sys.stderr)
         return 1
     return _print_codex_allowance(account.id, prog, "sign-in")

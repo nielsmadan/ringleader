@@ -483,6 +483,21 @@ def _write_fake_codex(tmp_path: Path) -> Path:
         "        print('READY', flush=True)\n"
         "        while True:\n"
         "            time.sleep(0.1)\n"
+        "    if mode == 'ignore_sigint':\n"
+        "        signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "        pid_file = os.environ.get('FAKE_CODEX_PID')\n"
+        "        if pid_file:\n"
+        "            pathlib.Path(pid_file).write_text(str(os.getpid()))\n"
+        "        print('READY', flush=True)\n"
+        "        while True:\n"
+        "            time.sleep(0.1)\n"
+        "    if mode == 'auth_then_wait':\n"
+        "        home = pathlib.Path(os.environ['CODEX_HOME'])\n"
+        "        home.mkdir(parents=True, exist_ok=True)\n"
+        "        (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'tok'}}))\n"
+        "        print('READY', flush=True)\n"
+        "        while True:\n"
+        "            time.sleep(0.1)\n"
         "    home = pathlib.Path(os.environ['CODEX_HOME'])\n"
         "    home.mkdir(parents=True, exist_ok=True)\n"
         "    (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'tok'}}))\n"
@@ -492,6 +507,12 @@ def _write_fake_codex(tmp_path: Path) -> Path:
         "    if os.environ.get('FAKE_CODEX_USAGE_MODE') == 'fail':\n"
         "        print('app-server failed', file=sys.stderr)\n"
         "        sys.exit(1)\n"
+        "    if os.environ.get('FAKE_CODEX_USAGE_MODE') == 'wait':\n"
+        "        pid_file = os.environ.get('FAKE_CODEX_APP_PID')\n"
+        "        if pid_file:\n"
+        "            pathlib.Path(pid_file).write_text(str(os.getpid()))\n"
+        "        while True:\n"
+        "            time.sleep(0.1)\n"
         "    for line in sys.stdin:\n"
         "        msg = json.loads(line)\n"
         "        mid = msg.get('id')\n"
@@ -910,3 +931,241 @@ def test_codex_add_pty_failed_fetch_keeps_login_and_exits_zero(tmp_path):
     assert code == 0, out
     assert "Logged in via device auth" in out
     assert "12% used" in out
+
+
+def test_codex_add_double_ctrl_c_under_parent_stops_codex_and_frees_lock(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    pid_file = tmp_path / "codex.pid"
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_LOGIN_MODE": "ignore_sigint",
+        "FAKE_CODEX_PID": str(pid_file),
+    }
+    # Run with a parent shell-like process that stays alive, puts rl in its own foreground
+    # process group on a PTY, and sends two Ctrl-C characters while codex ignores SIGINT.
+    driver = tmp_path / "parent.py"
+    driver.write_text(
+        "import os, pty, select, subprocess, sys, termios, time, fcntl\n"
+        "master, slave = pty.openpty()\n"
+        "fcntl.ioctl(slave, termios.TIOCSCTTY, 0)\n"
+        "proc = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import sys; from ringleader.cli import main; sys.exit(main(sys.argv[1:]))',\n"
+        "     'usage', 'account', 'add', '--provider', 'codex', '--label', 'Work'],\n"
+        "    stdin=slave, stdout=slave, stderr=slave, process_group=0, close_fds=True,\n"
+        ")\n"
+        "os.close(slave)\n"
+        "os.tcsetpgrp(master, proc.pid)\n"
+        "buf = b''\n"
+        "sent = 0\n"
+        "deadline = time.monotonic() + 10.0\n"
+        "while time.monotonic() < deadline:\n"
+        "    if select.select([master], [], [], 0.05)[0]:\n"
+        "        try:\n"
+        "            data = os.read(master, 4096)\n"
+        "        except OSError:\n"
+        "            data = b''\n"
+        "        if data:\n"
+        "            buf += data\n"
+        "            if sent == 0 and b'READY' in buf:\n"
+        "                os.write(master, b'\\x03')\n"
+        "                sent = 1\n"
+        "                time.sleep(0.15)\n"
+        "                os.write(master, b'\\x03')\n"
+        "                sent = 2\n"
+        "    if proc.poll() is not None:\n"
+        "        break\n"
+        "code = proc.wait()\n"
+        "os.close(master)\n"
+        "sys.stdout.buffer.write(buf)\n"
+        "sys.exit(code)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, str(driver)],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        start_new_session=True,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "added but is not signed in" in proc.stdout
+    assert "rl usage account sign-in " in proc.stdout
+
+    child_pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+    locks = list((tmp_path / "xdg" / "ringleader" / "usage" / "locks").glob("codex-home-*.lock"))
+    assert len(locks) == 1
+    fd = os.open(locks[0], os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def test_codex_add_pty_ctrl_c_during_fetch_exits_zero_without_traceback(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    app_pid = tmp_path / "app.pid"
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_USAGE_MODE": "wait",
+        "FAKE_CODEX_APP_PID": str(app_pid),
+    }
+    master, slave = pty.openpty()
+
+    def attach_tty() -> None:
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from ringleader.cli import main; sys.exit(main(sys.argv[1:]))",
+            "usage",
+            "account",
+            "add",
+            "--provider",
+            "codex",
+            "--label",
+            "Work",
+        ],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        preexec_fn=attach_tty,  # noqa: PLW1509
+        close_fds=True,
+    )
+    os.close(slave)
+    chunks: list[bytes] = []
+    sent = False
+    deadline = time.monotonic() + 10.0
+    try:
+        while time.monotonic() < deadline:
+            if not sent and app_pid.exists():
+                os.write(master, b"\x03")
+                sent = True
+            if select.select([master], [], [], 0.05)[0]:
+                try:
+                    data = os.read(master, 4096)
+                except OSError:
+                    data = b""
+                if data:
+                    chunks.append(data)
+            if proc.poll() is not None:
+                break
+        code = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+    out = b"".join(chunks).decode("utf-8", errors="replace")
+    assert code == 0, out
+    assert "Traceback" not in out
+    assert "account and login stand" in out
+
+
+def test_codex_add_pty_ctrl_c_after_auth_written_does_not_say_not_signed_in(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_LOGIN_MODE": "auth_then_wait",
+    }
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Work"],
+        env=env,
+        send_ctrl_c_on=b"READY",
+    )
+    assert code == 1
+    assert "not signed in" not in out
+    assert "is signed in" in out
+
+
+def test_codex_add_sigterm_to_rl_stops_codex_and_restores_handler(tmp_path):
+    import signal
+
+    from ringleader.usage import account_cli
+
+    fake = _write_fake_codex(tmp_path)
+    pid_file = tmp_path / "codex.pid"
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_LOGIN_MODE": "wait",
+        "FAKE_CODEX_PID": str(pid_file),
+    }
+    master, slave = pty.openpty()
+
+    def attach_tty() -> None:
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from ringleader.cli import main; sys.exit(main(sys.argv[1:]))",
+            "usage",
+            "account",
+            "add",
+            "--provider",
+            "codex",
+            "--label",
+            "Work",
+        ],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        preexec_fn=attach_tty,  # noqa: PLW1509
+        close_fds=True,
+    )
+    os.close(slave)
+    try:
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert pid_file.exists()
+        proc.terminate()
+        code = proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+    assert code == 1
+    child_pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+    # Also verify SIGTERM handler is restored after _run_login_child
+    sentinel = signal.getsignal(signal.SIGTERM)
+    lock_file = tmp_path / "test.lock"
+    lock_file.write_text("")
+    fd = os.open(lock_file, os.O_RDONLY)
+    try:
+        assert (
+            account_cli._run_login_child(
+                [sys.executable, "-c", "pass"], dict(os.environ), lock_fd=fd
+            )
+            == 0
+        )
+    finally:
+        os.close(fd)
+    assert signal.getsignal(signal.SIGTERM) is sentinel
