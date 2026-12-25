@@ -80,7 +80,7 @@ Facts, rebuilt only by re-extracting a transcript:
 - `user_messages`, `compactions`, `rewinds`.
 - `failures`: transcripts that could not be extracted, with the fingerprint and `facts_version`
   they failed at.
-- `meta`: `facts_version`, `derive_version`, `created_at`, `complete_at`.
+- `meta`: `facts_version`, `derive_version`, `created_at`, `complete_at`, and transient `scrub_pending` (set while an excluded-session `VACUUM` and WAL truncation are unfinished; holds no session text, title or ID).
 
 Derived, rebuilt from the facts alone:
 
@@ -173,6 +173,15 @@ output is still produced.
   build and nothing else.
 - `--index DIR` moves the index, the lock and `labels.sqlite` together. Saved reports and the
   Codex start cache stay under the state dir (see below).
+- Removing excluded transcripts (`ingest.drop_excluded` / `ingest.leave_out_excluded`) sets
+  `meta.scrub_pending` in the same transaction as the row deletions, then runs `VACUUM` and
+  checks the result row of `PRAGMA wal_checkpoint(TRUNCATE)` (`busy == 0` and `log <= 0`) before
+  clearing the marker. Both the write lock (`wait=False`) and SQLite busy timeout fail promptly on
+  a busy index with `IndexUnavailable` instead of blocking; the next command that opens the index
+  (refresh, `--no-refresh`, or `rl data exclusions --forget`) finishes the scrub even if the
+  exclusion list is now empty. `rl data exclusions --forget` always runs `VACUUM` and WAL
+  truncation on every index file (setting `scrub_pending` if it fails), so an index cleaned by an
+  older `rl` without a marker can be scrubbed by running `--forget` once.
 
 ## Discovery and archive dispatch
 

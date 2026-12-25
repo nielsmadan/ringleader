@@ -34,6 +34,7 @@ FACTS_VERSION: int = 9
 DERIVE_VERSION: int = 6
 LABELS_SCHEMA_VERSION: int = 1
 BUSY_TIMEOUT_SECONDS = 30.0
+SCRUB_PENDING_KEY = "scrub_pending"
 INDEX_FILE = re.compile(r"^index-v(\d+)\.sqlite(?:-wal|-shm)?$")
 
 FACTS_DDL: tuple[str, ...] = (
@@ -208,16 +209,19 @@ def labels_fingerprint() -> str:
     return _sha256({"labels_ddl": LABELS_DDL})
 
 
-def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+def connect(
+    path: Path, *, read_only: bool = False, busy_timeout: float | None = None
+) -> sqlite3.Connection:
+    timeout = BUSY_TIMEOUT_SECONDS if busy_timeout is None else busy_timeout
     if read_only:
         conn = sqlite3.connect(
             path.absolute().as_uri() + "?mode=ro",
             uri=True,
-            timeout=BUSY_TIMEOUT_SECONDS,
+            timeout=timeout,
             isolation_level=None,
         )
     else:
-        conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+        conn = sqlite3.connect(path, timeout=timeout, isolation_level=None)
     try:
         if read_only:
             conn.execute("PRAGMA query_only = ON")
@@ -286,6 +290,18 @@ def index_versions(conn: sqlite3.Connection) -> tuple[int | None, int | None]:
 
 def is_complete(conn: sqlite3.Connection) -> bool:
     return "complete_at" in _meta(conn)
+
+
+def scrub_pending(conn: sqlite3.Connection) -> bool:
+    return SCRUB_PENDING_KEY in _meta(conn)
+
+
+def mark_scrub_pending(conn: sqlite3.Connection) -> None:
+    _set_meta(conn, SCRUB_PENDING_KEY, "1")
+
+
+def clear_scrub_pending(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM meta WHERE key = ?", (SCRUB_PENDING_KEY,))
 
 
 def is_cold(conn: sqlite3.Connection) -> bool:

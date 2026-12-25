@@ -31,6 +31,7 @@ COMMIT_EVERY = 200
 FAILURE_RATIO_LIMIT = 0.20
 FAILURE_RATIO_MIN_ATTEMPTED = 20
 SNIFF_LINES = 20
+SCRUB_BUSY_TIMEOUT_SECONDS = 0.5
 WAITING_NOTICE = "waiting for another rl process to finish the analysis index…"
 FOREIGN_FIRST_TYPES = frozenset({"session_start", "session"})
 
@@ -456,36 +457,71 @@ def excluded_transcripts(
     )
 
 
-def drop_excluded(path: Path, excluded: exclusions.Exclusions) -> None:
-    with closing(store.connect(path)) as conn:
+def _truncate_wal(conn: sqlite3.Connection) -> None:
+    row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if row is None or row[0] != 0 or row[1] > 0:
+        raise sqlite3.OperationalError(
+            "another process is using the analysis index; WAL could not be truncated"
+        )
+
+
+def drop_excluded(
+    path: Path, excluded: exclusions.Exclusions, *, always_scrub: bool = False
+) -> None:
+    timeout = min(store.BUSY_TIMEOUT_SECONDS, SCRUB_BUSY_TIMEOUT_SECONDS)
+    with closing(store.connect(path, busy_timeout=timeout)) as conn:
         conn.execute("PRAGMA secure_delete = ON")
         with store.transaction(conn):
-            store.drop_transcripts(conn, excluded_transcripts(conn, excluded))
+            to_drop = excluded_transcripts(conn, excluded) if excluded else ()
+            if to_drop:
+                store.drop_transcripts(conn, to_drop)
+                store.mark_scrub_pending(conn)
+            elif always_scrub:
+                store.mark_scrub_pending(conn)
+            elif not store.scrub_pending(conn):
+                return
         # secure_delete leaves copies behind in pages that were rebalanced
         conn.execute("VACUUM")
+        _truncate_wal(conn)
+        with store.transaction(conn):
+            store.clear_scrub_pending(conn)
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
-def _leave_out_excluded(index_dir: Path, path: Path) -> None:
-    """An index built before a session was excluded still holds its text. Whatever reads
-    the index next, with or without a refresh, must not find it."""
-    excluded = exclusions.current()
-    if not excluded or not path.is_file() or not path.stat().st_size:
-        return
+def leave_out_excluded(
+    index_dir: Path,
+    path: Path,
+    excluded: exclusions.Exclusions | None = None,
+    *,
+    always_scrub: bool = False,
+) -> bool:
+    if not path.is_file() or not path.stat().st_size:
+        return False
+    active = exclusions.current() if excluded is None else excluded
+    if not always_scrub:
+        try:
+            with closing(store.connect(path, read_only=True)) as conn:
+                has_rows = bool(active and excluded_transcripts(conn, active))
+                if not has_rows and not store.scrub_pending(conn):
+                    return False
+        except sqlite3.Error as error:
+            raise _unreadable(path, error) from error
     try:
-        with closing(store.connect(path, read_only=True)) as conn:
-            if not excluded_transcripts(conn, excluded):
-                return
-    except sqlite3.Error as error:
-        raise _unreadable(path, error) from error
-    try:
-        with store.index_write_lock(paths.analysis_lock_path(index_dir), wait=True):
-            drop_excluded(path, excluded)
+        with store.index_write_lock(paths.analysis_lock_path(index_dir), wait=False) as acquired:
+            if not acquired:
+                raise store.IndexUnavailable(
+                    f"the analysis index at {path} is busy and could not finish removing"
+                    " excluded sessions; retry on the next run",
+                    reason="unwritable",
+                )
+            drop_excluded(path, active, always_scrub=always_scrub)
     except (OSError, sqlite3.Error) as error:
         raise store.IndexUnavailable(
-            f"the analysis index at {path} holds excluded sessions and cannot be changed: {error}",
+            f"the analysis index at {path} could not finish removing excluded sessions"
+            f" ({error}); retry on the next run",
             reason="unwritable",
         ) from error
+    return True
 
 
 def prepare_index(  # noqa: PLR0913 -- injection points the suite drives
@@ -500,7 +536,7 @@ def prepare_index(  # noqa: PLR0913 -- injection points the suite drives
     progress: Callable[[int, int], None] | None = None,
 ) -> IngestStats:
     path = paths.analysis_index_path(store.FACTS_VERSION, index_dir)
-    _leave_out_excluded(index_dir, path)
+    leave_out_excluded(index_dir, path)
     if not refresh:
         return _read_without_refresh(path, paths.analysis_lock_path(index_dir), notice)
     build = _Build(index_dir, rebuild, roots, now.isoformat(), notice, extractor, progress)

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
 from . import exclusions, registry
 from .analysis import ingest, store
-from .paths import analysis_dir, analysis_lock_path
+from .paths import analysis_dir
 
 TEXT_FIELDS: Final = (
     "title",
@@ -26,6 +27,7 @@ TEXT_FIELDS: Final = (
 class Stored:
     registry_ids: tuple[str, ...]
     index_transcripts: int
+    scrubbed_indexes: int = 0
 
 
 def _copies(row: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -55,11 +57,8 @@ def find(registry_path: str) -> Stored:
     rows = _rows(registry.load_registry(registry_path), excluded)
     found = 0
     for path in _indexes():
-        conn = store.connect(path, read_only=True)
-        try:
+        with closing(store.connect(path, read_only=True)) as conn:
             found += len(ingest.excluded_transcripts(conn, excluded))
-        finally:
-            conn.close()
     return Stored(tuple(dict.fromkeys(map(registry.qualified_id, rows))), found)
 
 
@@ -74,8 +73,10 @@ def forget(registry_path: str) -> Stored:
 
     if before.registry_ids:
         registry.mutate_registry(registry_path, blank)
-    if before.index_transcripts:
-        with store.index_write_lock(analysis_lock_path(analysis_dir()), wait=True):
-            for path in _indexes():
-                ingest.drop_excluded(path, excluded)
-    return before
+    index_dir = analysis_dir()
+    scrubbed = sum(
+        1
+        for path in _indexes()
+        if ingest.leave_out_excluded(index_dir, path, excluded, always_scrub=True)
+    )
+    return replace(before, scrubbed_indexes=scrubbed)
