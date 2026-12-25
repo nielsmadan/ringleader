@@ -86,6 +86,8 @@ def cmd_exclusions(argv: list[str]) -> int:
             print(f"removed orphan sidecar: {sidecar_path}")
         for item in failed:
             print(f"not scrubbed: {item['path']}: {item['error']}", file=sys.stderr)
+        if not (scrubbed or sidecars or failed):
+            print("no analysis index to scrub")
     else:
         for item in failed:
             print(f"unreadable analysis index: {item['path']}: {item['error']}", file=sys.stderr)
