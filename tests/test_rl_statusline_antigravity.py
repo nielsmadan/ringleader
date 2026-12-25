@@ -1,4 +1,3 @@
-import contextlib
 import fcntl
 import json
 import os
@@ -86,17 +85,46 @@ def _command(settings):
     return json.loads(settings.read_bytes())["statusLine"]["command"]
 
 
-def _run(command, tmp_path, payload=PAYLOAD, **options):
-    """As Antigravity runs it, from a process whose HOME is not the installer's."""
-    return subprocess.run(
-        ["/bin/sh", "-c", command],
-        input=payload,
-        capture_output=True,
-        env={"HOME": str(tmp_path / "elsewhere"), "PATH": os.environ["PATH"]},
-        timeout=30,
-        check=False,
+def _environment(tmp_path, **extra):
+    """An environment whose HOME is not the installer's, with its own temporary folder."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(exist_ok=True)
+    home = str(tmp_path / "elsewhere")
+    return {"HOME": home, "PATH": os.environ["PATH"], "TMPDIR": str(scratch), **extra}
+
+
+def _start(command, tmp_path, env=None, **options):
+    return subprocess.Popen(
+        ["sh", "-c", command],  # as Antigravity runs it
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env or _environment(tmp_path),
+        start_new_session=True,
         **options,
     )
+
+
+def _settle(process):
+    """Wait for everything the line left behind: the capture runs on after it."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass  # macOS, while the group holds only processes not yet reaped
+        time.sleep(0.02)
+    raise AssertionError("the capture did not end")
+
+
+def _run(command, tmp_path, payload=PAYLOAD, env=None, **options):
+    with _start(command, tmp_path, env, **options) as process:
+        out, err = process.communicate(payload, timeout=60)
+    _settle(process)
+    assert not list((tmp_path / "scratch").glob("*"))
+    return subprocess.CompletedProcess(process.args, process.returncode, out, err)
 
 
 def _outcome(result):
@@ -122,6 +150,9 @@ def _captured():
         '{"statusLine":{"command":"echo \\u0068i \\/ done","type":"command"},"a":1}',
         _document("cat <<'EOF'\nfrom a heredoc\nEOF"),
         _document("false ||\necho two lines"),
+        _document("echo x \\"),
+        _document('echo "unterminated'),
+        _document("echo $0; exit 4"),
     ],
 )
 def test_an_existing_line_is_kept_captured_and_restored(settings, tmp_path, original):
@@ -254,41 +285,45 @@ def test_concurrent_lines_all_print_and_leave_one_capture(settings, tmp_path):
     _write(settings, _document("echo line"))
     _install()
 
-    running = [
-        subprocess.Popen(
-            ["/bin/sh", "-c", _command(settings)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        for _ in range(12)
-    ]
-    results = [(*p.communicate(PAYLOAD, timeout=30), p.returncode) for p in running]
+    running = [_start(_command(settings), tmp_path) for _ in range(12)]
+    results = [(*p.communicate(PAYLOAD, timeout=60), p.returncode) for p in running]
+    for process in running:
+        _settle(process)
 
     assert results == [(b"line\n", b"", 0)] * 12
     assert "40% used" in _used()
 
 
-def test_the_capture_outlives_a_kill_of_the_process_group(settings, tmp_path):
-    _write(settings, _document("echo line"))
+def test_killing_the_line_ends_the_previous_command_and_keeps_the_capture(settings, tmp_path):
+    started = tmp_path / "started"
+    _write(settings, _document(f": > {shlex.quote(str(started))}; exec sleep 60"))
     _install()
-
-    process = subprocess.Popen(
-        ["/bin/sh", "-c", _command(settings)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        start_new_session=True,
-    )
+    process = _start(_command(settings), tmp_path)
     assert process.stdin is not None
-    assert process.stdout is not None
     process.stdin.write(PAYLOAD)
     process.stdin.close()
-    process.wait(timeout=30)
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
-    process.stdout.close()
+    process.stdin = None
+    deadline = time.monotonic() + 30
+    while not started.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
 
-    assert _captured().exists()
+    # as Antigravity stops a line: the process it started, and nothing else
+    process.kill()
+    out, _ = process.communicate(timeout=20)
+    _settle(process)
+
+    assert (process.returncode, out) == (-signal.SIGKILL, b"")
+    assert "40% used" in _used()
+
+
+def test_without_a_temporary_folder_the_line_still_runs(settings, tmp_path):
+    _write(settings, _document(ORIGINAL))
+    env = _environment(tmp_path, TMPDIR=str(tmp_path / "missing"))
+    before = _run(_command(settings), tmp_path, env=env)
+    _install()
+
+    assert _outcome(_run(_command(settings), tmp_path, env=env)) == _outcome(before)
+    assert not _captured().exists()
 
 
 @pytest.mark.parametrize("original", [_document(ORIGINAL), "{}"])
@@ -315,8 +350,13 @@ def test_a_stuck_capture_does_not_hold_the_line(settings, tmp_path, monkeypatch)
     _install()
     started = time.monotonic()
 
-    assert _outcome(_run(_command(settings), tmp_path)) == (5, b"line\n", b"")
-    assert time.monotonic() - started < 3
+    with _start(_command(settings), tmp_path) as process:
+        out, err = process.communicate(PAYLOAD, timeout=60)
+    elapsed = time.monotonic() - started
+    _settle(process)
+
+    assert (process.returncode, out, err) == (5, b"line\n", b"")
+    assert elapsed < 3
 
 
 def test_a_second_install_changes_nothing(settings, capsys):
@@ -380,22 +420,49 @@ def test_uninstall_works_after_antigravity_rewrites_the_file(settings):
 @pytest.mark.parametrize(
     ("original", "restored"),
     [
-        ('{"a": 1}', {"a": 1, "b": 2}),
+        ('{"a": 1}', {"a": 1, "statusLine": {"enabled": False, "padding": 2}, "b": 2}),
+        (None, {"statusLine": {"enabled": False, "padding": 2}, "b": 2}),
         (
             '{"statusLine": {"padding": 1}}',
-            {"statusLine": {"padding": 1, "enabled": False}, "b": 2},
+            {"statusLine": {"padding": 2, "enabled": False}, "b": 2},
         ),
     ],
 )
-def test_uninstall_after_the_user_changes_a_capture_only_entry(settings, original, restored):
-    _write(settings, original)
+def test_uninstall_keeps_what_was_added_to_a_capture_only_entry(settings, original, restored):
+    if original is not None:
+        _write(settings, original)
     _install()
     document = json.loads(settings.read_bytes())
-    document["statusLine"]["enabled"] = False
+    document["statusLine"].update({"enabled": False, "padding": 2})
     _write(settings, json.dumps({**document, "b": 2}))
 
     assert _uninstall() == 0
     assert json.loads(settings.read_bytes()) == restored
+
+
+@pytest.mark.parametrize(
+    ("original", "installed"),
+    [(_document(ORIGINAL), False), (_document(ORIGINAL), True), (None, True), ("{}", False)],
+)
+def test_a_change_made_while_it_asks_is_not_overwritten(
+    settings, monkeypatch, capsys, original, installed
+):
+    if original is not None:
+        _write(settings, original)
+    if installed:
+        _install()
+    changed = b'{"trustedWorkspaces": ["/w"]}'
+
+    def answer(_):
+        settings.write_bytes(changed)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    act = statusline.cmd_uninstall if installed else statusline.cmd_install
+
+    assert act(["--agent", "antigravity"]) == 1
+    assert settings.read_bytes() == changed
+    assert "changed while this was waiting" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -419,8 +486,6 @@ def test_a_status_line_that_is_off_stays_off(settings, capsys, original):
         '{"statusLine": {"command": 3}}',
         '{"statusLine": {}, "statusLine": {}}',
         '{"statusLine": {"command": "echo shadowed", "command": "echo live"}}',
-        _document('echo "unterminated'),
-        _document("echo x \\"),
     ],
 )
 def test_a_file_that_cannot_be_edited_safely_is_left_alone(settings, capsys, original):

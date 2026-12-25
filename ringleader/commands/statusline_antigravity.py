@@ -1,9 +1,9 @@
 """The Antigravity half of `rl install/uninstall statusline` and its `rl doctor` rows.
 
-The installed `statusLine.command` is shell, run by Antigravity with `sh -c`: it hands the
-payload to `rl usage capture antigravity` and to the command that was there before, and
-exits as that one did. Its first line records what it replaced, so uninstall puts the
-settings file back byte for byte.
+The installed `statusLine.command` is shell, run by Antigravity with `sh -c`: it starts
+`rl usage capture antigravity` on the payload and `exec`s the command that was there before
+with the same payload on stdin. Its first line records what it replaced, so uninstall puts
+the settings file back byte for byte.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ import json
 import os
 import shlex
 import shutil
-import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +28,7 @@ from .statusline import (
     _object_key_span,
     _top_level_key_count,
     _ws_end,
+    changed_note,
 )
 
 MARKER = "# ringleader-antigravity-capture "
@@ -64,18 +64,22 @@ def installed_command(installed: Installed) -> str:
     original = _original_command(installed.was)
     if original is None:
         return f"{header}\n{capture} >/dev/null 2>&1 || :"
+    # Antigravity kills only the process it started, so the previous command must `exec`
+    # into it. Its stdin is an unlinked file: a pipe would leave a second process behind.
     return "\n".join(
         [
             header,
+            f"_rl_cmd={shlex.quote(original)}",
+            '_rl_f=$(mktemp "${TMPDIR:-/tmp}/rl-status.XXXXXX" 2>/dev/null) || exec sh -c "$_rl_cmd"',
             "_rl_in=$(cat; printf x); _rl_in=${_rl_in%x}",
-            f"{{ printf '%s' \"$_rl_in\" | {capture}; }} >/dev/null 2>&1 &",
-            "_rl_job=$!",
-            "printf '%s' \"$_rl_in\" 2>/dev/null | (",
-            original,
-            ")",
-            "_rl_rc=$?",
-            'wait "$_rl_job" 2>/dev/null',
-            'exit "$_rl_rc"',
+            'if printf \'%s\' "$_rl_in" 2>/dev/null >"$_rl_f"; then',
+            '  exec 3<"$_rl_f" 4<"$_rl_f"',
+            '  rm -f "$_rl_f"',
+            f"  {capture} <&3 >/dev/null 2>&1 3<&- 4<&- &",
+            '  exec sh -c "$_rl_cmd" <&4 3<&- 4<&-',
+            "fi",
+            'rm -f "$_rl_f"',
+            'printf \'%s\' "$_rl_in" 2>/dev/null | sh -c "$_rl_cmd"',
         ]
     )
 
@@ -210,18 +214,6 @@ def _capture_entry(installed: Installed, previous: object) -> dict[str, Any]:
     }
 
 
-def _checked(installed: Installed) -> str:
-    """The command to install, unless the original does not end cleanly and would run
-    into the lines after it."""
-    command = installed_command(installed)
-    original = _original_command(installed.was) or ""
-    continued = (len(original) - len(original.rstrip("\\"))) % 2 == 1
-    parsed = subprocess.run(["/bin/sh", "-n", "-c", command], capture_output=True, check=False)
-    if continued or parsed.returncode != 0:
-        raise Refused("the existing command can't be wrapped safely; it does not end cleanly")
-    return command
-
-
 def install_edit(raw: str | None, rl: str, state: str) -> tuple[str | None, str]:
     """The settings text to write, or None when there is nothing to do, and why."""
     if raw is None:
@@ -254,14 +246,14 @@ def install_edit(raw: str | None, rl: str, state: str) -> tuple[str | None, str]
     if span is None:
         raise Refused("could not find statusLine.command in the file")
     installed = Installed(rl, state, {"command": inner[slice(*span)]})
-    wrapped = _checked(installed)
+    wrapped = installed_command(installed)
     return _with_command(raw, json.dumps(wrapped, ensure_ascii=False)), "installed"
 
 
-def _restored_status_line(current: object, installed: Installed, literal: str) -> str:
-    """The text that replaces an installed `statusLine` object that had no command before:
-    the original bytes, unless the object has been changed since."""
-    previous = json.loads(literal)
+def _restored_status_line(current: object, installed: Installed, literal: str | None) -> str | None:
+    """The `statusLine` text where there was no command before: what was there, plus any
+    key added since. None when nothing is left of it."""
+    previous = None if literal is None else json.loads(literal)
     if not isinstance(current, dict) or current == _capture_entry(installed, previous):
         return literal
     before = previous if isinstance(previous, dict) else {}
@@ -270,6 +262,8 @@ def _restored_status_line(current: object, installed: Installed, literal: str) -
         **{k: v for k, v in current.items() if k not in ours},
         **{k: before[k] for k in ours if k in before},
     }
+    if not merged and literal is None:
+        return None
     return json.dumps(merged, ensure_ascii=False)
 
 
@@ -278,11 +272,12 @@ def uninstall_edit(raw: str, installed: Installed) -> str | None:
     was = installed.was or {}
     if "command" in was:
         return _with_command(raw, was["command"])
-    if "statusLine" in was:
-        span = _object_key_span(raw, "statusLine")
-        assert span is not None
-        current = json.loads(raw)["statusLine"]
-        return _replaced(raw, span, _restored_status_line(current, installed, was["statusLine"]))
+    span = _object_key_span(raw, "statusLine")
+    assert span is not None
+    current = json.loads(raw)["statusLine"]
+    restored = _restored_status_line(current, installed, was.get("statusLine"))
+    if restored is not None:
+        return _replaced(raw, span, restored)
     without = _without_key(raw)
     return None if was.get("created") and json.loads(without) == {} else without
 
@@ -334,7 +329,7 @@ def install(path: Path, yes: bool) -> int:
         print(f"antigravity: left {path} alone: {error}", file=sys.stderr)
         return 1
     generated = loadout_outputs(os.environ, Path.home()).owns(path)
-    rc = _written(path, raw or "", new_raw, yes, f"{message} the Antigravity capture")
+    rc = _written(path, raw, new_raw, yes, f"{message} the Antigravity capture")
     if rc:
         return rc
     if generated:
@@ -347,9 +342,19 @@ def install(path: Path, yes: bool) -> int:
     return 0
 
 
-def _written(path: Path, before: str, after: str, yes: bool, verb: str) -> int:
+def _changed(path: Path, expected: str | None) -> bool:
+    """Whether the file no longer holds what the edit was made from."""
     try:
-        return _confirm_and_write(path, before, after, yes, verb)
+        return _read(path) != expected
+    except Refused:
+        return True
+
+
+def _written(path: Path, before: str | None, after: str, yes: bool, verb: str) -> int:
+    try:
+        return _confirm_and_write(
+            path, before or "", after, yes, verb, stale=lambda: _changed(path, before)
+        )
     except OSError as error:
         print(f"antigravity: could not write {path}: {error}", file=sys.stderr)
         return 1
@@ -363,6 +368,9 @@ def _remove(path: Path, raw: str, yes: bool) -> int:
     if not yes and input(f"Delete {path}? [y/N] ").strip().lower() not in ("y", "yes"):
         print("aborted")
         return 0
+    if _changed(path, raw):
+        print(changed_note(path), file=sys.stderr)
+        return 1
     try:
         path.unlink()
     except OSError as error:

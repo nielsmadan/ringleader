@@ -124,9 +124,13 @@ exits 0 whether or not it saved anything, so it can't break a status line; 2 mea
 which is also what an `rl` without this command returns. A capture can therefore be skipped
 silently: `rl doctor` shows the capture file's age.
 
-A process started in the background from a shell status line can be killed with its process group
-once the line has printed, so wait for it. From Python, start it with `start_new_session=True`
-and you need not wait.
+Antigravity stops a status line by killing only the process it started, so a capture left in the
+background finishes on its own. Don't wait for it, and send its output elsewhere so it does not
+hold the status line open:
+
+```sh
+printf '%s' "$payload" | rl usage capture antigravity >/dev/null 2>&1 &
+```
 
 ## Starting a fresh session
 

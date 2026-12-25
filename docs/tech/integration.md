@@ -131,18 +131,20 @@ A Claude status line the installer will not touch gets the snippet printed for m
 handles Antigravity, which runs `statusLine.command` with `sh -c`
 ([Antigravity's docs](https://antigravity.google/docs/cli/statusline)). The installed command:
 
-- is shell that embeds the previous command unchanged in a subshell, so it runs in the same shell
-  dialect with the same environment, and exits with its code;
-- holds the payload in an unexported variable, so both readers get the same bytes;
-- runs the capture beside the previous command and waits for it: a background job left behind is
-  killed when the process group is, and `set -m` does not work under `dash`;
+- `exec`s the previous command with `sh -c`, so it is the process Antigravity started and can
+  stop, with the same shell, environment, output and exit code. Antigravity kills that process
+  alone ([observed](../reference/provider-usage.md)); anything left in a subshell or pipeline
+  would run on, holding its stdout;
+- gives it the payload on an unlinked temporary file, because feeding a pipe needs a second
+  process. A heredoc would add a newline;
+- starts the capture in the background and does not wait, so it survives that kill;
 - names `rl` and the state folder absolutely, because `HOME` may differ, and starts with a JSON
   comment recording them and the text it replaced. Uninstall rebuilds the command from that record
   and refuses if the two differ. So a change to the wrapper must keep recognising the earlier
   form, or existing installs read as edited by hand.
 
-Install runs `sh -n` over the result and refuses a previous command that does not end cleanly. A
-command, or a script it names, that contains `usage capture antigravity` is not wrapped.
+A command, or a script it names, that contains `usage capture antigravity` is not wrapped. The
+settings file is read again after the confirmation, and left alone if it has changed.
 
 ### Safe writes
 

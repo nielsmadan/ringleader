@@ -115,27 +115,29 @@ The settings file is `--settings PATH` → `RINGLEADER_ANTIGRAVITY_SETTINGS` →
 `~/.gemini/antigravity-cli/settings.json`. `install` shows the diff, asks, and keeps the old file
 as `settings.json.bak`. Restart Antigravity afterwards.
 
-**With a status line of your own**, `statusLine.command` becomes a short shell command that gives
-the payload to [`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity) and, byte
-for byte, to your command. Your command is kept inside it, runs in the same shell, and its output
-and exit code are what Antigravity sees. Your script is not edited. A script that already runs
-`rl usage capture antigravity` is left as it is.
+**With a status line of your own**, `statusLine.command` becomes a short shell command that
+starts [`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity) in the background and
+then turns into your command (`exec sh -c`), with the same payload, byte for byte, on stdin. So
+its output and exit code are what Antigravity sees, and Antigravity can still stop it when it
+hangs. Your script is not edited. A script that already runs `rl usage capture antigravity` is
+left as it is.
 
 **With no status line**, it adds one that only captures and prints nothing, with
 `"stack_with_default": true`, so Antigravity's built-in line stays.
 
-**The delay.** The command waits for the capture before it exits, because a capture left running
-behind it can be killed with it. A status line that takes longer than `rl` to start is not slowed
-down. A faster one is slowed by the difference, measured at 25 to 100 ms depending on how quickly
-Python starts on the machine and how busy it is. The capture gives up after about a second.
+Your command reads the payload from a temporary file instead of a pipe. The file is in `TMPDIR`,
+readable only by you, and removed before your command starts; a stop in that instant can leave it
+behind. Preparing it adds about 20 ms to a redraw. Without a temporary folder your command still
+runs, and nothing is captured.
 
 If `rl` is later removed or moved, your status line still shows; run `rl install statusline` again
 to point at the new `rl` or state folder. `statusLine.enabled: false` is left as it is, and
 nothing is captured while the status line is off.
 
 A file loadout generates is not edited: `install` prints the `"statusLine"` entry to put in
-loadout's source. `uninstall` puts the settings file back as it was, and refuses if the installed
-command has been edited by hand. Windows is not supported.
+loadout's source. `uninstall` puts the settings file back as it was, keeping any `statusLine` key added since, and
+refuses if the installed command has been edited by hand. Neither writes a file that changed while
+it was asking. Windows is not supported.
 
 `rl doctor` reports whether the capture is installed and how old the capture file is.
 

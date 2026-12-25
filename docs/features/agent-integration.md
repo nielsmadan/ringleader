@@ -91,8 +91,8 @@ is about to happen.
 rather than guesses when the settings file is ambiguous — printing the snippet for manual
 placement instead.
 
-For Antigravity it replaces `statusLine.command` with a command that feeds the payload to
-`rl usage capture antigravity` and to the previous command, whose output and exit code are kept.
+For Antigravity it replaces `statusLine.command` with a command that starts
+`rl usage capture antigravity` and then `exec`s the previous command with the same payload.
 With no previous command it adds a capture-only line stacked under Antigravity's own.
 
 ## Removable by design
