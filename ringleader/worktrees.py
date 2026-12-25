@@ -40,10 +40,15 @@ class PreparedWorktree:
 
 
 def command(argv: Sequence[str], cwd: Path, *, timeout: float = 120) -> str:
-    env = clean_git_env() if argv and argv[0] == "git" else None
     try:
         result = subprocess.run(
-            argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout, env=env
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+            env=clean_git_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise WorktreeError(f"{argv[0]} failed: {exc}") from exc

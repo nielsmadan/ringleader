@@ -13,6 +13,7 @@ from ringleader.publish_git import (
     is_documentation_path,
     read_report_paths,
     require_clean_base,
+    stage_paths,
     status_paths,
     validate_prepared_changes,
     verify_published_commit,
@@ -656,3 +657,23 @@ def test_inspect_checkout_ignores_inherited_git_location(repo, tmp_path, monkeyp
     state = inspect_checkout(repo.path)
     assert Path(state.root).resolve() == repo.path.resolve()
     assert state.head == repo.head
+
+
+def test_stage_paths_ignores_inherited_git_location(repo, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    run_git(other, "init")
+    (other / "other.txt").write_text("other\n")
+    run_git(other, "add", "other.txt")
+    run_git(other, "config", "user.name", "Test User")
+    run_git(other, "config", "user.email", "test@example.com")
+    run_git(other, "commit", "-m", "other")
+    other_index_before = (other / ".git" / "index").read_bytes()
+    repo_index_before = (repo.path / ".git" / "index").read_bytes()
+    (repo.path / "README.md").write_text("updated docs\n")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+    tree = stage_paths(repo.path, ("README.md",))
+    assert tree
+    assert (other / ".git" / "index").read_bytes() == other_index_before
+    assert (repo.path / ".git" / "index").read_bytes() != repo_index_before

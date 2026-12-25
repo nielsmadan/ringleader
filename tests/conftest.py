@@ -62,25 +62,11 @@ def golden(request: pytest.FixtureRequest) -> Callable[..., None]:
     return golden_checker(request)
 
 
-def _isolate_git_env(patch: pytest.MonkeyPatch) -> None:
-    for name in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", *GIT_LOCATION_ENV):
-        patch.delenv(name, raising=False)
-    patch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-    patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-
-
 @pytest.fixture(autouse=True)
 def _no_real_antigravity_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # `rl install statusline` acts on every agent it finds, so none may be the machine's own
     absent = tmp_path / "no-antigravity" / "settings.json"
     monkeypatch.setenv("RINGLEADER_ANTIGRAVITY_SETTINGS", str(absent))
-
-
-def _isolate_git_env(patch: pytest.MonkeyPatch) -> None:
-    for name in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", *GIT_LOCATION_ENV):
-        patch.delenv(name, raising=False)
-    patch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-    patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture(autouse=True)
@@ -91,13 +77,6 @@ def _no_real_model_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ringleader.models.proc.run_model_process", refuse)
 
 
-def _isolate_git_env(patch: pytest.MonkeyPatch) -> None:
-    for name in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", *GIT_LOCATION_ENV):
-        patch.delenv(name, raising=False)
-    patch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-    patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-
-
 @pytest.fixture(autouse=True)
 def _no_native_usage_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse() -> NoReturn:
@@ -105,13 +84,6 @@ def _no_native_usage_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("ringleader.usage.claude_keychain.read_credentials", refuse)
     monkeypatch.setattr("ringleader.usage.claude_keychain._load_frameworks", refuse)
-
-
-def _isolate_git_env(patch: pytest.MonkeyPatch) -> None:
-    for name in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", *GIT_LOCATION_ENV):
-        patch.delenv(name, raising=False)
-    patch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-    patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture(autouse=True)

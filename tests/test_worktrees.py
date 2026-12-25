@@ -395,6 +395,12 @@ def test_worktree_plan_ignores_inherited_git_location(repo, tmp_path, monkeypatc
         check=True,
         capture_output=True,
     )
+    repo_head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(other))
     monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
@@ -404,13 +410,4 @@ def test_worktree_plan_ignores_inherited_git_location(repo, tmp_path, monkeypatc
         scanner.source_by_name("pi"), "id", repo, str(transcript), name="rl-fixed"
     )
     assert planned.destination == repo.parent / f"{repo.name}.worktrees" / "rl-fixed"
-    assert (
-        planned.commit
-        != subprocess.run(
-            ["git", "-C", str(other), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-            env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
-        ).stdout.strip()
-    )
+    assert planned.commit == repo_head
