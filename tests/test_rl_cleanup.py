@@ -1837,6 +1837,7 @@ def test_last_look_catches_companion_or_switch_off_in_hide_from_picker(
         ({"type": "queue-operation", "operation": "enqueue", "content": "queued text"}, True),
         ({"type": "queue-operation", "operation": "dequeue"}, False),
         ({"type": "progress", "data": {"type": "bash_progress", "output": "cmd output"}}, True),
+        ({"type": "progress", "data": {"type": "hook_progress", "unknownNote": "extra"}}, True),
         ({"type": "progress", "data": {"type": "hook_progress"}}, False),
         ({"type": "last-prompt", "lastPrompt": "unshown prompt"}, True),
         ({"type": "last-prompt", "lastPrompt": "hello"}, False),

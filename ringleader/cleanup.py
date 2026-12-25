@@ -296,6 +296,34 @@ def _classify_blocks(content: object) -> tuple[int, int, int]:
     return left_out, tools, thinking
 
 
+_PROGRESS_EMPTY_DATA_KEYS: Final = frozenset(
+    {
+        "type",
+        "hookEvent",
+        "hookName",
+        "toolUseID",
+        "parentToolUseID",
+        "elapsedTimeSeconds",
+        "totalLines",
+        "count",
+        "status",
+    }
+)
+
+
+def _is_empty_progress(record: dict[str, Any]) -> bool:
+    if record.get("content") is not None:
+        return False
+    data = record.get("data")
+    if data is None:
+        return True
+    if not isinstance(data, dict):
+        return False
+    return data.keys() <= _PROGRESS_EMPTY_DATA_KEYS and all(
+        v is None or isinstance(v, str | int | float | bool) for v in data.values()
+    )
+
+
 def _has_text_field(value: object) -> bool:
     if isinstance(value, str):
         return bool(value.strip())
@@ -325,8 +353,7 @@ def _classify_claude_record(
     if t == "queue-operation":
         return (1, 0, 0) if _has_text_field(record.get("content")) else (0, 0, 0)
     if t == "progress":
-        has_content = _has_text_field(record.get("content")) or _has_text_field(record.get("data"))
-        return (1, 0, 0) if has_content else (0, 0, 0)
+        return (0, 0, 0) if _is_empty_progress(record) else (1, 0, 0)
     if t == "last-prompt":
         prompt = (
             record.get("lastPrompt")
