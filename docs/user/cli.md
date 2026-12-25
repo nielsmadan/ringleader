@@ -63,11 +63,11 @@ rl
 | [`rl usage capture antigravity`](#rl-usage-capture-antigravity) | Save the quota from an Antigravity status-line payload on stdin. | `--state-dir DIR` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--account ID` (one usage account), `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
 | `rl usage account list` | Usage accounts: added keys and Codex profiles, plus detected ones (the Claude Code and Antigravity captures, a signed-in default Codex home, provider keys in the environment). | `--all` (include hidden), `--json` |
-| `rl usage account add` | Add a Codex profile or a key account. Keys are read as one JSON object on stdin, or prompted for on a terminal, and kept in the Keychain. | `--provider codex\|droid\|opencode-go\|openrouter`, `--label`, `--json` |
+| `rl usage account add` | Add a Codex profile or a key account. Keys are read as one JSON object on stdin, or prompted for on a terminal, and kept in the Keychain. On a terminal without `--json`, Codex profiles run `codex login` and print the account's allowance; otherwise they print `rl usage account sign-in <id>`. | `--provider codex\|droid\|opencode-go\|openrouter`, `--label`, `--device-auth\|--no-device-auth` (Codex only), `--json` |
 | `rl usage account update <id>` | Replace an added key account's secrets (stdin, as for `add`). | `--json` |
 | `rl usage account remove <id>` | Delete an added account with its keys and profile folder; hide a detected one. | `--json` |
 | `rl usage account unhide <id>` | Show a hidden detected account again. | `--json` |
-| `rl usage account sign-in <id>` | Run `codex login` for a Codex profile account, with its `CODEX_HOME`. | |
+| `rl usage account sign-in <id>` | Run `codex login` for a Codex profile account with its `CODEX_HOME`, then print its allowance. Defaults to `--device-auth` over SSH. | `--device-auth\|--no-device-auth` |
 | `rl usage session <id>` | One session's spend: turns (main and subagent), split, cache rate, top main-thread turns. | `--json` |
 | `rl usage windows` | Local 5h/weekly snapshots. Codex from disk; Claude needs `rl install statusline`. | `--json` |
 | `rl usage export` | Write usage records out, to `--merge` elsewhere. | `--out` |

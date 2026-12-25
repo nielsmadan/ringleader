@@ -11,6 +11,7 @@ from typing import Literal, cast
 
 from ..config import Config, load_config, usage_preference
 from . import (
+    accounts,
     claude_credentials,
     claude_subscription,
     codex_subscription,
@@ -262,6 +263,24 @@ def _claude(
     return replace(result, diagnostic=saved or warning)
 
 
+def _codex_not_configured_message() -> str:
+    try:
+        added = [
+            account
+            for account in accounts.saved_accounts(accounts.default_context())
+            if account.provider == "codex" and account.origin == "added"
+        ]
+    except accounts.AccountError:
+        added = []
+    if not added:
+        return "Enable Codex usage with rl config set usage.codex_auth agent."
+    commands = ", ".join(f"rl usage subscription --account={account.id}" for account in added)
+    return (
+        "Reading the default Codex login needs rl config set usage.codex_auth agent. "
+        f"For added Codex accounts, run {commands}."
+    )
+
+
 def _codex(
     config: Config,
     cache: RemoteCache,
@@ -274,10 +293,7 @@ def _codex(
             _result(
                 "codex",
                 "not_configured",
-                diagnostic=Diagnostic(
-                    "not_configured",
-                    "Enable Codex usage with rl config set usage.codex_auth agent.",
-                ),
+                diagnostic=Diagnostic("not_configured", _codex_not_configured_message()),
             ),
             target.home_label,
         )

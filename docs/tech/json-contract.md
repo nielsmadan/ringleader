@@ -686,7 +686,7 @@ rl usage account add    --json --provider=P --label=L      stdin: {"field": "sec
 rl usage account update --json -- ID                       stdin: replacement secrets
 rl usage account remove --json -- ID
 rl usage account unhide --json -- ID
-rl usage account sign-in -- ID                             terminal only; no document
+rl usage account sign-in [--device-auth|--no-device-auth] -- ID   terminal only; no document
 rl usage subscription --json --account=ID [--cached|--refresh]
 rl usage token        --json --account=ID [--report=all|key|activity|credits] [--days=1..30] [--cached|--refresh]
 rl usage limits       --json
@@ -770,16 +770,19 @@ for logs; a client writes its own copy per `code`.
 - **add** reads one JSON object of strings from stdin (at most 8 KB; empty strings count as
   absent). Secrets are 1 to 4096 printable ASCII characters without spaces, double quotes or
   backslashes. A Codex add reads no stdin and creates an empty profile folder under
-  `usage/codex-homes/<id>`; the account is then `signed_in: false` until `sign-in`. On a terminal,
+  `usage/codex-homes/<id>`; with `--json` or without a terminal, the account is then
+  `signed_in: false` until `sign-in` (and `--json` never starts a login). On a terminal without
+  `--json`, a Codex `add` runs `codex login` right away and prints the account's allowance;
   key providers prompt for each field without echo.
 - **update** replaces the given secrets of an added `token` account and may add an optional
   field it lacked. Fields not given are kept.
 - **remove** deletes an added account (list entry first, then its keys, then a managed profile
   folder, then its cached reports and their backoffs) and hides a detected one (`account.hidden: true`).
 - **unhide** shows a hidden detected account again; on a visible account it is a no-op `ok`.
-- **sign-in** (not a document) runs `codex login` with `CODEX_HOME` set to the account's folder,
-  holding the folder's lock, in place of the rl process. A client launches it in a terminal.
-  Refusals print `rl usage account sign-in: <message>` on stderr and exit 1.
+- **sign-in** (not a document) runs `codex login` as a child process with `CODEX_HOME` set to
+  the account's folder and the folder's lock held, then releases the lock and prints the account's
+  allowance. It accepts `--device-auth` / `--no-device-auth`, defaulting to `--device-auth` over
+  SSH. Refusals print `rl usage account sign-in: <message>` on stderr and exit 1.
 
 Refusal codes (closed list):
 

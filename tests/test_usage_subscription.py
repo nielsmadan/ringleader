@@ -591,6 +591,38 @@ def test_cli_both_sources_partial_success_and_explicit_missing(monkeypatch, caps
     text = capsys.readouterr().out
     assert "0% used" in text and "usage.codex_auth agent" in text
 
+    # With an added Codex account, the hint clarifies usage.codex_auth is for the default login
+    # and names rl usage subscription --account=<id>.
+    from datetime import UTC, datetime
+
+    from ringleader.usage import accounts as usage_accounts
+
+    added = usage_accounts.add_account(
+        usage_accounts.default_context(),
+        None,
+        provider="codex",
+        label="Work",
+        given={},
+        now=datetime(2026, 4, 1, tzinfo=UTC),
+    )
+    assert main(["usage", "subscription", "--source", "codex"]) == 1
+    codex_text = capsys.readouterr().out
+    assert "default Codex login" in codex_text
+    assert f"rl usage subscription --account={added.id}" in codex_text
+
+    # Reporting must not reconcile leftover intents on disk.
+    ctx = usage_accounts.default_context()
+    raw = json.loads(ctx.store_path.read_text())
+    orphan_home = ctx.codex_homes / "deadbeefdeadbeef"
+    orphan_home.mkdir(parents=True)
+    raw["intents"].append({"id": "deadbeefdeadbeef", "fields": [], "home": str(orphan_home)})
+    before = json.dumps(raw)
+    ctx.store_path.write_text(before)
+    assert main(["usage", "subscription", "--source", "codex"]) == 1
+    capsys.readouterr()
+    assert ctx.store_path.read_text() == before
+    assert orphan_home.exists()
+
     save_config(Config(usage_codex_auth="agent"))
 
     def auth_denied():

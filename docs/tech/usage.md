@@ -351,7 +351,10 @@ intent; a failed step deletes what it stored. Remove writes the list without the
 intent), then deletes the keys and a managed folder, then drops the intent. `list` deletes the keys
 and managed folders of intents whose account is not listed, which is what a crash leaves behind.
 Each Codex profile has a lock under `usage/locks/`; `remove` refuses with `busy` while another rl
-process holds it, and `sign-in` keeps it across the `codex login` exec. The list stores a SHA-256
+process holds it, and `add` (on a terminal) and `sign-in` hold it across the `codex login` child
+process (letting the child inherit the descriptor) and release it before fetching the account's
+allowance. Both default to `--device-auth` when `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` is set
+and accept `--device-auth` / `--no-device-auth`. The list stores a SHA-256
 fingerprint per key for report caching. See [ADR 0019](../decisions/0019-store-usage-account-credentials-in-the-keychain.md)
 and the [contract](json-contract.md#usage-json-version-1).
 

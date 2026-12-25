@@ -24,8 +24,10 @@ An account is one place usage is read from. Some are detected: Claude Code (from
 capture) and Antigravity (from [its capture](#antigravity)), both after `rl install statusline`, your
 default Codex login, and `FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
 `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
-more with `rl usage account add`: a Codex profile (`--provider codex`, then
-`rl usage account sign-in <id>` to log it in), or a Factory, OpenCode Go or OpenRouter key, which
+more with `rl usage account add`: a Codex profile (`--provider codex`, which on a terminal signs in
+through `codex login` and prints the account's allowance; use `--device-auth` or
+`--no-device-auth`, defaulting to `--device-auth` over SSH, or `rl usage account sign-in <id>`
+later to finish or renew a login), or a Factory, OpenCode Go or OpenRouter key, which
 rl prompts for and keeps in the macOS Keychain. `rl usage account remove <id>` deletes an added
 account and its key, or hides a detected one (`unhide` brings it back). Read one account with
 `rl usage subscription --account=<id>` or `rl usage token --account=<id>`.
