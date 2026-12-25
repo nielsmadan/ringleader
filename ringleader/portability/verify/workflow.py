@@ -18,6 +18,7 @@ from ..verification import (
     harness_inputs,
     record_verified,
 )
+from .wrapper import wrapper_hint
 
 EVIDENCE_KEPT = 3
 PASSED = "✓"
@@ -106,8 +107,10 @@ def verify_and_record(
         except PreservationError as exc:
             evidence = preserve_evidence(verified, agent, Path(workdir))
             suffix = f" (evidence kept at {evidence})" if evidence else ""
-            report(f"{FAILED} {name}: {exc}{suffix}")
-            raise HarnessFailed(str(exc)) from exc
+            hint = wrapper_hint(agent, executable)
+            detail = f"{exc}. {hint}" if hint else str(exc)
+            report(f"{FAILED} {name}: {detail}{suffix}")
+            raise HarnessFailed(detail) from exc
     try:
         record_verified(verified, record)
     except (PreservationError, OSError) as exc:

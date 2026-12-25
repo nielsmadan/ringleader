@@ -40,6 +40,7 @@ from .model import (
     unique_object,
 )
 from .serialization import decode_value, encode_value
+from .verify.wrapper import with_wrapper_hint
 from .versions import VersionVerdict
 
 MAX_BYTES = 512 * 1024 * 1024
@@ -552,13 +553,16 @@ def version_compatibility(
     verdict: VersionVerdict,
     output: str,
     schema_identity: str | None = None,
+    *,
+    executable: str | None = None,
 ) -> Compatibility:
     if not verdict.accepted:
         hint = verification_hint(profile.agent) if verdict.needs_verification else ""
+        message = with_wrapper_hint(f"{label} {verdict.message}{hint}", profile.agent, executable)
         return Compatibility(
             False,
             None,
-            (f"{label} {verdict.message}{hint}",),
+            (message,),
             output,
             needs_verification=verdict.needs_verification,
         )
