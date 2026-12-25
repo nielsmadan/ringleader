@@ -45,7 +45,7 @@ Ringleader reads Antigravity quota in two ways:
    `usage.antigravity_auth` is `agent`. It spawns `agy usage --json` with stdin closed,
    `REPORT_CREDENTIALS` removed from the environment, `HOME` set to the selected home when
    configured, a 20-second deadline and bounded stdout/stderr, killing and reaping the child on
-   timeout or signal. Requires `agy` 1.6.2 or newer. Only bucket `id`, `remaining_fraction`,
+   timeout or signal. Requires `agy` 1.6.2 or newer. Only bucket `id`, `window`, `remaining_fraction`,
    `reset_time` and `disabled` are read; description texts and stderr are discarded.
 2. **Status-line capture**: Antigravity passes its status line a JSON payload with `quota.<bucket>`,
    each holding `remaining_fraction` (0 to 1), `reset_time` (ISO 8601) and sometimes `disabled`.

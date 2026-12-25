@@ -21,7 +21,7 @@ full report.
 ### Usage accounts
 
 An account is one place usage is read from. Some are detected: Claude Code (from the status-line
-capture) and Antigravity (from [its capture](#antigravity)), both after `rl install statusline`, your
+capture), Antigravity (via `agy` or [its capture](#antigravity)), your default Codex login, and
 default Codex login, and `FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
 `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
 more with `rl usage account add`: a Codex profile (`--provider codex`, which on a terminal signs in
@@ -250,7 +250,8 @@ credentials file or return to `rl config set usage.claude_auth env` and supply t
 
 Codex starts its local app-server to query account quota. Startup can load Codex plugins
 and configuration, and Codex can persist its normal auth refresh. `rl config set
-usage.codex_auth disabled` turns off Codex usage access.
+usage.codex_auth disabled` turns off Codex usage access, and `rl config set
+usage.antigravity_auth disabled` turns off on-demand Antigravity fetches.
 
 `--source` can be repeated to request more than one provider. Without it, both providers
 are reported and one successful provider can make missing setup for the other informational.

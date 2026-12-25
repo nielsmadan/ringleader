@@ -349,9 +349,10 @@ def _antigravity(
     cache: RemoteCache,
     *,
     refresh: bool,
-    now: datetime,
+    clock: Callable[[], datetime],
     target: _Target,
 ) -> ProviderResult:
+    now = clock()
     if config.usage_antigravity_auth != "agent":
         return _with_home(
             _result(
@@ -390,6 +391,7 @@ def _antigravity(
         and warning is None
     ):
         return _with_home(snapshot, target.home_label)
+    attempt_at = clock()
     try:
         payload = antigravity_subscription.read_usage(home)
         data = antigravity_subscription.parse_usage(payload)
@@ -413,11 +415,11 @@ def _antigravity(
             "antigravity",
             "ok",
             data=data,
-            fetched_at=now.astimezone(UTC).isoformat(),
+            fetched_at=attempt_at.astimezone(UTC).isoformat(),
         ),
         target.home_label,
     )
-    saved = cache.save(key, result, now=now)
+    saved = cache.save(key, result, now=attempt_at)
     account_id = (
         accounts.detected_id("antigravity", "statusline")
         if target.home_path is None
@@ -428,7 +430,7 @@ def _antigravity(
         )
     )
     if account_id is not None:
-        v2 = RemoteCache(clock=lambda: now, version=2)
+        v2 = RemoteCache(clock=clock, version=2)
         v2_key = CacheKey(
             "antigravity",
             "subscription",
@@ -436,7 +438,7 @@ def _antigravity(
             account=account_id,
         )
         v2_result = replace(result, home=None)
-        v2_warning = v2.save(v2_key, v2_result, now=now)
+        v2_warning = v2.save(v2_key, v2_result, now=attempt_at)
         saved = saved or v2_warning
     return replace(result, diagnostic=saved or warning)
 
@@ -460,7 +462,7 @@ def _online(
     if target.provider == "claude":
         return _claude(config, cache, refresh=refresh, clock=clock, target=target)
     if target.provider == "antigravity":
-        return _antigravity(config, cache, refresh=refresh, now=clock(), target=target)
+        return _antigravity(config, cache, refresh=refresh, clock=clock, target=target)
     return _codex(config, cache, now=clock(), target=target)
 
 

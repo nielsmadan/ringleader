@@ -302,7 +302,9 @@ def _antigravity_unconfigured(
 
 def _antigravity(run: _Run) -> ProviderResult:
     now = run.clock()
-    query = AccountQuery(run.account.id, "antigravity", "subscription")
+    home = run.account.home
+    scope = fingerprint("antigravity", os.path.abspath(home)) if home is not None else None
+    query = AccountQuery(run.account.id, "antigravity", "subscription", fingerprint=scope)
     snapshot: ProviderResult | None = None
     cache_error: ProviderResult | None = None
     try:

@@ -710,8 +710,8 @@ An account is `{id, label, provider, origin}` (an `AccountRef`) plus `scope`, `c
 - `scope`: `subscription` for claude, codex, antigravity, droid and opencode-go; `token` for
   openrouter.
 - `credential`: `claude_profile` (the default Claude Code profile, reported from its status-line
-  capture), `codex_home` (a Codex profile folder), `antigravity_capture` (the Antigravity
-  status-line capture), `token` (keys in the credential store) or
+  capture), `codex_home` (a Codex profile folder), `antigravity_capture` (the default Antigravity
+  login and/or status-line capture, or a configured `usage.homes` Antigravity home), `token` (keys in the credential store) or
   `environment` (keys in rl's own environment).
 - `signed_in`: for `codex_home`, whether the folder holds a Codex login (`auth.json`); `null`
   for every other credential.
@@ -732,7 +732,7 @@ Detection:
 |---|---|
 | Claude Code (`claude_profile`) | anything is at `claude-limits.json` under the state dir |
 | Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
-| Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir |
+| Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir, `~/.gemini/antigravity-cli` exists, or `usage.homes` configures an Antigravity home |
 | `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank |
 
 ### `usage_accounts`
@@ -859,7 +859,7 @@ Result diagnostic codes (closed list):
 | Code | Status | Meaning |
 |---|---|---|
 | `cache_miss` | `uncached` | no saved report for this account |
-| `no_capture` | `not_configured` | Claude or Antigravity has written no status-line capture yet |
+| `no_capture` | `not_configured` | Claude has written no status-line capture yet |
 | `capture_invalid` | `error` | the capture file is unreadable or invalid |
 | `report_failed` | `error` | `usage limits` only: the account's saved data could not be read for another reason |
 | `not_signed_in` | `not_configured` | the Codex profile has no login, or Codex rejected it |

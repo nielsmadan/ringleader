@@ -5,13 +5,14 @@ import math
 import os
 import selectors
 import shutil
+import signal
 import subprocess
+import threading
 import time
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 
-from . import remote_http
-from .antigravity_limits import WINDOW_LABELS
+from .antigravity_limits import BUCKET_PATTERN, WINDOW_LABELS
 from .provider_environment import REPORT_CREDENTIALS
 from .remote_types import (
     MAX_WINDOWS,
@@ -20,7 +21,6 @@ from .remote_types import (
     QuotaWindow,
     SubscriptionData,
     object_dict,
-    safe_string,
     timestamp,
 )
 
@@ -61,19 +61,70 @@ class AntigravityUsageError(Exception):
         super().__init__(self.diagnostic.message)
 
 
+def _signal_group(pid: int, sig: int) -> None:
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, sig)
+
+
 def _stop(child: subprocess.Popen[bytes]) -> None:
+    _signal_group(child.pid, signal.SIGTERM)
     if child.poll() is None:
-        with suppress(ProcessLookupError):
-            child.terminate()
         try:
             child.wait(timeout=QUIT_GRACE)
         except subprocess.TimeoutExpired:
-            with suppress(ProcessLookupError):
-                child.kill()
+            _signal_group(child.pid, signal.SIGKILL)
             child.wait()
+    else:
+        _signal_group(child.pid, signal.SIGKILL)
     for pipe in (child.stdin, child.stdout, child.stderr):
         if pipe is not None:
             pipe.close()
+
+
+@contextmanager
+def _piped_session(
+    argv: Sequence[str], *, environment: Mapping[str, str]
+) -> Iterator[subprocess.Popen[bytes]]:
+    pending: int | None = None
+
+    def defer(signum: int, frame: object) -> None:
+        nonlocal pending
+        if pending is None:
+            pending = signum
+
+    with ExitStack() as cleanup:
+        with ExitStack() as handlers:
+            if threading.current_thread() is threading.main_thread():
+                for signum in (signal.SIGINT, signal.SIGTERM):
+                    previous = signal.getsignal(signum)
+                    if previous != signal.SIG_IGN:
+                        handlers.callback(signal.signal, signum, previous)
+                        signal.signal(signum, defer)
+            child = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=environment,
+                start_new_session=True,
+            )
+            cleanup.callback(_stop, child)
+        if pending is not None:
+            signal.raise_signal(pending)
+        yield child
+
+
+def _drain_pipe(pipe_fd: int, buf: bytearray, *, limit: int) -> bool:
+    while True:
+        try:
+            chunk = os.read(pipe_fd, CHUNK_BYTES)
+        except BlockingIOError:
+            return False
+        if not chunk:
+            return True
+        buf.extend(chunk)
+        if len(buf) > limit:
+            raise AntigravityUsageError("antigravity_output_limit")
 
 
 def _run_agy(
@@ -83,7 +134,7 @@ def _run_agy(
         raise AntigravityUsageError("antigravity_timeout")
     argv = [executable, "usage", "--json"]
     with (
-        remote_http.piped_child(argv, _stop, environment=environment) as child,
+        _piped_session(argv, environment=environment) as child,
         selectors.DefaultSelector() as selector,
     ):
         assert child.stdin is not None and child.stdout is not None and child.stderr is not None
@@ -97,29 +148,29 @@ def _run_agy(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AntigravityUsageError("antigravity_timeout")
-            ready = selector.select(remaining)
-            if not ready:
-                raise AntigravityUsageError("antigravity_timeout")
+            ready = selector.select(min(remaining, 0.05))
             for key, _ in ready:
-                chunk = os.read(key.fd, CHUNK_BYTES)
-                if not chunk:
+                buf = stdout if key.fileobj is child.stdout else stderr
+                limit = MAX_OUTPUT if key.fileobj is child.stdout else MAX_STDERR
+                if _drain_pipe(key.fd, buf, limit=limit):
                     selector.unregister(key.fileobj)
-                    continue
-                if key.fileobj is child.stdout:
-                    stdout.extend(chunk)
-                    if len(stdout) > MAX_OUTPUT:
-                        raise AntigravityUsageError("antigravity_output_limit")
-                else:
-                    stderr.extend(chunk)
-                    if len(stderr) > MAX_STDERR:
-                        raise AntigravityUsageError("antigravity_output_limit")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise AntigravityUsageError("antigravity_timeout")
-        try:
-            returncode = child.wait(timeout=remaining)
-        except subprocess.TimeoutExpired:
-            raise AntigravityUsageError("antigravity_timeout") from None
+            if child.poll() is not None:
+                for key in list(selector.get_map().values()):
+                    buf = stdout if key.fileobj is child.stdout else stderr
+                    limit = MAX_OUTPUT if key.fileobj is child.stdout else MAX_STDERR
+                    _drain_pipe(key.fd, buf, limit=limit)
+                    selector.unregister(key.fileobj)
+                break
+        if child.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AntigravityUsageError("antigravity_timeout")
+            try:
+                returncode = child.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                raise AntigravityUsageError("antigravity_timeout") from None
+        else:
+            returncode = child.returncode
         return returncode, bytes(stdout), bytes(stderr)
 
 
@@ -175,12 +226,12 @@ def _reset_time(value: object) -> str | None:
         return None
 
 
-def _window(raw_bucket: object) -> QuotaWindow:
+def _window(raw_bucket: object) -> QuotaWindow | None:
     bucket = object_dict(raw_bucket)
     raw_id = bucket.get("id")
-    bucket_id = safe_string(raw_id, limit=128)
-    if not bucket_id or bucket_id != raw_id:
-        raise InvalidPayload
+    if not isinstance(raw_id, str) or BUCKET_PATTERN.fullmatch(raw_id) is None:
+        return None
+    bucket_id = raw_id
     disabled = bucket.get("disabled", False) is not False
     used = None if disabled else _used_percent(bucket.get("remaining_fraction"))
     resets_at = None if disabled else _reset_time(bucket.get("reset_time"))
@@ -206,15 +257,20 @@ def parse_usage(payload: object) -> SubscriptionData:
         if not isinstance(groups, list) or len(groups) > MAX_WINDOWS:
             raise InvalidPayload
         windows: list[QuotaWindow] = []
+        seen: set[str] = set()
         for raw_group in groups:
             group = object_dict(raw_group)
             buckets = group.get("buckets")
             if not isinstance(buckets, list):
                 raise InvalidPayload
             for raw_bucket in buckets:
+                window = _window(raw_bucket)
+                if window is None or window.key in seen:
+                    continue
                 if len(windows) >= MAX_WINDOWS:
                     raise InvalidPayload
-                windows.append(_window(raw_bucket))
+                seen.add(window.key)
+                windows.append(window)
         return SubscriptionData(None, None, tuple(windows))
     except (ValueError, TypeError, OverflowError, RecursionError):
         raise InvalidPayload from None

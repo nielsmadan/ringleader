@@ -10,6 +10,13 @@ from ringleader.config import Config, save_config
 from ringleader.paths import state_dir
 from ringleader.usage import accounts, antigravity_subscription
 from ringleader.usage.provider_environment import REPORT_CREDENTIALS
+from ringleader.usage.remote_cache import CacheKey, RemoteCache
+from ringleader.usage.remote_types import (
+    ProviderResult,
+    QuotaWindow,
+    SubscriptionData,
+    fingerprint,
+)
 
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
 RESET_WEEKLY = "2030-01-07T10:00:00+00:00"
@@ -374,3 +381,162 @@ def test_configured_home_only_and_with_default_home(fake_agy, tmp_path, capsys):
     by_id = {r["account"]["id"]: r for r in json.loads(capsys.readouterr().out)["results"]}
     assert by_id[default_id]["data"]["windows"][0]["used_percent"] == 38.0
     assert by_id[work_id]["data"]["windows"][0]["used_percent"] == 75.0
+
+
+def test_concurrent_v2_cache_save_during_fetch_does_not_fail(fake_agy, monkeypatch, capsys):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent"))
+    orig_read_usage = antigravity_subscription.read_usage
+
+    def read_with_concurrent_save(home=None):
+        import time
+
+        payload = orig_read_usage(home)
+        mid = datetime.now(UTC)
+        other_cache = RemoteCache(clock=lambda: mid, version=2)
+        other_key = CacheKey("codex", "subscription", fingerprint("other"), account="codex-other")
+        other_res = ProviderResult(
+            "codex",
+            "subscription",
+            None,
+            "ok",
+            mid.isoformat(),
+            False,
+            False,
+            SubscriptionData(None, None, (QuotaWindow("codex:primary", "5h", 10.0, 300, None),)),
+            None,
+        )
+        other_cache.save(other_key, other_res, now=mid)
+        time.sleep(0.01)
+        return payload
+
+    monkeypatch.setattr(antigravity_subscription, "read_usage", read_with_concurrent_save)
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
+    (res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (res["status"], res["diagnostic"]) == ("ok", None)
+    assert main(["usage", "limits", "--json"]) == 0
+    (lim,) = json.loads(capsys.readouterr().out)["results"]
+    assert lim["data"]["windows"][0]["used_percent"] == 38.0
+
+
+def test_shell_wrapper_timeout_kills_group_and_stdout_helper_exits_cleanly(
+    tmp_path, monkeypatch, capsys
+):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent", usage_cache_seconds=0))
+    bin_dir = tmp_path / "sh-bin"
+    bin_dir.mkdir()
+    agy = bin_dir / "agy"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    # 1. Timeout kills both the shell wrapper and its background child
+    child_pid_file = tmp_path / "child.pid"
+    agy.write_text(
+        f"#!/bin/sh\nsleep 60 &\necho $! > {child_pid_file}\nsleep 60\n",
+        encoding="utf-8",
+    )
+    agy.chmod(0o755)
+    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 0.3)
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
+    (err,) = json.loads(capsys.readouterr().out)["results"]
+    assert err["diagnostic"]["code"] == "antigravity_timeout"
+    child_pid = int(child_pid_file.read_text().strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+    # 2. Direct child exits 0 while a helper holds stdout open: succeeds without timeout and kills helper
+    helper_pid_file = tmp_path / "helper.pid"
+    payload = json.dumps(
+        {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "buckets": [
+                                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.8}
+                            ]
+                        }
+                    ]
+                },
+            },
+        }
+    )
+    agy.write_text(
+        "#!/bin/sh\n"
+        "(sleep 60) &\n"
+        f"echo $! > {helper_pid_file}\n"
+        f"printf '%s\\n' '{payload}'\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    agy.chmod(0o755)
+    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 2.0)
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
+    (ok_res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (ok_res["status"], ok_res["data"]["windows"][0]["used_percent"]) == ("ok", 20.0)
+    helper_pid = int(helper_pid_file.read_text().strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(helper_pid, 0)
+
+
+def test_two_homes_sharing_xdg_data_home_do_not_cross_contaminate(
+    fake_agy, tmp_path, monkeypatch, capsys
+):
+    home1 = _make_antigravity_home(tmp_path / "home1")
+    home2 = _make_antigravity_home(tmp_path / "home2")
+    save_config(Config(usage_antigravity_auth="agent"))
+    account_id = accounts.detected_id("antigravity", "statusline")
+
+    monkeypatch.setenv("HOME", str(home1))
+    assert main(["usage", "subscription", f"--account={account_id}", "--refresh", "--json"]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setenv("HOME", str(home2))
+    assert main(["usage", "subscription", f"--account={account_id}", "--cached", "--json"]) == 0
+    (res2,) = json.loads(capsys.readouterr().out)["results"]
+    assert (res2["status"], res2["diagnostic"]["code"]) == ("uncached", "cache_miss")
+
+    # Status-line capture in XDG_DATA_HOME stays readable
+    _write_capture(age=timedelta(seconds=5), fraction=0.25)
+    assert main(["usage", "subscription", f"--account={account_id}", "--cached", "--json"]) == 0
+    (cap_res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (cap_res["status"], cap_res["data"]["windows"][0]["used_percent"]) == ("ok", 75.0)
+
+
+def test_invalid_and_duplicate_bucket_ids_are_skipped():
+    data = antigravity_subscription.parse_usage(
+        {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "buckets": [
+                                {"id": "bad id!", "remaining_fraction": 0.5},
+                                {"id": "", "remaining_fraction": 0.5},
+                                {"id": 123, "remaining_fraction": 0.5},
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.6,
+                                },
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.1,
+                                },
+                                {"id": "custom-extra", "remaining_fraction": 0.75},
+                            ]
+                        }
+                    ]
+                },
+            },
+        }
+    )
+    assert [(w.key, w.used_percent) for w in data.windows] == [
+        ("gemini-weekly", 40.0),
+        ("custom-extra", 25.0),
+    ]
