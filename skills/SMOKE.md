@@ -7,8 +7,8 @@ The ten `ringleader-*` skills (`ringleader-overview`, `ringleader-init`,
 covers the CLI, fixture workflows and bundle wiring. This is a manual run list for exercising the skills end to
 end before a release. Each row gives the command(s) to run and what "working" looks like.
 
-`just sandbox` runs `rl install skills --yes` before opening the test shell, so the
-bundled skills are reachable by the agent launched there. Run `rl doctor` to inspect the
+Run `rl install skills --yes` beforehand if the bundled skills are not yet linked, so
+they are reachable by the agent launched in `just sandbox`. Run `rl doctor` to inspect the
 links; `rl update skills` re-syncs after the bundled set changes, and `rl uninstall
 skills` removes the symlinks this tool created.
 

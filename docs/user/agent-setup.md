@@ -201,13 +201,14 @@ command path lies inside that directory. Your own `SessionEnd` hook is never tou
 `rl` takes every input from the environment, so a throwaway world needs no support from the tool:
 
 ```sh
-just sandbox              # link the skills and enter an isolated sandbox shell
+just sandbox              # enter an isolated sandbox shell
 just sandbox-reset        # restore the frozen fixture before a new scenario
 ```
 
 The first run builds `.sandbox/` from a frozen fixture; later runs preserve whatever the test
-changed. The command links the bundled skills, opens an interactive child shell, and puts the
-checkout's `rl` on `PATH`. Start an agent there and invoke a skill — every `rl` call lands in
+changed. The command opens an interactive child shell and puts the
+checkout's `rl` on `PATH` (run `rl install skills --yes` beforehand if the bundled skills
+are not yet linked). Start an agent there and invoke a skill — every `rl` call lands in
 `.sandbox/`, and your real sessions, registry and settings are untouched. Exit the child shell
 when finished.
 
