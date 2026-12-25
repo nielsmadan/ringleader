@@ -33,28 +33,33 @@ def cmd_complete(argv: list[str]) -> int:
         print("not completed: nothing was harvested (configure a model with `rl config`)")
         return 0
 
-    with publish_lock(), sigterm_deferred():
-        try:
-            harvested_thread, path = harvesting.save_harvest_unlocked(
-                args.id, args.registry, markdown, now_iso=datetime.now(UTC).isoformat()
-            )
-        except KeyError:
-            print(f"rl-complete: unknown session {args.id}", file=sys.stderr)
-            return 1
+    harvest_line: str | None = None
+    try:
+        with publish_lock(), sigterm_deferred():
+            try:
+                harvested_thread, path = harvesting.save_harvest_unlocked(
+                    args.id, args.registry, markdown, now_iso=datetime.now(UTC).isoformat()
+                )
+            except KeyError:
+                print(f"rl-complete: unknown session {args.id}", file=sys.stderr)
+                return 1
+            harvest_line = f"harvested {harvested_thread['sessionId']} -> {path}"
 
-        reg = registry.load_registry(args.registry)
-        thread = registry.find_session(reg, args.id)
-        if thread is None or thread.get("decision") != "harvested":
-            print("not completed: nothing was harvested (configure a model with `rl config`)")
-            return 0
-        result = lifecycle.archive_thread(
-            reg,
-            thread,
-            archive_root_path=str(archive_root()),
-            now_iso=datetime.now(UTC).isoformat(),
-        )
-        registry.commit_registry(args.registry, reg)
-    print(f"harvested {harvested_thread['sessionId']} -> {path}")
+            reg = registry.load_registry(args.registry)
+            thread = registry.find_session(reg, args.id)
+            if thread is None or thread.get("decision") != "harvested":
+                print("not completed: nothing was harvested (configure a model with `rl config`)")
+                return 0
+            result = lifecycle.archive_thread(
+                reg,
+                thread,
+                archive_root_path=str(archive_root()),
+                now_iso=datetime.now(UTC).isoformat(),
+            )
+            registry.commit_registry(args.registry, reg)
+    finally:
+        if harvest_line is not None:
+            print(harvest_line)
     for warning in result.warnings:
         print(f"rl-complete: {warning}", file=sys.stderr)
     print(f"completed {args.id} (archived -> {result.path})")
