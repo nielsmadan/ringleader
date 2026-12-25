@@ -1,7 +1,11 @@
+import json
 import os
+import random
 import signal
+import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,6 +14,7 @@ import pytest
 from ringleader import registry
 from ringleader.devtools.tui_fixture import Fixture, build_fixture
 from ringleader.home.state import project_queue
+from ringleader.sources.base import stat_fingerprint
 
 from tui_e2e import (
     KEY_ENTER,
@@ -207,10 +212,26 @@ def _hooked_archive_thread(*args, **kwargs):
     marker = os.environ.get("RL_HOOK_MOVED")
     if marker:
         Path(marker).write_text(result.path, encoding="utf-8")
-        time.sleep(0.3)
+        time.sleep(float(os.environ.get("RL_HOOK_SLEEP", "0.3")))
     return result
 
 lifecycle.archive_thread = _hooked_archive_thread
+
+_real_restore = lifecycle.restore
+
+def _hooked_restore(*args, **kwargs):
+    result = _real_restore(*args, **kwargs)
+    marker = os.environ.get("RL_HOOK_MOVED")
+    if marker:
+        Path(marker).write_text(str(result[0]), encoding="utf-8")
+        time.sleep(float(os.environ.get("RL_HOOK_SLEEP", "0.3")))
+    return result
+
+lifecycle.restore = _hooked_restore
+
+if os.environ.get("RL_HOOK_COMPLETE"):
+    from ringleader.commands import harvest as _harvest_mod
+    _harvest_mod.prepare_harvest = lambda *args, **kwargs: (0, "# Summary\\n- done\\n")
 """
 
 
@@ -268,3 +289,178 @@ def test_inbox_signal_between_move_and_commit_still_records_archive(tmp_path, si
     sid = archived_path.stem
     assert not any(t.get("sessionId") == sid for t in reg.get("threads", []))
     assert any(a.get("sessionId") == sid for a in reg.get("archived", []))
+
+
+def _cli_world(tmp_path: Path) -> tuple[Fixture, dict[str, str], Path]:
+    fixture, env, _ = _world(tmp_path)
+    hls = tmp_path / "bin" / "hooklinesinker"
+    hls.write_text(
+        '#!/bin/sh\necho \'{"protocol": 1, "sessions": [], "problems": []}\'\n',
+        encoding="utf-8",
+    )
+    hls.chmod(0o755)
+    hook_dir = tmp_path / "hook"
+    hook_dir.mkdir()
+    (hook_dir / "sitecustomize.py").write_text(_ARCHIVE_HOOK_SITECUSTOMIZE, encoding="utf-8")
+    env["PYTHONPATH"] = f"{hook_dir}:{env.get('PYTHONPATH', '')}".rstrip(":")
+    return fixture, env, tmp_path / "moved.marker"
+
+
+def _cli_argv(cmd: str, thread: dict, sid: str) -> list[str]:
+    table: dict[str, list[str]] = {
+        "archive": ["session", "archive", sid],
+        "archive-guarded": [
+            "session",
+            "archive",
+            registry.qualified_id(thread),
+            "--json",
+            "--if-mtime",
+            str(thread.get("mtime")),
+            "--if-fingerprint",
+            str(thread.get("fingerprint") or ""),
+        ],
+        "sweep": ["session", "sweep", "--session", sid],
+        "unarchive": ["session", "unarchive", sid],
+        "keep": ["session", "keep", sid, "--yes"],
+        "roundup": ["roundup", "--yes", "--enrich", "none"],
+        "complete": ["session", "complete", sid],
+    }
+    return table[cmd]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize(
+    "cmd", ["archive", "archive-guarded", "sweep", "unarchive", "keep", "roundup", "complete"]
+)
+def test_cli_signal_between_move_and_commit_keeps_registry_in_sync(tmp_path, cmd, sig):
+    fixture, env, moved = _cli_world(tmp_path)
+    thread = _plain_session(fixture)
+    sid = thread["sessionId"]
+    reg_path = str(fixture.registry_path)
+
+    if cmd == "archive-guarded":
+        fp = stat_fingerprint(Path(thread["file"]).stat())
+        raw = json.loads(fixture.registry_path.read_text(encoding="utf-8"))
+        for row in raw["threads"]:
+            if row.get("sessionId") == sid:
+                row["fingerprint"] = fp
+        fixture.registry_path.write_text(json.dumps(raw), encoding="utf-8")
+        thread = {**thread, "fingerprint": fp}
+
+    if cmd in ("sweep", "roundup"):
+        raw = json.loads(fixture.registry_path.read_text(encoding="utf-8"))
+        for row in raw["threads"]:
+            if row.get("sessionId") == sid:
+                row["finishOnExit"] = True
+        fixture.registry_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    if cmd in ("unarchive", "keep"):
+        subprocess.run(
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "ringleader",
+                "session",
+                "archive",
+                sid,
+                "--registry",
+                reg_path,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=15,
+            check=True,
+        )
+
+    argv = _cli_argv(cmd, thread, sid)
+
+    proc_env = {**env, "RL_HOOK_MOVED": str(moved)}
+    if cmd == "complete":
+        proc_env["RL_HOOK_COMPLETE"] = "1"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-P", "-m", "ringleader", *argv, "--registry", reg_path],
+        env=proc_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not moved.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert moved.exists(), f"{cmd} did not reach move: {proc.communicate(timeout=5)[0]}"
+        time.sleep(0.05)
+        proc.send_signal(sig)
+        proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    moved_path = Path(moved.read_text(encoding="utf-8"))
+    assert moved_path.exists()
+    reg = registry.load_registry(fixture.registry_path)
+    in_threads = any(t.get("sessionId") == sid for t in reg.get("threads", []))
+    in_archived = any(a.get("sessionId") == sid for a in reg.get("archived", []))
+    if cmd in ("unarchive", "keep"):
+        assert (in_threads, in_archived) == (True, False)
+    else:
+        assert (in_threads, in_archived) == (False, True)
+
+
+def _close_terminal_once(tmp: Path, seed: int) -> None:
+    tmp.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(seed)
+    fixture, env, moved = _cli_world(tmp)
+    env = {**env, "RL_HOOK_SLEEP": "0.05", "RL_HOOK_MOVED": str(moved)}
+    child = pexpect.spawn(
+        sys.executable,
+        ["-P", "-m", "ringleader", "inbox", "--registry", str(fixture.registry_path)],
+        env=env,
+        dimensions=(30, 100),
+        encoding=None,
+    )
+    terminal = _Terminal(child, 30, 100)
+    try:
+        terminal.pump(lambda: "Next steps" in terminal.display(), 20.0, "Next steps")
+        child.send(b"2")
+        terminal.pump(lambda: "tab next view" in terminal.display(), 10.0, "ProjectsScreen")
+        child.send(b"\r")
+        terminal.pump(lambda: "archive" in terminal.display(), 10.0, "TriageScreen")
+        for _ in range(rng.randint(0, 4)):
+            child.send(b"a")
+            time.sleep(rng.random() * 0.08)
+        time.sleep(rng.random() * 0.2)
+        devnull = os.open("/dev/null", os.O_RDWR)
+        os.dup2(devnull, child.child_fd)
+        os.close(devnull)
+        deadline = time.monotonic() + 5.0
+        status = None
+        while time.monotonic() < deadline:
+            pid, st = os.waitpid(child.pid, os.WNOHANG)
+            if pid:
+                status = os.waitstatus_to_exitcode(st)
+                child.ptyproc.terminated = True
+                break
+            time.sleep(0.02)
+        assert status is not None, f"inbox did not exit after terminal close (seed={seed})"
+    finally:
+        if child.isalive():
+            child.terminate(force=True)
+    reg = registry.load_registry(fixture.registry_path)
+    missing = [
+        t["sessionId"]
+        for t in reg.get("threads", [])
+        if t.get("path") and not Path(t["path"]).exists()
+    ]
+    assert missing == []
+
+
+def test_inbox_terminal_close_during_archive_exits_promptly(tmp_path):
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(lambda s: _close_terminal_once(tmp_path / f"run-{s}", s), range(6)))

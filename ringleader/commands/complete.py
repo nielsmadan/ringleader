@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from .. import harvesting, lifecycle, registry, scanner
 from ..paths import archive_root
-from ..stateio import publish_lock
+from ..stateio import publish_lock, sigterm_deferred
 from . import default_registry
 from . import harvest as harvest_mod
 
@@ -33,7 +33,7 @@ def cmd_complete(argv: list[str]) -> int:
         print("not completed: nothing was harvested (configure a model with `rl config`)")
         return 0
 
-    with publish_lock():
+    with publish_lock(), sigterm_deferred():
         try:
             harvested_thread, path = harvesting.save_harvest_unlocked(
                 args.id, args.registry, markdown, now_iso=datetime.now(UTC).isoformat()

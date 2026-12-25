@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import guard_args, lifecycle, registry
 from ..paths import archive_root
-from ..stateio import publish_lock
+from ..stateio import publish_lock, sigterm_deferred
 from . import default_registry
 
 
@@ -30,7 +30,7 @@ def cmd_archive(argv: list[str]) -> int:
             ap, args, action="archive", verb="archive", rejected=("archive_root", "summary_file")
         )
 
-    with publish_lock():
+    with publish_lock(), sigterm_deferred():
         reg = registry.load_registry(args.registry)
         t = registry.find_session(reg, args.id)
         if t is None:

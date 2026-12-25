@@ -1,6 +1,7 @@
 import threading
 import time
 
+import pytest
 from ringleader import decisions, prune, registry
 from ringleader.decisions import (
     ArchiveOp,
@@ -31,6 +32,23 @@ WAIT = 5.0
 
 def _seen(sid):
     return Seen(("claude-code", sid), sid, "2026-06-01T00:00:00+00:00", None)
+
+
+@pytest.fixture(autouse=True)
+def _stop_started_writers(monkeypatch):
+    started: list[Writer] = []
+    real_start = Writer.start
+
+    def tracked_start(self: Writer) -> None:
+        started.append(self)
+        real_start(self)
+
+    monkeypatch.setattr(Writer, "start", tracked_start)
+    yield
+    for writer in started:
+        writer.discard_pending()
+        writer.cancel_current()
+        writer.stop(timeout=2.0)
 
 
 class Harness:

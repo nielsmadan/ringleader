@@ -5,7 +5,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import guard_args, lifecycle, registry
+from .. import guard_args, lifecycle, registry, stateio
 from . import default_registry, unarchive
 
 
@@ -46,12 +46,13 @@ def cmd_keep(argv: list[str]) -> int:
         if not args.yes and input("Restore and keep? [y/N] ").strip().lower() not in ("y", "yes"):
             print("aborted")
             return 0
-        try:
-            dest, shown = lifecycle.restore(reg, ts)
-        except RuntimeError as e:
-            print(f"rl-keep: {e}", file=sys.stderr)
-            return 1
-        registry.commit_registry(args.registry, reg)
+        with stateio.sigterm_deferred():
+            try:
+                dest, shown = lifecycle.restore(reg, ts)
+            except RuntimeError as e:
+                print(f"rl-keep: {e}", file=sys.stderr)
+                return 1
+            registry.commit_registry(args.registry, reg)
         unarchive.report_restored(args.id, dest, shown)
         t = registry.find_session(reg, args.id)
         if t is None:

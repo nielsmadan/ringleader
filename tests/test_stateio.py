@@ -120,8 +120,8 @@ def test_sigterm_deferred_bound_terminates_hung_section(monkeypatch):
             with pytest.raises(SystemExit) as exited:
                 time.sleep(1.0)
             assert exited.value.code == 143
-            assert stateio.deferral_expired() is True
-        assert stateio.deferral_expired() is False
+            assert stateio._STATE.defer_expired is True
+        assert stateio._STATE.defer_expired is False
     finally:
         release.set()
         thread.join(timeout=2.0)

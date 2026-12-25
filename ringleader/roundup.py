@@ -304,9 +304,10 @@ def _sweep_batch(  # noqa: PLR0913 -- injection points the suite drives
             now_iso=now_iso,
         )
 
-    run = run_batch(
-        registry_path, batch, sweep, presence=presence, cancelled=cancelled, publish=True
-    )
+    with stateio.sigterm_deferred():
+        run = run_batch(
+            registry_path, batch, sweep, presence=presence, cancelled=cancelled, publish=True
+        )
     settled = run.settled(
         wrote=lambda outcome: outcome.swept, unrecorded=_sweep_unrecorded, failed=_sweep_failed
     )

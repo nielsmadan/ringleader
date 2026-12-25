@@ -71,7 +71,7 @@ def cmd_inbox(argv: list[str]) -> int:
             intent = app.run()
         finally:
             app.abort_background_work()
-            app.writer.stop(timeout=0.1 if stateio.deferral_expired() else None)
+            app.writer.join_current()
             proc.kill_all_children()
     if app.return_code:
         return app.return_code

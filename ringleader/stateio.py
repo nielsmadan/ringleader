@@ -32,7 +32,6 @@ class _SignalState:
     bound_seconds: float = DEFER_BOUND_SECONDS
     installed_depth: int = 0
     saved_handlers: dict[int, Any] = field(default_factory=dict)
-    caught_signal: int | None = None
 
 
 _STATE = _SignalState()
@@ -80,17 +79,12 @@ def _on_signal(signum: int, frame: FrameType | None) -> None:
                 _start_bound_timer_locked()
             return
         _cancel_bound_timer_locked()
-        _STATE.caught_signal = signum
         prev = _STATE.saved_handlers.get(signum, signal.SIG_DFL)
-    if callable(prev) and prev is not _on_signal:
-        prev(signum, frame)
-        return
-    raise SystemExit(128 + signum)
-
-
-def deferral_expired() -> bool:
-    with _STATE.lock:
-        return _STATE.defer_expired
+        if not (callable(prev) and prev is not _on_signal):
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+            return
+    prev(signum, frame)
 
 
 @contextmanager
@@ -101,7 +95,6 @@ def deferrable_signals() -> Iterator[None]:
         return
     with _STATE.lock:
         if _STATE.installed_depth == 0:
-            _STATE.caught_signal = None
             _STATE.defer_expired = False
             for sig in _DEFERRED_SIGNALS:
                 prev = signal.getsignal(sig)
@@ -112,22 +105,15 @@ def deferrable_signals() -> Iterator[None]:
     try:
         yield
     finally:
-        re_raise: int | None = None
         with _STATE.lock:
             _STATE.installed_depth -= 1
             if _STATE.installed_depth == 0:
                 _cancel_bound_timer_locked()
-                caught = _STATE.caught_signal
-                _STATE.caught_signal = None
                 _STATE.pending_signal = None
                 _STATE.defer_expired = False
                 for sig, prev in _STATE.saved_handlers.items():
                     signal.signal(sig, prev)
                 _STATE.saved_handlers.clear()
-                if caught is not None and signal.getsignal(caught) is signal.SIG_DFL:
-                    re_raise = caught
-        if re_raise is not None:
-            os.kill(os.getpid(), re_raise)
 
 
 @contextmanager
