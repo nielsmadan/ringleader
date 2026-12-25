@@ -639,3 +639,20 @@ def test_instruction_inventory_terminates_at_directory_cycles_and_enforces_budge
     monkeypatch.setattr(instruction_targets, "_MAX_ENTRIES", 2)
     with pytest.raises(ValueError, match="Too many entries to verify"):
         instruction_targets.instruction_targets(checkout, [config])
+
+
+def test_inspect_checkout_ignores_inherited_git_location(repo, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    run_git(other, "init")
+    (other / "other.txt").write_text("other\n")
+    run_git(other, "add", "other.txt")
+    run_git(other, "config", "user.name", "Test User")
+    run_git(other, "config", "user.email", "test@example.com")
+    run_git(other, "commit", "-m", "other")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+    state = inspect_checkout(repo.path)
+    assert Path(state.root).resolve() == repo.path.resolve()
+    assert state.head == repo.head

@@ -232,3 +232,20 @@ def test_ssh_locator_without_a_host_falls_back_to_checkout(tmp_path):
     )
     assert project is not None
     assert (project.key, project.clone_url) == (str(tmp_path), None)
+
+
+def test_resolve_git_project_ignores_inherited_git_location(tmp_path, monkeypatch):
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    for path, remote in (
+        (repo_a, "https://github.com/org/a.git"),
+        (repo_b, "https://github.com/org/b.git"),
+    ):
+        subprocess.run(["git", "init", str(path)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", remote], check=True)
+    monkeypatch.setenv("GIT_DIR", str(repo_a / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo_a))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(repo_a / ".git" / "index"))
+    project = resolve_git_project(str(repo_b))
+    assert project is not None
+    assert (Path(project.root).resolve(), project.key) == (repo_b.resolve(), "github.com/org/b")

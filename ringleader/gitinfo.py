@@ -4,7 +4,7 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -95,6 +95,25 @@ def public_routing(key: str | None, locator: str | None) -> tuple[str | None, st
     return public_remote(key), public
 
 
+GIT_LOCATION_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+)
+
+
+def clean_git_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def _default_runner(cmd: list[str]) -> GitRun:
     try:
         out = subprocess.run(
@@ -103,7 +122,7 @@ def _default_runner(cmd: list[str]) -> GitRun:
             text=True,
             timeout=3,
             check=False,
-            env={**os.environ, "LC_ALL": "C"},
+            env=clean_git_env({"LC_ALL": "C"}),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return GitRun(None)

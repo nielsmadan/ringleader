@@ -441,6 +441,7 @@ def test_a_git_hooks_environment_does_not_redirect_the_publication(world, monkey
     write_harvest()
     before = fingerprint(world.main)
     monkeypatch.setenv("GIT_DIR", str(world.main / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(world.main))
     monkeypatch.setenv("GIT_INDEX_FILE", str(world.main / ".git" / "index"))
     publication = world.begin()["publication"]
     world.edit()

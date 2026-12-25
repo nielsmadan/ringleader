@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic, sleep
 from typing import Any, Protocol
 
+from .gitinfo import clean_git_env
 from .sources.base import SessionLaunchingSource
 
 
@@ -39,9 +40,10 @@ class PreparedWorktree:
 
 
 def command(argv: Sequence[str], cwd: Path, *, timeout: float = 120) -> str:
+    env = clean_git_env() if argv and argv[0] == "git" else None
     try:
         result = subprocess.run(
-            argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout
+            argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout, env=env
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise WorktreeError(f"{argv[0]} failed: {exc}") from exc

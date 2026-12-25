@@ -372,3 +372,45 @@ def test_malformed_move_response_reports_retained_worktree_and_fork(repo, tmp_pa
         worktrees.prepare(value, run=run)
     assert "fork retained as forked" in str(error.value)
     assert str(destination) in str(error.value)
+
+
+def test_worktree_plan_ignores_inherited_git_location(repo, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", str(other)], check=True, capture_output=True)
+    (other / "other.txt").write_text("other\n")
+    subprocess.run(["git", "-C", str(other), "add", "other.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(other),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "init other",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("history")
+    planned = worktrees.plan(
+        scanner.source_by_name("pi"), "id", repo, str(transcript), name="rl-fixed"
+    )
+    assert planned.destination == repo.parent / f"{repo.name}.worktrees" / "rl-fixed"
+    assert (
+        planned.commit
+        != subprocess.run(
+            ["git", "-C", str(other), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
+        ).stdout.strip()
+    )

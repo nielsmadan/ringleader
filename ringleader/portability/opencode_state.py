@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from ..gitinfo import clean_git_env
 from .capabilities import NativeRoots, NativeStage
 from .model import PreservationError, unique_object
 from .snapshot import MAX_DB_BYTES, snapshot_files
@@ -150,7 +151,12 @@ def normalized_remote(value: str) -> str | None:
 def _git(cwd: Path, *args: str) -> str | None:
     try:
         result = subprocess.run(
-            ("git", "-C", str(cwd), *args), capture_output=True, text=True, timeout=10, check=False
+            ("git", "-C", str(cwd), *args),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=clean_git_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PreservationError(f"Cannot resolve native OpenCode project: {exc}") from exc
