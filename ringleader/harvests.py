@@ -599,6 +599,36 @@ def _resolve_preallocated_harvest(
     return None
 
 
+def rewrite_session_harvest_unlocked(
+    item: Harvest,
+    *,
+    folder_path: str | None,
+    repo_url: str | None,
+    clone_url: str | None,
+) -> Harvest:
+    if isinstance(item.origin, MemoryOrigin) or load_harvest_path(item.path).token != item.token:
+        raise ValueError("session harvest changed")
+    raw = item.path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != item.digest:
+        raise ValueError("session harvest changed")
+    _, sep, body = raw.decode("utf-8").partition("\n---\n")
+    if not sep:
+        raise ValueError("invalid session harvest metadata")
+    header_data = _harvest_bytes(
+        harvest_id=item.harvest_id,
+        origin=item.origin,
+        name=item.name,
+        folder_path=folder_path,
+        repo_url=repo_url,
+        harvested_at=item.harvested_at,
+        content="",
+        clone_url=clone_url,
+    )
+    header = header_data.decode("utf-8").partition("\n---\n")[0]
+    atomic_write_bytes(item.path, f"{header}\n---\n{body}".encode())
+    return load_harvest_path(item.path)
+
+
 def rewrite_memory_harvest_unlocked(
     item: Harvest,
     *,

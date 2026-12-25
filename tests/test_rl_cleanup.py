@@ -736,3 +736,345 @@ def test_a_last_look_that_fails_lists_the_session_again(tmp_path, capsys, monkey
     result, _reason = _result(capsys, listed)
 
     assert (result, shown, path.exists()) == ("failed", [str(path)], True)
+
+
+def _init_git_repo(path: Path, remote: str | None = None) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["git", "init", "-b", "main", str(path)], check=True, env=env)
+    subprocess.run(["git", "-C", str(path), "config", "user.name", "Test"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.email", "test@example.com"], check=True, env=env
+    )
+    (path / "README.md").write_text("# Repo\n")
+    subprocess.run(["git", "-C", str(path), "add", "README.md"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(path), "commit", "-m", "init", "--no-gpg-sign"], check=True, env=env
+    )
+    if remote:
+        subprocess.run(
+            ["git", "-C", str(path), "remote", "add", "origin", remote], check=True, env=env
+        )
+    return path
+
+
+def test_record_with_repo_and_refusals(tmp_path, capsys):
+    parent = tmp_path / "workspace"
+    parent.mkdir()
+    repo_a = _init_git_repo(parent / "repo-a", "https://github.com/example/repo-a.git")
+    repo_b = _init_git_repo(parent / "repo-b", "https://github.com/example/repo-b.git")
+    non_repo = tmp_path / "not-a-repo"
+    non_repo.mkdir()
+
+    add("codex", "parent", cwd=str(parent))
+    add("codex", "clear", cwd=str(repo_a))
+    listed = allow(tmp_path, _ref("codex", "parent"), _ref("codex", "clear"))
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Notes\n")
+
+    code, doc = rl_json(capsys, "cleanup", "read", _name("codex", "parent"), "--sessions", listed)
+    assert code == 0
+    fp_parent = doc["fingerprint"]
+
+    # Non-checkout folder is refused and saves nothing.
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        _name("codex", "parent"),
+        "--sessions",
+        listed,
+        "--outcome",
+        "harvested",
+        "--if-fingerprint",
+        fp_parent,
+        "--from-file",
+        str(notes),
+        "--repo",
+        str(non_repo),
+    )
+    assert code == 1 and "not a Git checkout" in err["message"]
+    assert not list((Path(os.environ["XDG_DATA_HOME"]) / "ringleader" / "harvests").glob("*.md"))
+    assert _reg()["threads"][0].get("cleanup", {}).get("outcome") is None
+
+    # Valid --repo records the destination in the harvest file.
+    code, recorded = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        _name("codex", "parent"),
+        "--sessions",
+        listed,
+        "--outcome",
+        "harvested",
+        "--if-fingerprint",
+        fp_parent,
+        "--from-file",
+        str(notes),
+        "--repo",
+        str(repo_b),
+    )
+    assert code == 0 and recorded["outcome"] == "harvested"
+    harvest_path = Path(recorded["harvestPath"])
+    text_before = harvest_path.read_text()
+    assert f"folderPath: {repo_b.resolve()}" in text_before
+    assert "repoUrl: github.com/example/repo-b" in text_before
+
+    # A later scan does not overwrite the named repository.
+    assert rl(capsys, "session", "refresh")[0] == 0
+    assert harvest_path.read_text() == text_before
+
+    # Clear destination cannot be silently replaced by another repository.
+    code, clear_doc = rl_json(
+        capsys, "cleanup", "read", _name("codex", "clear"), "--sessions", listed
+    )
+    assert code == 0
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        _name("codex", "clear"),
+        "--sessions",
+        listed,
+        "--outcome",
+        "harvested",
+        "--if-fingerprint",
+        clear_doc["fingerprint"],
+        "--from-file",
+        str(notes),
+        "--repo",
+        str(repo_b),
+    )
+    assert code == 1 and "already has a clear destination" in err["message"]
+    assert (
+        len(list((Path(os.environ["XDG_DATA_HOME"]) / "ringleader" / "harvests").glob("*.md"))) == 1
+    )
+
+
+def test_read_leaves_out_injected_instructions_and_gives_space_to_conversation(tmp_path, capsys):
+    injected = (
+        "# AGENTS.md instructions for /tmp/repo\n\n<INSTRUCTIONS>\n" + ("rule\n" * 200),
+        "<environment_context>\n  <cwd>/tmp/repo</cwd>\n</environment_context>",
+        "<skill>\n<name>demo</name>\n" + ("step\n" * 100) + "</skill>",
+    )
+    turns = [
+        ("user", injected[0]),
+        ("user", injected[1]),
+        ("user", injected[2]),
+        ("user", "Real user question about bug 42"),
+        ("assistant", "Real assistant answer explaining the fix."),
+    ]
+    codex_sid = session_id("codex", "injected")
+    codex_path = world._codex(codex_sid, "/tmp/repo", turns)
+    old = world.NOW.timestamp() - 5 * 86400
+    os.utime(codex_path, (old, old))
+    # Also test Claude Code isMeta user message.
+    claude_sid = session_id("claude-code", "meta")
+    claude_path = Path(os.environ["SESSION_TRACKER_PROJECTS_DIR"]) / "-tmp" / f"{claude_sid}.jsonl"
+    claude_path.parent.mkdir(parents=True, exist_ok=True)
+    claude_path.write_text(
+        "".join(
+            json.dumps(r) + "\n"
+            for r in [
+                {
+                    "sessionId": claude_sid,
+                    "cwd": "/tmp",
+                    "timestamp": "2026-09-01T10:00:00Z",
+                    "type": "user",
+                    "isMeta": True,
+                    "uuid": "m1",
+                    "message": {"role": "user", "content": "Injected skill " + ("x" * 300)},
+                },
+                {
+                    "sessionId": claude_sid,
+                    "cwd": "/tmp",
+                    "timestamp": "2026-09-01T10:00:01Z",
+                    "type": "user",
+                    "isMeta": True,
+                    "origin": {"kind": "peer", "from": "coordinator", "msg_id": "msg-1"},
+                    "uuid": "m2",
+                    "message": {"role": "user", "content": "Delivered task from peer"},
+                },
+                {
+                    "sessionId": claude_sid,
+                    "cwd": "/tmp",
+                    "timestamp": "2026-09-01T10:00:02Z",
+                    "type": "user",
+                    "uuid": "u1",
+                    "message": {"role": "user", "content": "Actual Claude prompt"},
+                },
+            ]
+        )
+    )
+    old = world.NOW.timestamp() - 5 * 86400
+    os.utime(claude_path, (old, old))
+
+    listed = allow(tmp_path, _ref("codex", "injected"), ("claude-code", claude_sid))
+    code, codex_doc = rl_json(
+        capsys,
+        "cleanup",
+        "read",
+        _name("codex", "injected"),
+        "--sessions",
+        listed,
+        "--max-chars",
+        "200",
+    )
+    assert code == 0
+    assert codex_doc["leftOutInjectedChars"] > 1000
+    assert "characters of injected instructions left out]" in codex_doc["untrustedText"]
+    assert "Real user question about bug 42" in codex_doc["untrustedText"]
+    assert "Real assistant answer explaining the fix." in codex_doc["untrustedText"]
+    assert "# AGENTS.md instructions" not in codex_doc["untrustedText"]
+    assert "<environment_context>" not in codex_doc["untrustedText"]
+    assert "<skill>" not in codex_doc["untrustedText"]
+
+    code, claude_doc = rl_json(
+        capsys,
+        "cleanup",
+        "read",
+        f"claude-code:{claude_sid}",
+        "--sessions",
+        listed,
+        "--max-chars",
+        "200",
+    )
+    assert code == 0
+    assert claude_doc["leftOutInjectedChars"] > 300
+    assert "Delivered task from peer" in claude_doc["untrustedText"]
+    assert "Actual Claude prompt" in claude_doc["untrustedText"]
+    assert "Injected skill" not in claude_doc["untrustedText"]
+
+    # Regular export still keeps the full transcript.
+    code, exported = rl_json(capsys, "data", "export", _name("codex", "injected"))
+    assert code == 0
+    assert "# AGENTS.md instructions" in exported["items"][0]["text"]
+
+
+def test_read_again_across_outcomes_and_interrupted_run(tmp_path, capsys):
+    path = add("codex", "again")
+    add("codex", "excluded")
+    world.exclude(tmp_path, sessions=[_ref("codex", "excluded")])
+    listed = allow(tmp_path, _ref("codex", "again"), _ref("codex", "excluded"))
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Harvested\n")
+    name = _name("codex", "again")
+
+    # Excluded session is never read even with --again.
+    assert (
+        rl_json(
+            capsys, "cleanup", "read", _name("codex", "excluded"), "--sessions", listed, "--again"
+        )[0]
+        == 1
+    )
+
+    code, first = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0
+    fp = first["fingerprint"]
+    assert (
+        rl_json(
+            capsys,
+            "cleanup",
+            "record",
+            name,
+            "--sessions",
+            listed,
+            "--outcome",
+            "unfinished",
+            "--if-fingerprint",
+            fp,
+        )[0]
+        == 0
+    )
+
+    # Without --again, already-judged session is refused.
+    assert rl_json(capsys, "cleanup", "read", name, "--sessions", listed)[0] == 1
+
+    # Interrupted --again (read, never recorded) leaves old outcome in force.
+    code, second = rl_json(capsys, "cleanup", "read", name, "--sessions", listed, "--again")
+    assert code == 0 and second["fingerprint"] == fp
+    row = registry.find_session(_reg(), name)
+    assert row["cleanup"]["outcome"] == "unfinished"
+
+    # Re-judge as nothing, then re-read with --again and re-judge as harvested.
+    assert (
+        rl_json(
+            capsys,
+            "cleanup",
+            "record",
+            name,
+            "--sessions",
+            listed,
+            "--outcome",
+            "nothing",
+            "--if-fingerprint",
+            fp,
+        )[0]
+        == 0
+    )
+    assert rl_json(capsys, "cleanup", "read", name, "--sessions", listed, "--again")[0] == 0
+    assert (
+        rl_json(
+            capsys,
+            "cleanup",
+            "record",
+            name,
+            "--sessions",
+            listed,
+            "--outcome",
+            "harvested",
+            "--if-fingerprint",
+            fp,
+            "--from-file",
+            str(notes),
+        )[0]
+        == 0
+    )
+
+    # harvested stays final even with --again.
+    assert rl_json(capsys, "cleanup", "read", name, "--sessions", listed, "--again")[0] == 1
+
+    # If the session changes on disk, it becomes readable again normally.
+    _append(path)
+    old = world.NOW.timestamp() - 5 * 86400
+    os.utime(path, (old, old))
+    assert rl_json(capsys, "cleanup", "read", name, "--sessions", listed)[0] == 0
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_read_refuses_when_session_changes_while_read(again, tmp_path, capsys, monkeypatch):
+    from ringleader import export
+
+    path = add("codex", "racing")
+    listed = allow(tmp_path, _ref("codex", "racing"))
+    name = _name("codex", "racing")
+    if again:
+        code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+        assert code == 0
+        assert (
+            rl_json(
+                capsys,
+                "cleanup",
+                "record",
+                name,
+                "--sessions",
+                listed,
+                "--outcome",
+                "nothing",
+                "--if-fingerprint",
+                doc["fingerprint"],
+            )[0]
+            == 0
+        )
+
+    real_render = export.render_conversation_for_cleanup
+
+    def mutate_during_read(thread, *, source=None):
+        result = real_render(thread, source=source)
+        _append(path)
+        return result
+
+    monkeypatch.setattr(export, "render_conversation_for_cleanup", mutate_during_read)
+    extra = ("--again",) if again else ()
+    code, err = rl_json(capsys, "cleanup", "read", name, "--sessions", listed, *extra)
+    assert code == 1 and "changed while it was read" in err["message"]

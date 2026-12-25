@@ -193,12 +193,31 @@ def _codex_arguments(payload: dict[str, Any]) -> str:
     return json.dumps(rest, ensure_ascii=False)
 
 
+def is_codex_injected(text: str) -> bool:
+    return text.lstrip().startswith(_CODEX_INJECTED)
+
+
+def is_injected_record(record: dict[str, Any]) -> bool:
+    kind = record.get("type")
+    if kind in ("user", "assistant"):
+        return bool(record.get("isMeta")) and not record.get("origin")
+    if kind == "response_item":
+        payload = record.get("payload")
+        if (
+            isinstance(payload, dict)
+            and payload.get("type") == "message"
+            and payload.get("role") == "user"
+        ):
+            return is_codex_injected(_block_text(payload.get("content")))
+    return False
+
+
 def _codex_message(payload: dict[str, Any], out: _Out) -> None:
     role = payload.get("role")
     text = _block_text(payload.get("content"))
     if role == "assistant":
         out.text("ASSISTANT", text)
-    elif role == "user" and not text.lstrip().startswith(_CODEX_INJECTED):
+    elif role == "user" and not is_codex_injected(text):
         out.text("USER", text)
 
 

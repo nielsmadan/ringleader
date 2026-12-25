@@ -21,6 +21,7 @@ from .publish_git import (
     COMMIT_SUBJECT,
     Landing,
     PublishGitError,
+    destination_is_clear,
     find_landing,
     has_landed,
     memory_instruction_targets,
@@ -1075,10 +1076,75 @@ def require_unclaimed_memory(harvest_id: str) -> None:
         raise HarvestClaimed("item is already claimed and requires publish receipt recovery")
 
 
-def assign_memory_harvest(token: str, *, project: Path, registry_path: Path) -> harvests.Harvest:
+def _assign_destination(project: Path) -> tuple[str | None, str | None, str | None]:
     destination = resolve_git_project(str(project.resolve()))
     if destination is None or destination.root != str(project.resolve()):
         raise PublishStateError("project must be an existing Git checkout root")
+    return destination.root, destination.remote, destination.clone_url
+
+
+def _assign_memory_item(
+    item: harvests.Harvest,
+    *,
+    folder_path: str | None,
+    repo_url: str | None,
+    clone_url: str | None,
+    registry_path: Path,
+) -> harvests.Harvest:
+    _require_unpublished_memory(registry.load_registry(registry_path), [item])
+    try:
+        require_unclaimed_memory(item.harvest_id)
+    except MemoryClaimError as exc:
+        raise PublishStateError(str(exc)) from exc
+    updated = harvests.rewrite_memory_harvest_unlocked(
+        item,
+        folder_path=folder_path,
+        repo_url=repo_url,
+        clone_url=clone_url,
+        content=item.content,
+    )
+    reconcile_memory_queue_unlocked(registry_path)
+    return updated
+
+
+def assign_harvest(token: str, *, project: Path, registry_path: Path) -> harvests.Harvest:
+    folder_path, repo_url, clone_url = _assign_destination(project)
+    with publish_lock():
+        snapshot = harvests.owned_snapshot(harvests.snapshot_harvests(), registry_path)
+        if token.rpartition(":")[0] in snapshot.ambiguous_ids:
+            raise PublishStateError("duplicate harvest ID")
+        items = [item for item in snapshot.items if item.token == token]
+        if len(items) != 1:
+            raise PublishStateError("unknown or changed harvest")
+        item = items[0]
+        _refuse_excluded(items, registry_path)
+        if isinstance(item.origin, MemoryOrigin):
+            return _assign_memory_item(
+                item,
+                folder_path=folder_path,
+                repo_url=repo_url,
+                clone_url=clone_url,
+                registry_path=registry_path,
+            )
+        receipts, problems = list_receipts()
+        if problems:
+            raise PublishStateError("malformed publish receipt requires recovery")
+        if any(
+            claim.harvest_id == item.harvest_id for receipt in receipts for claim in receipt.items
+        ):
+            raise PublishStateError("item is already claimed by an open publication")
+        if destination_is_clear(item.folder_path, item.repo_url):
+            raise PublishStateError("session harvest already has a clear destination")
+        return harvests.rewrite_session_harvest_unlocked(
+            item,
+            folder_path=folder_path,
+            repo_url=repo_url,
+            clone_url=clone_url,
+        )
+
+
+def assign_memory_harvest(token: str, *, project: Path, registry_path: Path) -> harvests.Harvest:
+    folder_path, repo_url, clone_url = _assign_destination(project)
     with publish_lock():
         snapshot = harvests.owned_snapshot(harvests.snapshot_harvests(), registry_path)
         if token.rpartition(":")[0] in snapshot.ambiguous_ids:
@@ -1088,20 +1154,13 @@ def assign_memory_harvest(token: str, *, project: Path, registry_path: Path) -> 
             raise PublishStateError("unknown or changed memory harvest")
         item = items[0]
         _refuse_excluded(items, registry_path)
-        _require_unpublished_memory(registry.load_registry(registry_path), items)
-        try:
-            require_unclaimed_memory(item.harvest_id)
-        except MemoryClaimError as exc:
-            raise PublishStateError(str(exc)) from exc
-        updated = harvests.rewrite_memory_harvest_unlocked(
+        return _assign_memory_item(
             item,
-            folder_path=destination.root,
-            repo_url=destination.remote,
-            clone_url=destination.clone_url,
-            content=item.content,
+            folder_path=folder_path,
+            repo_url=repo_url,
+            clone_url=clone_url,
+            registry_path=registry_path,
         )
-        reconcile_memory_queue_unlocked(registry_path)
-        return updated
 
 
 def _validate_memory_receipt_items(

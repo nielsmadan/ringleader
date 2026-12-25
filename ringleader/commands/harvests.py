@@ -18,7 +18,7 @@ from ..publish_git import (
 from ..publish_state import (
     PublishStateError,
     abandon_receipt,
-    assign_memory_harvest,
+    assign_harvest,
     begin_publish,
     consume_publish,
     list_receipts,
@@ -89,7 +89,7 @@ def _cmd_assign(argv: list[str]) -> int:
     ap.add_argument("--project", type=Path, required=True)
     ap.add_argument("--registry", type=Path, default=default_registry())
     args = ap.parse_args(argv)
-    item = assign_memory_harvest(args.token, project=args.project, registry_path=args.registry)
+    item = assign_harvest(args.token, project=args.project, registry_path=args.registry)
     return _write_json(
         {"harvestId": item.harvest_id, "token": item.token, "destinationPath": item.folder_path}
     )

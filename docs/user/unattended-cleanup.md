@@ -38,15 +38,20 @@ rl cleanup record --sessions mine.json <id> --outcome nothing --if-fingerprint F
 rl cleanup apply  --sessions mine.json --json                 # archive, and report on every one
 ```
 
-`list` gives the oldest sessions first, 20 at a time (`--limit`). `read` keeps the start and the
-end of a conversation longer than `--max-chars` and says how much it left out. `record` takes one
-of three outcomes:
+`list` gives the oldest sessions first, 20 at a time (`--limit`). `read` leaves out injected
+instructions (such as Codex's `AGENTS.md` block, environment context, and skills, and Claude
+Code's `isMeta` rows without `origin`) so the `--max-chars` space goes to the conversation, and says how much it
+left out. It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
+re-judge a session whose current content already has the outcome `nothing` or `unfinished`;
+`harvested` stays final. `record` takes one of three outcomes:
 
 | Outcome | Means | Then |
 |---|---|---|
-| `harvested` | the notes given with `--from-file` are worth keeping, and are saved as a harvest | archived |
+| `harvested` | the notes given with `--from-file` are worth keeping, and are saved as a harvest; `--repo <checkout>` names the repository when the session was started outside one | archived |
 | `nothing` | looked at, and nothing is worth keeping | archived, or deleted if every condition below holds |
 | `unfinished` | the work is not done | left alone until the session changes |
+
+If a session harvest is already in the queue without a clear destination, `rl harvests assign TOKEN --project <checkout>` gives it one. A destination that is already clear is not silently replaced.
 
 An outcome counts for exactly the content that was read. If the session changes afterwards it
 comes back to be judged again.

@@ -60,7 +60,8 @@ Pass on what the caller chose: `--branch`, `--subject`, `--target`, `--check` (r
 exact `--item` tokens.
 
 - `begun`: go on. Report every row in `retained` and `problems`; those harvests stay in the
-  queue.
+  queue. A retained item with `unclear-destination` can be given a checkout later with
+  `rl harvests assign TOKEN --project "$checkout" --registry "$registry"`.
 - `empty`: nothing to publish. Report `retained` and stop.
 - `refused`: nothing was claimed. Report `code` and stop. Do not repair a dirty worktree, a
   conflict or a wrong branch.

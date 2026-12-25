@@ -442,3 +442,182 @@ def test_cli_recover_reports_malformed_receipt_problem(tmp_path, monkeypatch, ca
     assert cmd.cmd_harvests(["recover", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["receipts"] == [] and data["problems"][0]["path"] == str(bad)
+
+
+def test_cli_assign_session_harvest_and_refusals(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from ringleader import exclusions, harvests, registry
+    from ringleader.commands import harvests as cmd
+    from ringleader.publish_state import begin_publish
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    checkout, _branch, _base = _clean_checkout(tmp_path, "target-repo")
+    other_checkout, _, _ = _clean_checkout(tmp_path, "other-repo")
+    non_repo = tmp_path / "plain-dir"
+    non_repo.mkdir()
+    reg_path = tmp_path / "registry.json"
+    reg = registry.load_registry(str(reg_path))
+    reg["archived"] = [
+        {
+            "sessionId": "s-archived",
+            "source": "codex",
+            "project": str(parent),
+            "archivePath": str(tmp_path / "arch.jsonl"),
+        }
+    ]
+    registry.commit_registry(str(reg_path), reg)
+
+    body_text = "\n  # Exact body\n\nKeep trailing spacing?  \n\n"
+    path = harvests.write_harvest(
+        session_id="codex:s-archived",
+        name="n",
+        folder_path=str(parent),
+        repo_url=None,
+        harvested_at="2026-09-01T10:00:00Z",
+        content=body_text,
+    )
+    # Replace body with exact un-normalized text to verify verbatim preservation.
+    raw = path.read_text(encoding="utf-8")
+    header, sep, _ = raw.partition("\n---\n")
+    path.write_text(f"{header}{sep}{body_text}", encoding="utf-8")
+    item = next(i for i in harvests.snapshot_harvests().items if i.path == path)
+
+    # Non-checkout is refused.
+    assert (
+        cmd.cmd_harvests(
+            ["assign", item.token, "--project", str(non_repo), "--registry", str(reg_path)]
+        )
+        == 1
+    )
+    assert "Git checkout root" in capsys.readouterr().err
+
+    # Excluded session is refused.
+    monkeypatch.setattr(
+        exclusions,
+        "current",
+        lambda _reg=None: exclusions.Exclusions(sessions=(("codex", "s-archived"),)),
+    )
+    assert (
+        cmd.cmd_harvests(
+            ["assign", item.token, "--project", str(checkout), "--registry", str(reg_path)]
+        )
+        == 1
+    )
+    assert "excluded" in capsys.readouterr().err
+    monkeypatch.undo()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    # Assign succeeds even though the session is already archived, and preserves body verbatim.
+    assert (
+        cmd.cmd_harvests(
+            ["assign", item.token, "--project", str(checkout), "--registry", str(reg_path)]
+        )
+        == 0
+    )
+    assigned = json.loads(capsys.readouterr().out)
+    assert assigned["destinationPath"] == str(checkout.resolve())
+    assert path.read_text(encoding="utf-8").endswith(f"\n---\n{body_text}")
+
+    # Stale token (concurrent edit simulation) is refused.
+    assert (
+        cmd.cmd_harvests(
+            ["assign", item.token, "--project", str(other_checkout), "--registry", str(reg_path)]
+        )
+        == 1
+    )
+    assert "unknown or changed" in capsys.readouterr().err
+
+    # Already-clear destination cannot be replaced by another one.
+    assert (
+        cmd.cmd_harvests(
+            [
+                "assign",
+                assigned["token"],
+                "--project",
+                str(other_checkout),
+                "--registry",
+                str(reg_path),
+            ]
+        )
+        == 1
+    )
+    assert "already has a clear destination" in capsys.readouterr().err
+
+    # Claimed harvest cannot be moved.
+    begin_publish(
+        repo_key=str(checkout.resolve()),
+        checkout=str(tmp_path / "wt"),
+        branch="refs/heads/b",
+        base_commit="a" * 40,
+        registry_path=str(reg_path),
+        tokens=[assigned["token"]],
+        bundle_path=tmp_path / "bundle.md",
+    )
+    assert (
+        cmd.cmd_harvests(
+            [
+                "assign",
+                assigned["token"],
+                "--project",
+                str(other_checkout),
+                "--registry",
+                str(reg_path),
+            ]
+        )
+        == 1
+    )
+    assert "claimed" in capsys.readouterr().err
+
+
+def test_assign_and_rewrite_refuse_malformed_receipt_and_concurrent_edit(
+    tmp_path, monkeypatch, capsys
+):
+    import pytest
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from ringleader import harvests, registry
+    from ringleader.commands import harvests as cmd
+    from ringleader.paths import publish_receipts_dir
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    checkout, _branch, _base = _clean_checkout(tmp_path, "target-repo")
+    reg_path = tmp_path / "registry.json"
+    registry.commit_registry(str(reg_path), registry.load_registry(str(reg_path)))
+
+    path = harvests.write_harvest(
+        session_id="codex:s-race",
+        name="n",
+        folder_path=str(parent),
+        repo_url=None,
+        harvested_at="2026-09-01T10:00:00Z",
+        content="original body",
+    )
+    item = next(i for i in harvests.snapshot_harvests().items if i.path == path)
+
+    # 1. Malformed publish receipt causes assign_harvest to refuse.
+    bad = publish_receipts_dir() / "bad.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{not valid json")
+    assert (
+        cmd.cmd_harvests(
+            ["assign", item.token, "--project", str(checkout), "--registry", str(reg_path)]
+        )
+        == 1
+    )
+    assert "malformed publish receipt requires recovery" in capsys.readouterr().err
+    bad.unlink()
+
+    # 2. rewrite_session_harvest_unlocked refuses when the file changed between snapshot and write.
+    path.write_text(path.read_text() + "concurrent edit\n")
+    with pytest.raises(ValueError, match="session harvest changed"):
+        harvests.rewrite_session_harvest_unlocked(
+            item,
+            folder_path=str(checkout.resolve()),
+            repo_url=None,
+            clone_url=None,
+        )
