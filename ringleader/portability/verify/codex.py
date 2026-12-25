@@ -152,7 +152,7 @@ class Client:
                     )
                     return
                 self.queue.put(parsed)
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             self.queue.put(
                 VerificationFailed(f"self-verification failed: codex app-server pipe error: {exc}")
             )

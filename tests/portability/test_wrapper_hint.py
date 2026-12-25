@@ -318,6 +318,13 @@ def test_verify_conversion_with_version_echo_wrapper_has_no_traceback(
         ("#!/bin/sh\necho 0.0.1\n", "invalid JSON"),
         ("#!/bin/sh\necho 123\n", "non-object JSON"),
         ("#!/bin/sh\nexit 0\n", "closed stdout"),
+        (
+            (
+                '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli 0.118.0"; exit 0; fi\n'
+                "printf '\\377\\376\\n'\n"
+            ),
+            "pipe error",
+        ),
     ],
 )
 def test_codex_rpc_client_turns_bad_wrapper_output_into_verification_failed(
