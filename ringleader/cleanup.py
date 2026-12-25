@@ -1012,7 +1012,7 @@ def _archived_mtime(
 
 def _read_archived(
     entry: Listed,
-    record: dict[str, Any],
+    records: list[dict[str, Any]],
     registry_path: str,
     *,
     archive_root_path: str | Path | None,
@@ -1022,8 +1022,16 @@ def _read_archived(
     if isinstance(checked, str):
         raise NotDue(f"{entry.qualified} is left alone: {checked}")
     excluded = exclusions.current(registry_path)
-    if excluded.covers_record(record):
+    if any(excluded.covers_record(row) for row in records):
         raise NotDue(f"{entry.qualified} is left alone: excluded")
+    live_found = cast(NamedDiscoverySource, checked).files_named(entry.native_id)
+    if any(map(excluded.covers, live_found)):
+        raise NotDue(f"{entry.qualified} is left alone: excluded")
+    if live_found:
+        raise NotDue(f"{entry.qualified} has both an archived record and a live session file")
+    if len(records) > 1:
+        raise RuntimeError(f"{entry.qualified} has multiple archive records in the registry")
+    record = records[0]
     if record.get("compactedAt") and record.get("originalsRemovedAt"):
         raise RuntimeError(
             f"{entry.qualified} was compacted and its archived transcript was removed"
@@ -1096,11 +1104,8 @@ def read(
     """The conversation, and the fingerprint its judgement must name. Counts as an
     attempt until an outcome is recorded, so one that cannot be judged moves to the back."""
     reg = registry.load_registry(registry_path)
-    archived = next(
-        (row for row in reg.get("archived", []) if registry.identity(row) == entry.identity),
-        None,
-    )
-    if archived is not None:
+    archived = [row for row in reg.get("archived", []) if registry.identity(row) == entry.identity]
+    if archived:
         return _read_archived(
             entry,
             archived,

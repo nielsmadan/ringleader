@@ -3455,3 +3455,71 @@ def test_cleanup_read_archived_missing_or_damaged_gives_plain_message(damage, tm
     assert out_txt == ""
     assert expected in err_txt
     assert world.snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("agent", ("claude-code", "codex", "pi"))
+def test_cleanup_read_refuses_when_archived_and_live_both_exist(agent, tmp_path, capsys):
+    add(agent, "both")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, agent, name="both")
+    archived = Path(row["archivePath"])
+    live = add(agent, "both", turns=4)
+
+    before = world.snapshot(tmp_path)
+    with world.opened_files() as opened:
+        code_json, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+        code_txt, out_txt, err_txt = rl(capsys, "cleanup", "read", who, "--sessions", listed)
+
+    assert code_json == 1
+    assert doc["kind"] == "error"
+    assert "both an archived record and a live session file" in doc["message"]
+    assert code_txt == 1
+    assert out_txt == ""
+    assert "both an archived record and a live session file" in err_txt
+    assert str(archived) not in opened
+    assert str(live) not in opened
+    assert world.snapshot(tmp_path) == before
+
+
+def test_cleanup_read_archived_and_live_respects_exclusion_on_live_path(tmp_path, capsys):
+    add("codex", "both-excl")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex", name="both-excl")
+    archived = Path(row["archivePath"])
+    live = add("codex", "both-excl", turns=4)
+    # Put the live file in a different date folder so excluding it does not match originalPath.
+    moved_live = live.parent.parent / "02" / live.name
+    moved_live.parent.mkdir(parents=True, exist_ok=True)
+    live.rename(moved_live)
+    world.exclude(tmp_path, folders=[moved_live.parent])
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+
+    assert code == 1
+    assert "excluded" in doc["message"]
+    assert str(archived) not in opened
+    assert str(moved_live) not in opened
+
+
+def test_cleanup_read_refuses_multiple_archive_records_for_same_id(tmp_path, capsys):
+    add("codex", "dup")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex", name="dup")
+    archived = Path(row["archivePath"])
+
+    def duplicate(reg):
+        reg["archived"].append(dict(row))
+
+    registry.mutate_registry(paths.default_registry(), duplicate)
+
+    before = world.snapshot(tmp_path)
+    with world.opened_files() as opened:
+        code_json, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+        code_txt, out_txt, err_txt = rl(capsys, "cleanup", "read", who, "--sessions", listed)
+
+    assert code_json == 1
+    assert doc["kind"] == "error"
+    assert "multiple archive records" in doc["message"]
+    assert code_txt == 1
+    assert out_txt == ""
+    assert "multiple archive records" in err_txt
+    assert str(archived) not in opened
+    assert world.snapshot(tmp_path) == before
