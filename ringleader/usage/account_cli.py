@@ -5,6 +5,8 @@ import getpass
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -99,16 +101,132 @@ def _outcome(action: Callable[[], Account], message: Callable[[Account], str]) -
     return Outcome("ok", "ok", message(account), account)
 
 
+def _is_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _use_device_auth(flag: bool | None) -> bool:
+    if flag is not None:
+        return flag
+    return any(os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
+
+
+def _stop_child(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    proc.send_signal(signal.SIGINT)
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    proc.terminate()
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    proc.kill()
+    proc.wait()
+
+
+def _run_login_child(command: list[str], environment: dict[str, str], *, lock_fd: int) -> int:
+    os.set_inheritable(lock_fd, True)
+    try:
+        proc = subprocess.Popen(command, env=environment, pass_fds=(lock_fd,))
+    except OSError as exc:
+        raise AccountError("codex_missing", f"Codex CLI could not be started: {exc}") from None
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        _stop_child(proc)
+        return -signal.SIGINT
+
+
+def _run_codex_login(
+    context: accounts.Context,
+    account: Account,
+    executable: str,
+    *,
+    device_auth: bool,
+) -> int:
+    if account.home is None:
+        raise AccountError("sign_in_unsupported", "Only Codex profile accounts sign in through rl.")
+    fd = accounts.acquire_home_lock(context, account.home)
+    try:
+        accounts.find_account(context, account.id)
+        os.makedirs(account.home, mode=0o700, exist_ok=True)
+        environment = {
+            name: value for name, value in os.environ.items() if name not in REPORT_CREDENTIALS
+        }
+        environment["CODEX_HOME"] = account.home
+        command = [executable, "login"]
+        if device_auth:
+            command.append("--device-auth")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        return _run_login_child(command, environment, lock_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def _print_codex_allowance(account_id: str, prog: str, action: str) -> int:
+    from .account_reports import Request, account_document  # noqa: PLC0415
+    from .remote_cache import utc_now  # noqa: PLC0415
+    from .remote_render import remote_exit_code, render_results  # noqa: PLC0415
+    from .remote_types import ReportMode  # noqa: PLC0415
+
+    document = account_document(
+        account_id, Request("subscription", ReportMode.REFRESH), clock=utc_now
+    )
+    if document.account is not None:
+        account = document.account
+        print(f"{account.label}  ({account.provider}, {account.id})")
+    if document.diagnostic is not None:
+        print(
+            f"{prog} {action}: signed in, but allowance fetch failed "
+            f"(the account and login stand): {document.diagnostic.message}",
+            file=sys.stderr,
+        )
+        return 0
+    render_results(document.results, kind="subscription", json_output=False, now=utc_now())
+    if remote_exit_code(document.results, cached=False, explicit=True) != 0:
+        print(
+            f"{prog} {action}: signed in, but allowance fetch failed "
+            "(the account and login stand).",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def _add(argv: list[str], prog: str) -> int:
     ap = argparse.ArgumentParser(
         prog=f"{prog} add",
         description="Add a usage account. Key accounts read their secrets as one JSON object "
-        "on stdin, or prompt on a terminal.",
+        "on stdin, or prompt on a terminal. Codex accounts sign in when run on a terminal.",
     )
     ap.add_argument("--provider", required=True)
     ap.add_argument("--label", required=True)
+    ap.add_argument(
+        "--device-auth",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="use codex login --device-auth (default over SSH; --no-device-auth forces browser login)",
+    )
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.device_auth is not None and args.provider != "codex":
+        ap.error("--device-auth applies only to --provider codex")
+
+    interactive_codex = args.provider == "codex" and not args.json and _is_terminal()
+    executable: str | None = None
+    if interactive_codex:
+        executable = shutil.which("codex")
+        if executable is None:
+            print(f"{prog} add: Codex CLI is not installed.", file=sys.stderr)
+            return 1
+
+    context = accounts.default_context()
 
     def run() -> Account:
         accounts.check_label(args.label)
@@ -116,7 +234,7 @@ def _add(argv: list[str], prog: str) -> int:
         store = _store() if setup is not None and setup.credential == "token" else None
         given = _read_secrets(args.provider)
         return accounts.add_account(
-            accounts.default_context(),
+            context,
             store,
             provider=args.provider,
             label=args.label,
@@ -125,7 +243,40 @@ def _add(argv: list[str], prog: str) -> int:
         )
 
     outcome = _outcome(run, lambda account: f"added {account.label} ({account.id})")
-    return _emit(outcome, json_output=args.json, prog=prog)
+    if args.json or outcome.status != "ok" or outcome.account is None:
+        return _emit(outcome, json_output=args.json, prog=prog)
+    account = outcome.account
+    if args.provider != "codex":
+        return _emit(outcome, json_output=False, prog=prog)
+    if not interactive_codex:
+        print(f"added {account.label} ({account.id})")
+        print(f"next: rl usage account sign-in {account.id}")
+        return 0
+    assert executable is not None
+    print(f"added {account.label} ({account.id})")
+    try:
+        returncode = _run_codex_login(
+            context,
+            account,
+            executable,
+            device_auth=_use_device_auth(args.device_auth),
+        )
+    except AccountError as exc:
+        print(
+            f"{prog} add: {exc.message}; {account.label} ({account.id}) was added but is not "
+            f"signed in. Sign in with: rl usage account sign-in {account.id}",
+            file=sys.stderr,
+        )
+        return 1
+    if returncode != 0:
+        status_word = "cancelled" if returncode == -signal.SIGINT else "failed"
+        print(
+            f"{prog} add: codex login {status_word}; {account.label} ({account.id}) was added "
+            f"but is not signed in. Sign in with: rl usage account sign-in {account.id}",
+            file=sys.stderr,
+        )
+        return 1
+    return _print_codex_allowance(account.id, prog, "add")
 
 
 def _with_id(name: str, description: str) -> Callable[[list[str], str], argparse.Namespace]:
@@ -185,6 +336,12 @@ def _sign_in(argv: list[str], prog: str) -> int:
         description="Sign a Codex profile account in: runs codex login with its CODEX_HOME.",
     )
     ap.add_argument("id")
+    ap.add_argument(
+        "--device-auth",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="use codex login --device-auth (default over SSH; --no-device-auth forces browser login)",
+    )
     args = ap.parse_args(argv)
     context = accounts.default_context()
     try:
@@ -196,24 +353,20 @@ def _sign_in(argv: list[str], prog: str) -> int:
         executable = shutil.which("codex")
         if executable is None:
             raise AccountError("codex_missing", "Codex CLI is not installed.")
-        fd = accounts.acquire_home_lock(context, account.home)
-        try:
-            accounts.find_account(context, args.id)
-        except AccountError:
-            os.close(fd)
-            raise
+        returncode = _run_codex_login(
+            context,
+            account,
+            executable,
+            device_auth=_use_device_auth(args.device_auth),
+        )
     except AccountError as exc:
         print(f"{prog} sign-in: {exc.message}", file=sys.stderr)
         return 1
-    os.makedirs(account.home, mode=0o700, exist_ok=True)
-    os.set_inheritable(fd, True)
-    environment = {
-        name: value for name, value in os.environ.items() if name not in REPORT_CREDENTIALS
-    }
-    environment["CODEX_HOME"] = account.home
-    sys.stdout.flush()
-    os.execve(executable, [executable, "login"], environment)
-    return 1  # pragma: no cover
+    if returncode != 0:
+        status_word = "cancelled" if returncode == -signal.SIGINT else "failed"
+        print(f"{prog} sign-in: codex login {status_word}.", file=sys.stderr)
+        return 1
+    return _print_codex_allowance(account.id, prog, "sign-in")
 
 
 _ACTIONS: dict[str, Callable[[list[str], str], int]] = {

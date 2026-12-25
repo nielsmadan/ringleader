@@ -1,8 +1,14 @@
+import fcntl
 import io
 import json
 import os
+import pty
 import re
+import select
+import subprocess
 import sys
+import termios
+import time
 from pathlib import Path
 
 import pytest
@@ -431,27 +437,185 @@ def test_store_selection(tmp_path):
     assert isinstance(open_store({}, platform="darwin"), KeychainStore)
 
 
-def test_sign_in_execs_codex_login_with_its_home(capsys, monkeypatch, world, tmp_path):
-    codex = _doc(capsys, monkeypatch, "add", "--provider=codex", "--label=C")["account"]
+def _write_fake_codex(tmp_path: Path) -> Path:
     fake = tmp_path / "bin" / "codex"
-    fake.parent.mkdir()
-    fake.write_text("#!/bin/sh\n")
+    fake.parent.mkdir(exist_ok=True)
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import fcntl, json, os, pathlib, signal, sys, time\n"
+        "argv = sys.argv[1:]\n"
+        "log_path = os.environ.get('FAKE_CODEX_LOG')\n"
+        "lock_path = os.environ.get('FAKE_CODEX_LOCK')\n"
+        "lock_held = None\n"
+        "if lock_path and os.path.exists(lock_path):\n"
+        "    fd = os.open(lock_path, os.O_RDONLY)\n"
+        "    try:\n"
+        "        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "        lock_held = False\n"
+        "        fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "    except BlockingIOError:\n"
+        "        lock_held = True\n"
+        "    finally:\n"
+        "        os.close(fd)\n"
+        "if log_path:\n"
+        "    with open(log_path, 'a', encoding='utf-8') as f:\n"
+        "        f.write(json.dumps({\n"
+        "            'argv': argv,\n"
+        "            'codex_home': os.environ.get('CODEX_HOME'),\n"
+        "            'has_openrouter': 'OPENROUTER_API_KEY' in os.environ,\n"
+        "            'lock_held': lock_held,\n"
+        "        }) + '\\n')\n"
+        "if argv == ['--version']:\n"
+        "    print('codex-cli 0.170.0')\n"
+        "    sys.exit(0)\n"
+        "if argv and argv[0] == 'login':\n"
+        "    mode = os.environ.get('FAKE_CODEX_LOGIN_MODE', 'ok')\n"
+        "    if mode == 'fail':\n"
+        "        if '--device-auth' in argv:\n"
+        "            print(\"error: unexpected argument '--device-auth' found\", file=sys.stderr)\n"
+        "            sys.exit(2)\n"
+        "        print('login failed', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    if mode == 'wait':\n"
+        "        pid_file = os.environ.get('FAKE_CODEX_PID')\n"
+        "        if pid_file:\n"
+        "            pathlib.Path(pid_file).write_text(str(os.getpid()))\n"
+        "        print('READY', flush=True)\n"
+        "        while True:\n"
+        "            time.sleep(0.1)\n"
+        "    home = pathlib.Path(os.environ['CODEX_HOME'])\n"
+        "    home.mkdir(parents=True, exist_ok=True)\n"
+        "    (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'tok'}}))\n"
+        "    print('Logged in' + (' via device auth' if '--device-auth' in argv else ''))\n"
+        "    sys.exit(0)\n"
+        "if argv and argv[0] == 'app-server':\n"
+        "    if os.environ.get('FAKE_CODEX_USAGE_MODE') == 'fail':\n"
+        "        print('app-server failed', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    for line in sys.stdin:\n"
+        "        msg = json.loads(line)\n"
+        "        mid = msg.get('id')\n"
+        "        method = msg.get('method')\n"
+        "        if method == 'initialize':\n"
+        "            print(json.dumps({'id': mid, 'result': {}}), flush=True)\n"
+        "        elif method == 'account/rateLimits/read':\n"
+        "            print(json.dumps({\n"
+        "                'id': mid,\n"
+        "                'result': {\n"
+        "                    'rateLimits': {\n"
+        "                        'planType': 'plus',\n"
+        "                        'primary': {'usedPercent': 12, 'windowDurationMins': 300, 'resetsAt': 1900000000},\n"
+        "                    }\n"
+        "                },\n"
+        "            }), flush=True)\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n"
+    )
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", str(fake.parent))
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env")
-    launched = {}
+    return fake
 
-    def execve(path, argv, env):
-        launched.update(path=path, argv=argv, env=env)
-        raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", execve)
-    with pytest.raises(SystemExit):
-        main(["usage", "account", "sign-in", "--", codex["id"]])
+def _run_pty(
+    argv: list[str],
+    *,
+    env: dict[str, str],
+    send_ctrl_c_on: bytes | None = None,
+    timeout: float = 10.0,
+) -> tuple[int, str]:
+    master, slave = pty.openpty()
+
+    def attach_tty() -> None:
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from ringleader.cli import main; sys.exit(main(sys.argv[1:]))",
+            *argv,
+        ],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        preexec_fn=attach_tty,  # noqa: PLW1509
+        close_fds=True,
+    )
+    os.close(slave)
+    chunks: list[bytes] = []
+    sent_sigint = False
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"PTY command timed out: {argv}\nOutput: {b''.join(chunks)!r}")
+            ready, _, _ = select.select([master], [], [], min(0.05, remaining))
+            if ready:
+                try:
+                    data = os.read(master, 4096)
+                except OSError:
+                    data = b""
+                if data:
+                    chunks.append(data)
+                    if send_ctrl_c_on and not sent_sigint and send_ctrl_c_on in b"".join(chunks):
+                        os.write(master, b"\x03")
+                        sent_sigint = True
+                elif proc.poll() is not None:
+                    break
+            elif proc.poll() is not None:
+                while select.select([master], [], [], 0.02)[0]:
+                    try:
+                        data = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                break
+        return proc.wait(), b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+
+
+def test_sign_in_runs_codex_login_as_child_with_lock_and_fetches_allowance(
+    capsys, monkeypatch, world, tmp_path
+):
+    codex = _doc(capsys, monkeypatch, "add", "--provider=codex", "--label=C")["account"]
+    fake = _write_fake_codex(tmp_path)
+    log_path = tmp_path / "codex.log"
     home = str(state_dir() / "usage" / "codex-homes" / codex["id"])
-    assert launched["argv"] == [str(fake), "login"]
-    assert launched["env"]["CODEX_HOME"] == home
-    assert "OPENROUTER_API_KEY" not in launched["env"]
+    lock_path = accounts._home_lock_path(accounts.default_context(), home)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env")
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log_path))
+    monkeypatch.setenv("FAKE_CODEX_LOCK", str(lock_path))
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_CLIENT", raising=False)
+    monkeypatch.delenv("SSH_TTY", raising=False)
+
+    code, out, err = _run(capsys, monkeypatch, "sign-in", "--", codex["id"])
+    assert code == 0, err
+    assert "C  (codex," in out
+    assert "12% used" in out
+
+    entries = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert entries[0]["argv"] == ["login"]
+    assert entries[0]["codex_home"] == home
+    assert entries[0]["has_openrouter"] is False
+    assert entries[0]["lock_held"] is True
+
+    # Lock must be released after sign-in finishes
+    fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def test_sign_in_refusals(capsys, monkeypatch, world):
@@ -564,3 +728,185 @@ def test_a_profile_folder_intent_is_reconciled_without_a_store(capsys, monkeypat
     )
     assert accounts.list_accounts(context, None, include_hidden=True) == []
     assert not home.exists()
+
+
+def test_codex_add_non_tty_names_sign_in_command(capsys, monkeypatch):
+    code, out, err = _run(capsys, monkeypatch, "add", "--provider=codex", "--label=Work")
+    assert code == 0, err
+    listed = _doc(capsys, monkeypatch, "list")["accounts"]
+    assert len(listed) == 1
+    account_id = listed[0]["id"]
+    assert f"added Work ({account_id})" in out
+    assert f"rl usage account sign-in {account_id}" in out
+
+
+def test_codex_add_pty_missing_codex_refuses_before_creating(tmp_path):
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+    }
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Work"],
+        env=env,
+    )
+    assert code == 1
+    assert "Codex CLI is not installed" in out
+    assert not (tmp_path / "xdg" / "ringleader" / "usage" / "accounts.json").exists()
+
+
+def test_codex_add_pty_one_step_login_and_allowance_and_ssh_flags(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    log_path = tmp_path / "codex.log"
+    base_env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_LOG": str(log_path),
+    }
+
+    # 1. Default (no SSH): plain codex login + allowance printed
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Work"],
+        env=base_env,
+    )
+    assert code == 0, out
+    assert "added Work (" in out
+    assert "Work  (codex," in out
+    assert "12% used" in out
+    entries = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert entries[0]["argv"] == ["login"]
+
+    # 2. SSH_TTY set -> --device-auth by default
+    log_path.unlink()
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Remote"],
+        env={**base_env, "SSH_TTY": "/dev/pts/0"},
+    )
+    assert code == 0, out
+    entries = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert entries[0]["argv"] == ["login", "--device-auth"]
+
+    # 3. SSH_CONNECTION set + --no-device-auth -> overrides to browser login
+    log_path.unlink()
+    code, out = _run_pty(
+        [
+            "usage",
+            "account",
+            "add",
+            "--provider",
+            "codex",
+            "--label",
+            "LocalTunnel",
+            "--no-device-auth",
+        ],
+        env={**base_env, "SSH_CONNECTION": "1.2.3.4 1234 5.6.7.8 22"},
+    )
+    assert code == 0, out
+    entries = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert entries[0]["argv"] == ["login"]
+
+    # 4. --json on PTY: creates account only, no login
+    log_path.unlink()
+    code, out = _run_pty(
+        ["usage", "account", "add", "--json", "--provider", "codex", "--label", "JsonOnly"],
+        env=base_env,
+    )
+    assert code == 0, out
+    doc = json.loads(out)
+    assert doc["status"] == "ok" and doc["account"]["signed_in"] is False
+    assert not log_path.exists()
+
+
+def test_codex_add_pty_failed_login_and_old_codex_error(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_LOGIN_MODE": "fail",
+        "SSH_CLIENT": "1.2.3.4 1234 22",
+    }
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Work"],
+        env=env,
+    )
+    assert code != 0
+    assert "unexpected argument '--device-auth'" in out
+    assert "added but is not signed in" in out
+    assert "rl usage account sign-in " in out
+
+    # Account persists as not signed in
+    accounts_data = json.loads(
+        (tmp_path / "xdg" / "ringleader" / "usage" / "accounts.json").read_text()
+    )
+    assert len(accounts_data["accounts"]) == 1
+
+
+def test_codex_add_pty_ctrl_c_reaps_child_and_keeps_account(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    pid_file = tmp_path / "codex.pid"
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_LOGIN_MODE": "wait",
+        "FAKE_CODEX_PID": str(pid_file),
+    }
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Work"],
+        env=env,
+        send_ctrl_c_on=b"READY",
+    )
+    assert code != 0
+    assert "added but is not signed in" in out
+    assert "rl usage account sign-in " in out
+    child_pid = int(pid_file.read_text())
+    # Give OS a moment to reap, then verify child process is gone
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail(f"codex child {child_pid} still alive after Ctrl-C")
+
+
+def test_codex_add_pty_failed_fetch_keeps_login_and_exits_zero(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+        "FAKE_CODEX_USAGE_MODE": "fail",
+    }
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Work"],
+        env=env,
+    )
+    assert code == 0, out
+    assert "account and login stand" in out
+
+    # Account is signed in, and sign-in renewal with --device-auth succeeds when usage works
+    accounts_data = json.loads(
+        (tmp_path / "xdg" / "ringleader" / "usage" / "accounts.json").read_text()
+    )
+    account_id = accounts_data["accounts"][0]["id"]
+    auth_file = Path(accounts_data["accounts"][0]["home"]) / "auth.json"
+    assert auth_file.is_file()
+
+    env["FAKE_CODEX_USAGE_MODE"] = "ok"
+    code, out = _run_pty(
+        ["usage", "account", "sign-in", "--device-auth", account_id],
+        env=env,
+    )
+    assert code == 0, out
+    assert "Logged in via device auth" in out
+    assert "12% used" in out
