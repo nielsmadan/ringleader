@@ -1,7 +1,14 @@
 import json
+import os
+import shutil
+import signal
 import sqlite3
+import subprocess
+import sys
+import time
 from pathlib import Path
 
+import pexpect
 import pytest
 from ringleader import registry as registry_mod
 from ringleader.commands import move_workspace
@@ -775,3 +782,504 @@ def test_a_pi_directory_shared_with_another_cwd_moves_sessions_one_by_one(tmp_pa
         True,
     )
     assert (threads["p2"]["file"], threads["p2"]["project"]) == (str(left), str(stranger))
+
+
+def test_retarget_handles_halfway_moved_folders(tmp_path, monkeypatch):
+    ws, new, reg, projects, _ = _world(tmp_path, monkeypatch)
+    sub_a = ws / "a"
+    sub_b = ws / "b"
+    sub_a.mkdir()
+    sub_b.mkdir()
+    dir_a = projects / slugify(str(sub_a))
+    dir_b = projects / slugify(str(sub_b))
+    dir_a.mkdir(parents=True)
+    dir_b.mkdir(parents=True)
+    t_a = dir_a / "sa.jsonl"
+    t_b = dir_b / "sb.jsonl"
+    t_a.write_text(json.dumps({"type": "user", "cwd": str(sub_a), "sessionId": "sa"}) + "\n")
+    t_b.write_text(json.dumps({"type": "user", "cwd": str(sub_b), "sessionId": "sb"}) + "\n")
+    loaded = json.loads(reg.read_text())
+    loaded["threads"] = [
+        {
+            "sessionId": "sa",
+            "file": str(t_a),
+            "project": str(sub_a),
+            "source": "claude-code",
+            "mtime": "2026-08-29T00:00:00+00:00",
+        },
+        {
+            "sessionId": "sb",
+            "file": str(t_b),
+            "project": str(sub_b),
+            "source": "claude-code",
+            "mtime": "2026-08-29T00:00:00+00:00",
+        },
+    ]
+    reg.write_text(json.dumps(loaded))
+
+    shutil.move(str(ws), str(new))
+    # Simulate a move cut halfway: folder `a` is already at the new place, `b` is still at old.
+    shutil.move(str(dir_a), str(projects / slugify(str(new / "a"))))
+
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+
+    moved_a = projects / slugify(str(new / "a")) / "sa.jsonl"
+    moved_b = projects / slugify(str(new / "b")) / "sb.jsonl"
+    assert moved_a.exists() and not dir_a.exists()
+    assert moved_b.exists() and not dir_b.exists()
+    threads = {t["sessionId"]: t for t in json.loads(reg.read_text())["threads"]}
+    assert threads["sa"]["project"] == str(new / "a")
+    assert threads["sa"]["file"] == str(moved_a)
+    assert threads["sa"]["locationPinned"] is True
+    assert threads["sb"]["project"] == str(new / "b")
+    assert threads["sb"]["file"] == str(moved_b)
+    assert threads["sb"]["locationPinned"] is True
+
+
+def test_retarget_allows_new_session_started_at_destination(tmp_path, monkeypatch):
+    ws, new, reg, projects, transcript = _world(tmp_path, monkeypatch)
+    shutil.move(str(ws), str(new))
+    dst_dir = projects / slugify(str(new))
+    shutil.move(str(transcript.parent), str(dst_dir))
+    new_sess = dst_dir / "fresh.jsonl"
+    new_sess.write_text(json.dumps({"type": "user", "cwd": str(new), "sessionId": "fresh"}) + "\n")
+
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+
+    threads = {t["sessionId"]: t for t in json.loads(reg.read_text())["threads"]}
+    assert threads["s1"]["project"] == str(new)
+    assert threads["s1"]["file"] == str(dst_dir / "s1.jsonl")
+    assert threads["s1"]["locationPinned"] is True
+    assert threads["fresh"]["project"] == str(new)
+
+
+def test_retarget_skips_already_moved_session_with_companion_and_moves_remaining_companion(
+    tmp_path, monkeypatch
+):
+    ws, new, reg, projects, transcript = _world(tmp_path, monkeypatch, drifted=True)
+    sidecar = transcript.with_suffix("")
+    sidecar.mkdir()
+    (sidecar / "subagent.jsonl").write_text("{}\n")
+
+    shutil.move(str(ws), str(new))
+    dst_dir = projects / slugify(str(new))
+    dst_dir.mkdir(parents=True)
+    shutil.move(str(transcript), str(dst_dir / transcript.name))
+
+    assert (
+        move_workspace.cmd_retarget(
+            [str(ws), str(new), "--registry", str(reg), "--yes", "--no-scan"]
+        )
+        == 0
+    )
+
+    assert (dst_dir / transcript.name).exists()
+    assert (dst_dir / sidecar.name / "subagent.jsonl").exists()
+    assert not sidecar.exists()
+    thread = json.loads(reg.read_text())["threads"][0]
+    assert thread["project"] == str(new)
+    assert thread["file"] == str(dst_dir / transcript.name)
+
+
+def test_retarget_refuses_different_session_with_same_filename_at_destination(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    factory = tmp_path / "factory"
+    monkeypatch.setenv("FACTORY_HOME_OVERRIDE", str(factory))
+    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(tmp_path / "no-claude"))
+    monkeypatch.setenv("CODEX_SESSIONS_DIR", str(tmp_path / "no-codex"))
+    monkeypatch.setattr(move_workspace, "_git_for", lambda p: None)
+
+    from ringleader.slug import droid_slug
+
+    ws, new = tmp_path / "ws", tmp_path / "moved"
+    ws.mkdir()
+    sessions = factory / ".factory" / "sessions"
+    old_file = sessions / droid_slug(str(ws)) / "s1.jsonl"
+    reg = tmp_path / "registry.json"
+    reg.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "threads": [
+                    {
+                        "sessionId": "s1",
+                        "file": str(old_file),
+                        "project": str(ws),
+                        "source": "droid",
+                        "mtime": "2026-08-29T00:00:00+00:00",
+                    }
+                ],
+                "archived": [],
+                "deleted": [],
+            }
+        )
+    )
+    shutil.move(str(ws), str(new))
+    dst_dir = sessions / droid_slug(str(new))
+    dst_dir.mkdir(parents=True)
+    (dst_dir / "s1.jsonl").write_text(
+        json.dumps({"type": "session_start", "id": "other-session", "cwd": str(new)}) + "\n"
+    )
+    before = reg.read_text()
+
+    assert (
+        move_workspace.cmd_retarget(
+            [str(ws), str(new), "--registry", str(reg), "--yes", "--no-scan"]
+        )
+        == 1
+    )
+    assert reg.read_text() == before
+
+
+def test_retarget_refuses_when_both_old_and_new_files_exist(tmp_path, monkeypatch):
+    ws, new, reg, projects, _transcript = _world(tmp_path, monkeypatch)
+    shutil.move(str(ws), str(new))
+    dst_dir = projects / slugify(str(new))
+    dst_dir.mkdir(parents=True)
+    (dst_dir / "s1.jsonl").write_text(
+        json.dumps({"type": "user", "cwd": str(new), "sessionId": "s1"}) + "\n"
+    )
+    before = reg.read_text()
+
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 1
+    assert reg.read_text() == before
+
+
+def test_retarget_reports_missing_when_neither_old_nor_new_exists(tmp_path, monkeypatch, capsys):
+    ws, new, reg, _projects, transcript = _world(tmp_path, monkeypatch)
+    shutil.move(str(ws), str(new))
+    transcript.unlink()
+    transcript.parent.rmdir()
+    before = reg.read_text()
+
+    assert (
+        move_workspace.cmd_retarget(
+            [str(ws), str(new), "--registry", str(reg), "--yes", "--no-scan"]
+        )
+        == 1
+    )
+    assert "No such file or directory" in capsys.readouterr().err
+    assert reg.read_text() == before
+
+
+def test_retarget_rebind_and_repeat_run_both_succeed(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(tmp_path / "no-claude"))
+    codex_home = tmp_path / "codex"
+    sessions = codex_home / "sessions" / "2026" / "08" / "29"
+    sessions.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("CODEX_SESSIONS_DIR", str(codex_home / "sessions"))
+    monkeypatch.setattr(move_workspace, "_git_for", lambda p: None)
+
+    ws, new = tmp_path / "ws", tmp_path / "moved"
+    ws.mkdir()
+    rollout = sessions / "rollout-c1.jsonl"
+    rollout.write_text(
+        json.dumps({"type": "session_meta", "payload": {"id": "c1", "cwd": str(ws)}}) + "\n"
+    )
+    db = sqlite3.connect(codex_home / "state_5.sqlite")
+    db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT, rollout_path TEXT)")
+    db.execute("INSERT INTO threads VALUES ('c1', ?, ?)", (str(ws), str(rollout)))
+    db.commit()
+    db.close()
+
+    reg = tmp_path / "registry.json"
+    reg.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "threads": [
+                    {
+                        "sessionId": "c1",
+                        "file": str(rollout),
+                        "project": str(ws),
+                        "source": "codex",
+                        "mtime": "2026-08-29T00:00:00+00:00",
+                    }
+                ],
+                "archived": [],
+                "deleted": [],
+            }
+        )
+    )
+    shutil.move(str(ws), str(new))
+
+    # Simulate cut after rebind_workspace already rewrote the db, before registry committed.
+    db = sqlite3.connect(codex_home / "state_5.sqlite")
+    db.execute("UPDATE threads SET cwd = ? WHERE id = 'c1'", (str(new),))
+    db.commit()
+    db.close()
+
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+    thread = json.loads(reg.read_text())["threads"][0]
+    assert thread["project"] == str(new)
+    assert thread["locationPinned"] is True
+
+    # Second retarget with nothing left to do must also exit 0.
+    assert move_workspace.cmd_retarget([str(ws), str(new), "--registry", str(reg), "--yes"]) == 0
+
+
+_WS_HOOK_SITECUSTOMIZE = """
+import os
+import signal
+import time
+from pathlib import Path
+
+from ringleader.commands import move_workspace as mw
+
+if os.environ.get("RL_WS_CUT_BETWEEN"):
+    _real_relocate = mw._relocate_storage
+
+    def _hooked_relocate(*args, **kwargs):
+        result = _real_relocate(*args, **kwargs)
+        Path(os.environ["RL_WS_CUT_BETWEEN"]).write_text("relocated", encoding="utf-8")
+        time.sleep(float(os.environ.get("RL_WS_SLEEP", "0.5")))
+        return result
+
+    mw._relocate_storage = _hooked_relocate
+
+if os.environ.get("RL_WS_CUT_DURING_MOVE"):
+    _real_move = mw.shutil.move
+
+    def _hooked_move(src, dst, *args, **kwargs):
+        res = _real_move(src, dst, *args, **kwargs)
+        Path(os.environ["RL_WS_CUT_DURING_MOVE"]).write_text("moved", encoding="utf-8")
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.5)
+        return res
+
+    mw.shutil.move = _hooked_move
+"""
+
+
+def _subprocess_world(tmp_path):
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    projects = tmp_path / "projects"
+    bin_dir = tmp_path / "bin"
+    hook_dir = tmp_path / "hook"
+    for d in (home, data, projects, bin_dir, hook_dir):
+        d.mkdir(parents=True)
+    hl = bin_dir / "hooklinesinker"
+    hl.write_text('#!/bin/sh\necho \'{"protocol": 1, "sessions": [], "problems": []}\'\n')
+    hl.chmod(0o755)
+    (hook_dir / "sitecustomize.py").write_text(_WS_HOOK_SITECUSTOMIZE, encoding="utf-8")
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    slug_dir = projects / slugify(str(ws))
+    slug_dir.mkdir(parents=True)
+    transcript = slug_dir / "s1.jsonl"
+    transcript.write_text(json.dumps({"type": "user", "cwd": str(ws), "sessionId": "s1"}) + "\n")
+    reg = data / "ringleader" / "registry.json"
+    reg.parent.mkdir(parents=True)
+    reg.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "threads": [
+                    {
+                        "sessionId": "s1",
+                        "file": str(transcript),
+                        "project": str(ws),
+                        "source": "claude-code",
+                        "mtime": "2026-08-29T00:00:00+00:00",
+                        "decision": "keep-going",
+                        "note": "important note",
+                    }
+                ],
+                "archived": [
+                    {
+                        "sessionId": "a1",
+                        "source": "claude-code",
+                        "project": str(ws),
+                        "originalPath": str(slug_dir / "a1.jsonl"),
+                        "archivedPath": str(data / "ringleader" / "archive" / "a1.jsonl"),
+                        "thread": {
+                            "sessionId": "a1",
+                            "source": "claude-code",
+                            "project": str(ws),
+                            "file": str(slug_dir / "a1.jsonl"),
+                        },
+                    }
+                ],
+                "deleted": [],
+            }
+        )
+    )
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(data),
+        "SESSION_TRACKER_PROJECTS_DIR": str(projects),
+        "CODEX_SESSIONS_DIR": str(tmp_path / "no-codex"),
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "PYTHONPATH": f"{hook_dir}:{os.environ.get('PYTHONPATH', '')}".rstrip(":"),
+    }
+    return ws, tmp_path / "moved", reg, projects, env
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_real_rl_move_defers_signal_between_storage_and_registry(tmp_path, sig):
+    ws, new, reg, projects, env = _subprocess_world(tmp_path)
+    marker = tmp_path / "marker"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "ringleader",
+            "workspace",
+            "move",
+            str(ws),
+            str(new),
+            "--yes",
+            "--registry",
+            str(reg),
+        ],
+        env={**env, "RL_WS_CUT_BETWEEN": str(marker)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 15.0
+    while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert marker.exists(), "hook did not fire"
+    proc.send_signal(sig)
+    proc.communicate(timeout=15)
+
+    assert new.is_dir() and not ws.exists()
+    moved_file = projects / slugify(str(new)) / "s1.jsonl"
+    assert moved_file.exists()
+    saved = json.loads(reg.read_text())
+    thread = saved["threads"][0]
+    assert thread["project"] == str(new)
+    assert thread["file"] == str(moved_file)
+    assert thread["locationPinned"] is True
+    assert thread["decision"] == "keep-going"
+    assert thread["note"] == "important note"
+    assert saved["archived"][0]["project"] == str(new)
+    assert saved["archived"][0]["thread"]["project"] == str(new)
+
+
+def test_real_rl_move_survives_closed_terminal_between_storage_and_registry(tmp_path):
+    ws, new, reg, projects, env = _subprocess_world(tmp_path)
+    marker = tmp_path / "marker"
+    child = pexpect.spawn(
+        sys.executable,
+        [
+            "-P",
+            "-m",
+            "ringleader",
+            "workspace",
+            "move",
+            str(ws),
+            str(new),
+            "--yes",
+            "--registry",
+            str(reg),
+        ],
+        env={**env, "RL_WS_CUT_BETWEEN": str(marker)},
+        dimensions=(24, 80),
+        encoding=None,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not marker.exists() and child.isalive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert marker.exists(), "hook did not fire"
+        devnull = os.open("/dev/null", os.O_RDWR)
+        os.dup2(devnull, child.child_fd)
+        os.close(devnull)
+        end = time.monotonic() + 10.0
+        status = None
+        while time.monotonic() < end:
+            pid, st = os.waitpid(child.pid, os.WNOHANG)
+            if pid:
+                status = os.waitstatus_to_exitcode(st)
+                child.ptyproc.terminated = True
+                break
+            time.sleep(0.02)
+        assert status is not None
+    finally:
+        if child.isalive():
+            child.terminate(force=True)
+
+    assert new.is_dir() and not ws.exists()
+    moved_file = projects / slugify(str(new)) / "s1.jsonl"
+    assert moved_file.exists()
+    saved = json.loads(reg.read_text())
+    thread = saved["threads"][0]
+    assert thread["project"] == str(new)
+    assert thread["file"] == str(moved_file)
+    assert thread["locationPinned"] is True
+    assert thread["decision"] == "keep-going"
+    assert thread["note"] == "important note"
+
+
+def test_real_rl_move_cut_during_workspace_move_finishes_with_retarget(tmp_path):
+    ws, new, reg, projects, env = _subprocess_world(tmp_path)
+    marker = tmp_path / "marker"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "ringleader",
+            "workspace",
+            "move",
+            str(ws),
+            str(new),
+            "--yes",
+            "--registry",
+            str(reg),
+        ],
+        env={**env, "RL_WS_CUT_DURING_MOVE": str(marker)},
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+        check=False,
+    )
+    assert marker.exists()
+    assert proc.returncode == -signal.SIGTERM
+    assert new.is_dir() and not ws.exists()
+    # Storage and registry were not updated yet because the signal hit during shutil.move.
+    assert (projects / slugify(str(ws)) / "s1.jsonl").exists()
+    assert json.loads(reg.read_text())["threads"][0]["project"] == str(ws)
+
+    retarget = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "ringleader",
+            "workspace",
+            "retarget",
+            str(ws),
+            str(new),
+            "--yes",
+            "--registry",
+            str(reg),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+        check=False,
+    )
+    assert retarget.returncode == 0, retarget.stdout + retarget.stderr
+    moved_file = projects / slugify(str(new)) / "s1.jsonl"
+    assert moved_file.exists()
+    thread = json.loads(reg.read_text())["threads"][0]
+    assert thread["project"] == str(new)
+    assert thread["file"] == str(moved_file)
+    assert thread["locationPinned"] is True

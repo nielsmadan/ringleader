@@ -29,10 +29,11 @@ and a subtly wrong rewrite leaves something that half-works.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
@@ -43,7 +44,7 @@ from .. import exclusions, gitinfo, refresh, registry, scanner
 from ..agents import source_of
 from ..slug import is_beneath, normalize, remap
 from ..sources.base import IndexUpdate, WorkspaceRebindingSource, WorkspaceRelocatingSource
-from ..stateio import publish_lock
+from ..stateio import publish_lock, sigterm_deferred
 from . import default_registry
 
 
@@ -169,25 +170,94 @@ def build_plan(reg: dict[str, Any], old: str, new: str, srcs: _Sources) -> _Plan
     return plan
 
 
-def collisions(plan: _Plan, srcs: _Sources) -> list[str]:
+def _same_session_at(relocating: WorkspaceRelocatingSource, dst: Path, session_id: str) -> bool:
+    """True when `dst` is a transcript whose parsed session ID matches `session_id`."""
+    if not dst.is_file():
+        return False
+    discover = getattr(relocating, "discover_files", None)
+    parse = getattr(relocating, "parse", None)
+    if not callable(discover) or not callable(parse):
+        return False
+    try:
+        refs = list(discover([dst]))
+        return len(refs) == 1 and bool(parse(refs[0]).session_id == session_id)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _session_already_moved(
+    relocating: WorkspaceRelocatingSource,
+    old_file: Path,
+    dst: Path,
+    session_id: str,
+) -> bool:
+    """True when the old transcript is gone and `dst` holds the same session."""
+    if not dst.exists():
+        return False
+    if old_file != dst and old_file.exists():
+        return False
+    return _same_session_at(relocating, dst, session_id)
+
+
+def _whole_already_moved(
+    plan: _Plan,
+    relocating: WorkspaceRelocatingSource,
+    source: str,
+    old_cwd: str,
+    new_cwd: str,
+) -> bool:
+    src = relocating.storage_for(old_cwd)
+    dst = relocating.storage_for(new_cwd)
+    if src != dst and src.exists():
+        return False
+    members = [
+        (t, new_project)
+        for t, new_project in plan.threads
+        if source_of(t) == source
+        and t.get("file")
+        and relocating.storage_dir(t["file"]) in (src, dst)
+    ]
+    if not members:
+        return False
+    for t, new_project in members:
+        old_file = Path(t["file"])
+        stored = relocating.storage_dir(t["file"])
+        dst_file = relocating.storage_for(new_project) / old_file.relative_to(stored)
+        if not _session_already_moved(relocating, old_file, dst_file, t["sessionId"]):
+            return False
+    return True
+
+
+def collisions(plan: _Plan, srcs: _Sources, *, allow_already_moved: bool = False) -> list[str]:
     """Destinations that already hold session storage. Refused rather than merged:
     merging renames the colliding session and rewrites its sessionId, which is the
     registry's primary key."""
     out = []
-    for source, _old_cwd, new_cwd in plan.whole:
-        dst = srcs.relocating[source].storage_for(new_cwd)
-        if dst.exists():
+    for source, old_cwd, new_cwd in plan.whole:
+        relocating = srcs.relocating[source]
+        dst = relocating.storage_for(new_cwd)
+        if dst.exists() and not (
+            allow_already_moved and _whole_already_moved(plan, relocating, source, old_cwd, new_cwd)
+        ):
             out.append(str(dst))
     for thread, source, new_project in plan.per:
         relocating = srcs.relocating[source]
         transcript = Path(thread["file"])
         stored = relocating.storage_dir(thread["file"])
         dst = relocating.storage_for(new_project) / transcript.relative_to(stored)
-        if dst.exists():
+        already_moved = allow_already_moved and _session_already_moved(
+            relocating, transcript, dst, thread["sessionId"]
+        )
+        if dst.exists() and not already_moved:
             out.append(str(dst))
         for companion, companion_dst in scanner.companion_moves(source, transcript, dst):
             # only ones we would actually move: that is what relocate_session refuses on
-            if companion.exists() and companion.is_relative_to(stored) and companion_dst.exists():
+            if (
+                companion.exists()
+                and companion != companion_dst
+                and companion.is_relative_to(stored)
+                and companion_dst.exists()
+            ):
                 out.append(str(companion_dst))
     return out
 
@@ -366,7 +436,52 @@ def _describe(plan: _Plan, srcs: _Sources, *, move_files: bool) -> None:
         print(f"  derived   {rel} keeps the old path — regenerate it with `{command}`")
 
 
-def _relocate_storage(plan: _Plan, srcs: _Sources, verb: str) -> tuple[dict[str, str], set[str]]:
+def _stderr(line: str) -> None:
+    print(line, file=sys.stderr)
+
+
+def _whole_moved_map(
+    plan: _Plan,
+    relocating: WorkspaceRelocatingSource,
+    source: str,
+    src: Path,
+    dst: Path,
+) -> dict[str, str]:
+    moved: dict[str, str] = {}
+    for thread, new_project in plan.threads:
+        if (
+            source_of(thread) == source
+            and thread.get("file")
+            and relocating.storage_dir(thread["file"]) in (src, dst)
+        ):
+            old_file = Path(thread["file"])
+            stored = relocating.storage_dir(thread["file"])
+            moved[thread["file"]] = str(
+                relocating.storage_for(new_project) / old_file.relative_to(stored)
+            )
+    return moved
+
+
+def _move_remaining_companions(source: str, transcript: Path, dst: Path, stored: Path) -> None:
+    for companion, companion_dst in scanner.companion_moves(source, transcript, dst):
+        if (
+            companion.exists()
+            and companion != companion_dst
+            and companion.is_relative_to(stored)
+            and not companion_dst.exists()
+        ):
+            companion_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(companion), str(companion_dst))
+
+
+def _relocate_storage(
+    plan: _Plan,
+    srcs: _Sources,
+    verb: str,
+    *,
+    report: Callable[[str], None] = _stderr,
+    allow_already_moved: bool = False,
+) -> tuple[dict[str, str], set[str]]:
     """Returns the old->new transcript paths, and the session ids whose storage did
     NOT move. A failed session must not be pinned: pinning rewrites its `project`, and
     `retarget` finds threads by the old path — so pinning a stranded session puts it
@@ -374,49 +489,68 @@ def _relocate_storage(plan: _Plan, srcs: _Sources, verb: str) -> tuple[dict[str,
     moved: dict[str, str] = {}
     stranded: set[str] = set()
     for source, old_cwd, new_cwd in plan.whole:
+        relocating = srcs.relocating[source]
+        src, dst = relocating.storage_for(old_cwd), relocating.storage_for(new_cwd)
+        if (
+            allow_already_moved
+            and (src == dst or not src.is_dir())
+            and _whole_already_moved(plan, relocating, source, old_cwd, new_cwd)
+        ):
+            moved.update(_whole_moved_map(plan, relocating, source, src, dst))
+            continue
         try:
-            moved.update(srcs.relocating[source].relocate_storage(old_cwd, new_cwd))
+            moved.update(relocating.relocate_storage(old_cwd, new_cwd))
         except (RuntimeError, OSError) as e:
-            print(f"rl-workspace-{verb}: {old_cwd}: {e}", file=sys.stderr)
+            report(f"rl-workspace-{verb}: {old_cwd}: {e}")
             for thread, _ in plan.threads:
                 if thread.get("project") == old_cwd:
                     stranded.add(registry.qualified_id(thread))
     for thread, source, new_project in plan.per:
+        relocating = srcs.relocating[source]
+        transcript = Path(thread["file"])
+        stored = relocating.storage_dir(thread["file"])
+        dst = relocating.storage_for(new_project) / transcript.relative_to(stored)
         try:
-            moved[thread["file"]] = srcs.relocating[source].relocate_session(
-                thread["file"], new_project
-            )
+            if allow_already_moved and _session_already_moved(
+                relocating, transcript, dst, thread["sessionId"]
+            ):
+                _move_remaining_companions(source, transcript, dst, stored)
+                moved[thread["file"]] = str(dst)
+            else:
+                moved[thread["file"]] = relocating.relocate_session(thread["file"], new_project)
         except (RuntimeError, OSError) as e:
-            print(f"rl-workspace-{verb}: {thread['sessionId'][:8]}: {e}", file=sys.stderr)
+            report(f"rl-workspace-{verb}: {thread['sessionId'][:8]}: {e}")
             stranded.add(registry.qualified_id(thread))
     for thread, source, new_project in plan.rebind:
         sid = thread["sessionId"]
         try:
             outcome = srcs.rebinding[source].rebind_workspace(sid, thread["file"], new_project)
         except (RuntimeError, OSError) as e:
-            print(f"rl-workspace-{verb}: {sid[:8]}: {e}", file=sys.stderr)
+            report(f"rl-workspace-{verb}: {sid[:8]}: {e}")
             stranded.add(registry.qualified_id(thread))
             continue
         if outcome is IndexUpdate.NO_INDEX:
             # Strand rather than pin. The index being absent is usually temporary — a
             # Codex home mid-migration, a mis-set CODEX_SESSIONS_DIR — and a pinned
             # thread is one `retarget` can never find again.
-            print(
-                f"rl-workspace-{verb}: {sid[:8]}: {source} has no session index here",
-                file=sys.stderr,
-            )
+            report(f"rl-workspace-{verb}: {sid[:8]}: {source} has no session index here")
             stranded.add(registry.qualified_id(thread))
         elif outcome is IndexUpdate.NO_ENTRY:
-            print(
+            report(
                 f"rl-workspace-{verb}: {sid[:8]}: no {source} index entry for "
-                f"{thread['file']} — it stays resumable by id",
-                file=sys.stderr,
+                f"{thread['file']} — it stays resumable by id"
             )
-    _rebind_archived(plan, srcs, verb)
+    _rebind_archived(plan, srcs, verb, report=report)
     return moved, stranded
 
 
-def _rebind_archived(plan: _Plan, srcs: _Sources, verb: str) -> None:
+def _rebind_archived(
+    plan: _Plan,
+    srcs: _Sources,
+    verb: str,
+    *,
+    report: Callable[[str], None] = _stderr,
+) -> None:
     """An archived session still has an index entry, still keyed to the path the
     transcript had before archiving — so it needs the same rebind, or unarchiving it
     after a move restores a session the picker still filters to the old workspace."""
@@ -429,7 +563,7 @@ def _rebind_archived(plan: _Plan, srcs: _Sources, verb: str) -> None:
         try:
             srcs.rebinding[source].rebind_workspace(sid, original, new_project)
         except (RuntimeError, OSError) as e:
-            print(f"rl-workspace-{verb}: {sid[:8]} (archived): {e}", file=sys.stderr)
+            report(f"rl-workspace-{verb}: {sid[:8]} (archived): {e}")
 
 
 def _retarget_registry(  # noqa: PLR0913
@@ -518,6 +652,48 @@ def _repoint_editables(old: str, new: str) -> None:
         )
 
 
+def _apply_relocation(
+    plan: _Plan,
+    srcs: _Sources,
+    args: argparse.Namespace,
+    old: str,
+    new: str,
+    *,
+    move_files: bool,
+) -> int:
+    verb = "move" if move_files else "retarget"
+    warnings: list[str] = []
+    saved = False
+    try:
+        with sigterm_deferred():
+            moved, stranded = _relocate_storage(
+                plan,
+                srcs,
+                verb,
+                report=warnings.append,
+                allow_already_moved=not move_files,
+            )
+            applied = _retarget_registry(
+                args.registry, old, new, moved, srcs, stranded, rescan=not args.no_scan
+            )
+            saved = True
+    finally:
+        ctx = contextlib.nullcontext() if saved else contextlib.suppress(OSError)
+        with ctx:
+            for warning in warnings:
+                print(warning, file=sys.stderr)
+    if move_files:
+        print(f"moved {old} -> {new}")
+    print(f"retargeted {len(applied.threads)} session(s), {len(applied.arch)} archived")
+    if stranded:
+        print(
+            f"{len(stranded)} session(s) left in place and NOT retargeted — "
+            f"re-run `rl workspace retarget {old} {new}` once the cause is cleared",
+            file=sys.stderr,
+        )
+    return 1 if stranded else 0
+
+
 def _run(argv: list[str], *, move_files: bool) -> int:
     verb = "move" if move_files else "retarget"
     ap = argparse.ArgumentParser(
@@ -553,11 +729,21 @@ def _run(argv: list[str], *, move_files: bool) -> int:
     srcs = _resolve_sources()
     reg = _planning_registry(args.registry, no_scan=args.no_scan)
     plan = build_plan(reg, old, new, srcs)
+    if (
+        not move_files
+        and not args.no_scan
+        and not plan.threads
+        and not plan.arch
+        and plan.already_done
+    ):
+        disk_plan = build_plan(registry.load_registry(args.registry), old, new, srcs)
+        if disk_plan.threads or disk_plan.arch:
+            plan = disk_plan
     empty = _refuse_empty(plan, old, verb, move_files=move_files, allow_empty=args.allow_empty)
     if empty is not None:
         return empty
 
-    occupied = collisions(plan, srcs)
+    occupied = collisions(plan, srcs, allow_already_moved=not move_files)
     if occupied:
         print(f"rl-workspace-{verb}: session storage already exists at:", file=sys.stderr)
         for path in occupied:
@@ -583,24 +769,9 @@ def _run(argv: list[str], *, move_files: bool) -> int:
         except OSError as e:
             print(f"rl-workspace-{verb}: {e}", file=sys.stderr)
             return 1
-
-    if move_files:
         _repoint_editables(old, new)
 
-    moved, stranded = _relocate_storage(plan, srcs, verb)
-    applied = _retarget_registry(
-        args.registry, old, new, moved, srcs, stranded, rescan=not args.no_scan
-    )
-    if move_files:
-        print(f"moved {old} -> {new}")
-    print(f"retargeted {len(applied.threads)} session(s), {len(applied.arch)} archived")
-    if stranded:
-        print(
-            f"{len(stranded)} session(s) left in place and NOT retargeted — "
-            f"re-run `rl workspace retarget {old} {new}` once the cause is cleared",
-            file=sys.stderr,
-        )
-    return 1 if stranded else 0
+    return _apply_relocation(plan, srcs, args, old, new, move_files=move_files)
 
 
 def _confirmed() -> bool:

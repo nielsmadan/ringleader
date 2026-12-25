@@ -554,6 +554,8 @@ to the explicit presence command or onboarding skill.
 | `rl workspace move <old> <new>` | Move the directory, its session storage, and the registry. Confirms first; **refuses rather than merges** into a destination that already holds session storage. `--dry-run`, `--yes`, `--allow-empty`, `--no-scan`. Scans first so a session forked since the last scan is not left behind. Build artifacts inside the tree are reported, never rewritten. |
 | `rl workspace retarget <old> <new>` | The last two halves, for a directory you already moved by hand. Makes `move` re-runnable after a partial failure. `--dry-run`, `--yes`, `--no-scan` |
 
+If `rl workspace move` is interrupted, finish moving the directory if needed and run `rl workspace retarget <old> <new>`. It skips sessions already at `<new>` and completes the rest, while still refusing to merge two different storages.
+
 ## `rl shell`
 
 | Command | Does |
