@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from ringleader import cli, paths
+from ringleader import cli, exclusions, paths
 from ringleader.analysis import ingest, store
 from ringleader.analysis.adapters import Roots
 from ringleader.analysis.facts import TranscriptRef
@@ -264,28 +264,95 @@ def test_emptied_exclusion_list_still_finishes_pending_scrub(tmp_path, capsys, m
     assert CANARY.encode() not in _raw_index_bytes(index_dir)
 
 
-def test_busy_write_lock_fails_fast_without_endless_waiting(tmp_path):
+def test_three_concurrent_prepare_index_calls_wait_and_all_succeed(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    index_dir = tmp_path / "analysis"
+    _db_path, roots = _seed_index(tmp_path, index_dir)
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+    notices: list[str] = []
+
+    def run_one(_i: int) -> ingest.IngestStats:
+        return ingest.prepare_index(
+            index_dir,
+            refresh=False,
+            rebuild=False,
+            roots=roots,
+            now=NOW,
+            notice=notices.append,
+        )
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(run_one, range(3)))
+
+    assert [r.transcripts for r in results] == [1, 1, 1]
+    assert CANARY.encode() not in _raw_index_bytes(index_dir)
+
+
+def test_waiting_for_write_lock_emits_waiting_notice(tmp_path):
+    import threading
+
     index_dir = tmp_path / "analysis"
     _db_path, roots = _seed_index(tmp_path, index_dir)
     _set_exclusions(tmp_path, ["claude:ses-hidden"])
     lock_path = paths.analysis_lock_path(index_dir)
+    notices: list[str] = []
 
-    with store.index_write_lock(lock_path, wait=True) as acquired:
-        assert acquired
+    ready = threading.Event()
+
+    def hold_briefly() -> None:
+        with store.index_write_lock(lock_path, wait=True):
+            ready.set()
+            time.sleep(0.2)
+
+    holder = threading.Thread(target=hold_briefly)
+    holder.start()
+    assert ready.wait(timeout=2.0)
+    try:
+        stats = ingest.prepare_index(
+            index_dir,
+            refresh=False,
+            rebuild=False,
+            roots=roots,
+            now=NOW,
+            notice=notices.append,
+        )
+    finally:
+        holder.join(timeout=5.0)
+    assert stats.transcripts == 1
+    assert ingest.WAITING_NOTICE in notices
+    assert CANARY.encode() not in _raw_index_bytes(index_dir)
+
+
+def test_marker_and_row_deletion_are_atomic_in_one_transaction(tmp_path, monkeypatch):
+    index_dir = tmp_path / "analysis"
+    db_path, _roots = _seed_index(tmp_path, index_dir)
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+
+    def fail_marker(_conn: object) -> None:
+        raise RuntimeError("injected failure after drop_transcripts")
+
+    monkeypatch.setattr(store, "mark_scrub_pending", fail_marker)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        ingest.drop_excluded(db_path, exclusions.current())
+
+    with closing(store.connect(db_path, read_only=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM transcripts").fetchone()[0] == 2
+        assert store.scrub_pending(conn) is False
+
+
+def test_short_busy_timeout_does_not_wait_for_full_sqlite_timeout(tmp_path):
+    index_dir = tmp_path / "analysis"
+    db_path, _roots = _seed_index(tmp_path, index_dir)
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+    assert store.BUSY_TIMEOUT_SECONDS >= 10.0
+
+    with _hold_readonly_reader(db_path):
         start = time.monotonic()
-        with pytest.raises(store.IndexUnavailable) as raised:
-            ingest.prepare_index(
-                index_dir,
-                refresh=False,
-                rebuild=False,
-                roots=roots,
-                now=NOW,
-                notice=lambda _m: None,
-            )
-        assert time.monotonic() - start < 2.0
-        assert raised.value.reason == "unwritable"
-        assert "busy" in str(raised.value).lower()
-        assert "rl data exclusions --forget" in str(raised.value)
+        with pytest.raises(store.IndexUnavailable):
+            ingest.leave_out_excluded(index_dir, db_path)
+        elapsed = time.monotonic() - start
+    assert elapsed < 3.0
 
 
 def test_older_index_without_scrub_key_opens_without_rebuild(tmp_path):
@@ -414,31 +481,139 @@ def test_forget_with_two_indexes_finishes_the_free_one(tmp_path, capsys, monkeyp
     assert CANARY.encode() not in _raw_index_bytes(index_dir)
 
 
-def test_forget_with_write_lock_held_reports_all_files_and_forget_hint(tmp_path, capsys):
+def test_forget_counts_removed_and_not_removed_transcripts(tmp_path, capsys):
     index_dir = paths.analysis_dir()
-    older_path, current_path = _seed_two_indexes(tmp_path, index_dir)
+    db_path, _roots = _seed_index(tmp_path, index_dir)
     _set_exclusions(tmp_path, ["claude:ses-hidden"])
     reg_path = paths.default_registry()
     reg_path.parent.mkdir(parents=True, exist_ok=True)
     reg_path.write_text('{"version": 1, "threads": [], "archived": [], "deleted": []}\n')
-    lock_path = paths.analysis_lock_path(index_dir)
 
-    with store.index_write_lock(lock_path, wait=True) as acquired:
-        assert acquired
-        start = time.monotonic()
-        rc = cli.main(["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)])
-        elapsed = time.monotonic() - start
-        doc = json.loads(capsys.readouterr().out)
-        assert elapsed < 2.0
+    # Make the index read-only so DELETE cannot run and rows remain unremoved.
+    db_path.chmod(0o400)
+    try:
+        rc = cli.main(["data", "exclusions", "--forget", "--registry", str(reg_path)])
+        captured = capsys.readouterr()
         assert rc == 1
+        assert "0 transcripts in the analysis index" in captured.out
+        assert "not removed: 1 transcripts in the analysis index" in captured.err
+
+        rc_json = cli.main(
+            ["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)]
+        )
+        doc = json.loads(capsys.readouterr().out)
+        assert rc_json == 1
+        assert doc["indexTranscripts"] == 0
+        assert doc["remainingIndexTranscripts"] == 1
         assert doc["scrubbedIndexes"] == []
-        assert [item["path"] for item in doc["failedIndexes"]] == [
-            str(older_path),
-            str(current_path),
-        ]
-        for item in doc["failedIndexes"]:
-            assert "rl data exclusions --forget" in item["error"]
-            assert "next run" not in item["error"]
-        for path in (older_path, current_path):
-            with closing(store.connect(path, read_only=True)) as conn:
-                assert store.scrub_pending(conn) is False
+        assert [item["path"] for item in doc["failedIndexes"]] == [str(db_path)]
+    finally:
+        db_path.chmod(0o600)
+
+
+def _make_bad_index(path: Path, kind: str) -> None:
+    if kind == "corrupt":
+        path.write_bytes(b"not a sqlite file" * 100)
+    elif kind == "empty":
+        path.write_bytes(b"")
+    elif kind == "foreign":
+        import sqlite3
+
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+            conn.commit()
+    elif kind == "unreadable":
+        path.write_bytes(b"secret")
+        path.chmod(0o000)
+
+
+@pytest.mark.parametrize("kind", ["corrupt", "unreadable", "foreign", "empty"])
+def test_bad_index_file_does_not_abort_forget_or_find(tmp_path, capsys, kind):
+    index_dir = paths.analysis_dir()
+    good_path, _roots = _seed_index(tmp_path, index_dir)
+    bad_path = index_dir / f"index-v{store.FACTS_VERSION - 1}.sqlite"
+    _make_bad_index(bad_path, kind)
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+    reg_path = paths.default_registry()
+    reg_path.parent.mkdir(parents=True, exist_ok=True)
+    reg_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "threads": [
+                    {
+                        "source": "claude-code",
+                        "sessionId": "ses-hidden",
+                        "title": CANARY,
+                        "summary": CANARY,
+                    }
+                ],
+                "archived": [],
+                "deleted": [],
+            }
+        )
+    )
+    try:
+        rc_find = cli.main(["data", "exclusions", "--registry", str(reg_path)])
+        find_cap = capsys.readouterr()
+        assert rc_find == 1
+        assert str(bad_path) in find_cap.err
+
+        rc_forget = cli.main(
+            ["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)]
+        )
+        doc = json.loads(capsys.readouterr().out)
+        assert rc_forget == 1
+        assert doc["registryText"] == ["claude-code:ses-hidden"]
+        assert doc["indexTranscripts"] == 1
+        assert doc["scrubbedIndexes"] == [str(good_path)]
+        assert [item["path"] for item in doc["failedIndexes"]] == [str(bad_path)]
+        assert CANARY not in reg_path.read_text()
+        assert CANARY.encode() not in _raw_file_bytes(good_path)
+    finally:
+        if bad_path.exists():
+            bad_path.chmod(0o600)
+
+
+def test_orphan_sidecar_is_removed_by_forget_and_prune_removes_sidecars_first(tmp_path, capsys):
+    index_dir = paths.analysis_dir()
+    index_dir.mkdir(parents=True, exist_ok=True)
+    orphan_wal = index_dir / f"index-v{store.FACTS_VERSION - 1}.sqlite-wal"
+    orphan_shm = index_dir / f"index-v{store.FACTS_VERSION - 1}.sqlite-shm"
+    orphan_wal.write_bytes(b"WAL-HEADER" + CANARY.encode())
+    orphan_shm.write_bytes(b"SHM-HEADER")
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+    reg_path = paths.default_registry()
+    reg_path.parent.mkdir(parents=True, exist_ok=True)
+    reg_path.write_text('{"version": 1, "threads": [], "archived": [], "deleted": []}\n')
+
+    rc = cli.main(["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)])
+    doc = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert not orphan_wal.exists()
+    assert not orphan_shm.exists()
+    assert sorted(doc["removedSidecars"]) == sorted([str(orphan_wal), str(orphan_shm)])
+    assert CANARY.encode() not in _raw_index_bytes(index_dir)
+
+    prune_dir = tmp_path / "prune"
+    prune_dir.mkdir()
+    for name in ("index-v0.sqlite", "index-v0.sqlite-shm", "index-v0.sqlite-wal"):
+        (prune_dir / name).write_bytes(b"x")
+    removed = [p.name for p in store.prune_old_versions(prune_dir, 1)]
+    assert removed.index("index-v0.sqlite-wal") < removed.index("index-v0.sqlite")
+    assert removed.index("index-v0.sqlite-shm") < removed.index("index-v0.sqlite")
+
+
+def test_refresh_dropping_excluded_rows_as_vanished_sets_marker_and_scrubs(tmp_path):
+    index_dir = tmp_path / "analysis"
+    db_path, roots = _seed_index(tmp_path, index_dir)
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+    assert CANARY.encode() in _raw_index_bytes(index_dir)
+
+    with closing(store.connect(db_path)) as conn:
+        discovery = ingest.discover(roots, store.known_agents(conn))
+        ingest.refresh(conn, discovery, now_iso=NOW.isoformat(), notice=lambda _m: None)
+
+    with closing(store.connect(db_path, read_only=True)) as conn:
+        assert store.scrub_pending(conn) is False
+    assert CANARY.encode() not in _raw_index_bytes(index_dir)

@@ -313,9 +313,12 @@ def prune_old_versions(index_dir: Path, current: int) -> tuple[Path, ...]:
         return ()
     old = tuple(
         sorted(
-            p
-            for p in index_dir.iterdir()
-            if (m := INDEX_FILE.match(p.name)) is not None and int(m.group(1)) < current
+            (
+                p
+                for p in index_dir.iterdir()
+                if (m := INDEX_FILE.match(p.name)) is not None and int(m.group(1)) < current
+            ),
+            key=lambda p: (not p.name.endswith(("-wal", "-shm")), p.name),
         )
     )
     for p in old:

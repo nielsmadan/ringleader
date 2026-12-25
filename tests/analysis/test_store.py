@@ -169,7 +169,7 @@ def test_prune_old_versions_removes_only_older_files(tmp_path):
     for name in names:
         (tmp_path / name).write_bytes(b"")
     removed = store.prune_old_versions(tmp_path, 1)
-    assert [p.name for p in removed] == ["index-v0.sqlite", "index-v0.sqlite-shm"]
+    assert [p.name for p in removed] == ["index-v0.sqlite-shm", "index-v0.sqlite"]
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "index-v1.sqlite",
         "index-v2.sqlite-wal",
