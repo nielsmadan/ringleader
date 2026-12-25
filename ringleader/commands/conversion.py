@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .. import registry
+from .. import exclusions, registry
 from ..agents import display_agent
 from ..paths import conversion_operations_dir, default_registry, verified_targets_path
 from ..portability.adapters import builtin_adapters
@@ -231,6 +231,7 @@ def _resume_command(identity: Identity, args: argparse.Namespace) -> str:
 
 
 def _launch(worker: ConversionService, selected: SelectedSession, launcher: Launcher) -> None:
+    exclusions.check_record(selected.record)
     if selected.lifecycle != "active":
         raise PreservationError(f"Session is {selected.lifecycle}; cannot resume")
     roots = native_roots(worker.adapters, selected, launch=True)

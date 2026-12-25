@@ -155,6 +155,8 @@ class OpContext:
     progress: Callable[[RoundupProgress], None]
     memory: MemoryLifecycle = field(default_factory=MemoryLifecycle)
     guard: Callable[[dict[str, Any]], str | None] = lambda _thread: None
+    # asked directly before the transcript is moved or removed, so it must be quick
+    last_look: Callable[[dict[str, Any]], str | None] = lambda _thread: None
 
 
 @dataclass(frozen=True)
@@ -285,6 +287,7 @@ def _archive_in(txn: Txn, op: ArchiveOp, ctx: OpContext) -> Outcome:
         archive_root_path=ctx.archive_root_path,
         now_iso=ctx.now_iso(),
         index=txn.index,
+        last_look=ctx.last_look,
     )
     return Outcome(
         ok=True,
@@ -307,7 +310,7 @@ def _delete_in(txn: Txn, op: DeleteOp, ctx: OpContext) -> Outcome:
     try:
         transcript = scanner.filesystem_path(thread, "delete")
         companions = scanner.companion_paths(thread.get("source"), transcript)
-        scanner.hide_from_picker(thread)
+        scanner.hide_for_good(thread, ctx.last_look)
         transcript.unlink(missing_ok=True)
     except (RuntimeError, OSError) as error:
         return _refused(seen, Refusal("other", str(error)), f"{seen.label}: {error}")

@@ -282,6 +282,19 @@ def hide_from_picker(thread: dict[str, Any]) -> IndexUpdate:
     return cast(PickerHidingSource, src).hide_from_picker(thread["sessionId"], thread["file"])
 
 
+def hide_for_good(
+    thread: dict[str, Any], last_look: Callable[[dict[str, Any]], str | None]
+) -> None:
+    """Hide the thread, then ask once more whether its transcript may go. On a refusal it
+    is listed again and this raises, so nothing may come between this and the move."""
+    hidden = hide_from_picker(thread)
+    if (reason := last_look(thread)) is None:
+        return
+    if hidden is IndexUpdate.UPDATED:
+        show_in_picker(thread, thread["file"])
+    raise RuntimeError(reason)
+
+
 def show_in_picker(thread: dict[str, Any], original_path: str) -> IndexUpdate:
     """Restore a picker entry hidden by `hide_from_picker`. `original_path` is where
     the transcript lived when it was hidden — the index still points there — so the

@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from ringleader import cleanup, decisions, exclusions, paths, registry, stateio
+from ringleader import cleanup, decisions, exclusions, paths, registry, scanner, stateio
+from ringleader.sources.base import IndexUpdate
 
 import cleanup_world as world
 from cleanup_world import AGENTS, add, allow, canary, rl, rl_json, session_id
@@ -198,6 +199,7 @@ def test_registry_rows_of_other_sessions_stay_as_they_are(listed_and_not, tmp_pa
         '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "codex", "id": "../a"}]}',
         '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "nope", "id": "a"}]}',
         '{"version": 1, "kind": "cleanup_sessions", "sessions": ["codex:a"]}',
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "pi", "agent": "codex", "id": "a"}]}',
         '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "pi", "id": "a", "x": 1}]}',
     ],
 )
@@ -647,3 +649,71 @@ def test_a_longer_quiet_time_leaves_a_session_unchanged_for_a_week(tmp_path, cap
 
     assert _skips(doc) == {_name("codex", "week"): "recent"}
     assert [item["id"] for item in doc["items"]] == [_name("codex", "older")]
+
+
+@pytest.mark.parametrize("state", ["running", "kept"])
+@pytest.mark.parametrize("agent", AGENTS)
+def test_an_id_in_another_case_names_no_session(agent, state, tmp_path, capsys):
+    path = add(agent, "s")
+    rl(capsys, "session", "refresh")
+    if state == "running":
+        world.set_presence([(agent, session_id(agent, "s"))])
+    else:
+        assert rl(capsys, "session", "keep", _name(agent, "s"))[0] == 0
+    world.set_config(cleanup_delete=True)
+    assert _skips(_worklist(capsys, allow(tmp_path, _ref(agent, "s")))) == {
+        _name(agent, "s"): state
+    }
+    typed = session_id(agent, "s").upper()
+
+    doc = _worklist(capsys, allow(tmp_path, (agent, typed)))
+
+    assert _skips(doc) == {f"{agent}:{typed}": "not_found"}
+    assert path.exists()
+
+
+def _append(path):
+    with path.open("a") as fh:
+        fh.write('{"type": "user", "message": {"role": "user", "content": "new"}}\n')
+
+
+@pytest.mark.parametrize("query", [2, 3])
+@pytest.mark.parametrize("delete", [False, True])
+def test_a_line_written_while_presence_is_asked_for_wins(
+    delete, query, tmp_path, capsys, monkeypatch
+):
+    path, listed = _judged(capsys, tmp_path, turns=2 if delete else 30)
+    world.set_config(cleanup_delete=delete)
+    ask, asked = cleanup.read_presence, []
+
+    def write_then_answer(agents):
+        answer = ask(agents)
+        asked.append(answer)
+        # the first is for the survey, the other two come right before the action
+        if len(asked) == query:
+            _append(path)
+        return answer
+
+    monkeypatch.setattr(cleanup, "read_presence", write_then_answer)
+
+    assert _result(capsys, listed) == ("skipped", "changed")
+    assert len(asked) == 3
+    assert '"new"' in path.read_text()
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_a_line_written_while_the_picker_is_updated_wins(delete, tmp_path, capsys, monkeypatch):
+    path, listed = _judged(capsys, tmp_path, turns=2 if delete else 30)
+    world.set_config(cleanup_delete=delete)
+    shown = []
+
+    def write_and_hide(_thread):
+        _append(path)
+        return IndexUpdate.UPDATED
+
+    monkeypatch.setattr(scanner, "hide_from_picker", write_and_hide)
+    monkeypatch.setattr(scanner, "show_in_picker", lambda _thread, file: shown.append(file))
+
+    assert _result(capsys, listed) == ("skipped", "changed")
+    assert '"new"' in path.read_text()
+    assert shown == [str(path)]

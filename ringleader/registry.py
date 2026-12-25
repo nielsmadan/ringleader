@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import exclusions, memory_catalog, namefilter, overview
-from .agents import canonical_agent, source_of
+from .agents import canonical_agent, session_lineage, source_of
 from .memory_types import MemoryScan
 from .slug import is_beneath
 from .sources.base import NormalizedSession, RawRef
@@ -700,15 +700,6 @@ def session_lifecycle(
         if record is not None:
             return lifecycle, record
     return "missing", None
-
-
-def session_lineage(record: dict[str, Any]) -> dict[str, Any] | None:
-    while record:
-        if record.get("lineage"):
-            lineage: dict[str, Any] = record["lineage"]
-            return lineage
-        record = record.get("thread") or {}
-    return None
 
 
 def conversion_lineage(

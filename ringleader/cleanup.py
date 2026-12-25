@@ -6,7 +6,6 @@ searched by file name, and only a file that carries a listed ID is read.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -116,7 +115,7 @@ def _listed(raw: object) -> Listed:
 
 def parse_list(text: str) -> tuple[Listed, ...]:
     try:
-        data = json.loads(text)
+        data = stateio.loads_strict(text)
     except (ValueError, RecursionError) as error:
         raise SessionListError(f"not valid JSON: {error}") from error
     if not isinstance(data, dict) or data.keys() != {"version", "kind", "sessions"}:
@@ -538,24 +537,27 @@ def _act(
 ) -> _Acted:
     thread = item.thread
     assert thread is not None
-    entry, refusals = item.entry, []
+    entry = item.entry
+    refusals: list[str] = []
 
-    def guard(current: dict[str, Any]) -> str | None:
-        now = clock()
-        policy = load_policy()
+    def untouched(current: dict[str, Any]) -> str | None:
         source = scanner.source_for_thread(current)
         assert source is not None
-        step = next_step(current, policy, now.isoformat())
-        reason = (
-            "changed"
-            if _on_disk(current) != thread["fileFingerprint"]
-            else "recent"
-            if not _quiet(source, Path(current["file"]), policy, now)
-            else read_presence([entry.agent]).reason(*entry.identity)
-            or (None if step == item.step else "changed" if step == "judge" else step)
+        if _on_disk(current) != thread["fileFingerprint"]:
+            refusals.append("changed")
+        elif not _quiet(source, Path(current["file"]), load_policy(), clock()):
+            refusals.append("recent")
+        return refusals[-1] if refusals else None
+
+    def guard(current: dict[str, Any]) -> str | None:
+        step = next_step(current, load_policy(), clock().isoformat())
+        reason = read_presence([entry.agent]).reason(*entry.identity) or (
+            None if step == item.step else "changed" if step == "judge" else step
         )
-        refusals.append(reason)
-        return reason
+        if reason is not None:
+            refusals.append(reason)
+        # last, because asking for presence takes long enough for a line to be written
+        return reason or untouched(current)
 
     seen = replace(revalidate.seen(thread), label=entry.qualified)
     ctx = decisions.OpContext(
@@ -568,12 +570,13 @@ def _act(
         cancelled=never_cancelled,
         progress=lambda _progress: None,
         guard=guard,
+        last_look=untouched,
     )
     op = decisions.ArchiveOp(seen) if item.step == "archive" else decisions.DeleteOp(seen)
     outcome = decisions.execute(op, ctx)
     if outcome.ok:
         return _Acted(item, "archived" if item.step == "archive" else "deleted")
-    reason = next((r for r in refusals if r), None) or outcome.code
+    reason = refusals[0] if refusals else outcome.code
     if reason in ("changed", "running", "presence_unknown", "recent", "kept", "snoozed"):
         return _Acted(item, "skipped", reason)
     errorlog.record(f"cleanup: {entry.qualified}", RuntimeError(outcome.message))

@@ -5,13 +5,15 @@ import shutil
 from pathlib import Path
 
 import pytest
-from ringleader import exclusions, export, paths, registry, scanner, slimetrail
+from ringleader import commands, exclusions, export, paths, registry, scanner, slimetrail
 from ringleader.commands import resume
+from ringleader.models.base import ModelError
 from ringleader.picker.app import Choice
 from ringleader.portability import snapshot
 
 import cleanup_world as world
 import devin_helpers
+import test_exclusions_by_command
 import test_sources_opencode
 from cleanup_world import AGENTS, add, canary, rl, rl_json, session_id
 
@@ -26,13 +28,18 @@ BAD = [
     '{"version": 1, "sessions": ["nope:a"], "paths": []}',
     '{"version": 1, "sessions": ["claude-code:a"], "paths": []}',
     '{"version": 1, "sessions": ["codex:"], "paths": []}',
+    '{"version": 1, "sessions": ["codex:a.jsonl"], "paths": []}',
+    '{"version": 1, "sessions": ["codex:a/b"], "paths": []}',
+    '{"version": 1, "sessions": ["devin:a/b/c"], "paths": []}',
+    '{"version": 1, "sessions": ["codex:a"], "paths": [], "sessions": []}',
     '{"version": 1, "sessions": [{"agent": "codex", "id": "a"}], "paths": []}',
     '{"version": 1, "sessions": [], "paths": ["relative"]}',
     '{"version": 1, "sessions": [], "paths": ["/"]}',
     '{"version": 1, "sessions": [], "paths": ["/a/../b"]}',
     '{"version": 1, "sessions": [], "paths": ["~/a"]}',
 ]
-# every command that reads or changes sessions, over the whole store and then on one
+OUTCOME = ("--outcome", "nothing", "--if-fingerprint", "x")
+# every command that can reach a session, over the whole store and then on one
 BULK = [
     ("session", "refresh"),
     ("session", "enrich"),
@@ -56,6 +63,21 @@ BULK = [
     ("data", "exclusions", "--json"),
     ("doctor",),
     ("mem", "refresh"),
+    ("resume", "--last"),
+    ("usage", "--json"),
+    ("usage", "local", "--all", "--archived", "--json"),
+    ("usage", "local", "session", "", "--json"),
+    ("usage", "local", "windows", "--json"),
+    ("usage", "local", "export"),
+    ("usage", "daily", "--source", "codex", "exclusive", "{cwd}"),
+    ("analyze", "--all", "--no-refresh", "--label", "all", "--json"),
+    ("analyze", "--all", "--archived", "--label", "all", "--json"),
+    ("session", "sweep", "--grace", "0"),
+    ("session", "mark", "cleaned", "{cwd}"),
+    ("handoff", "triage", "--project", "{cwd}", "--agent", "claude"),
+    ("mem", "overview"),
+    ("cleanup", "list", "--sessions", "{allowed}"),
+    ("cleanup", "apply", "--sessions", "{allowed}"),
     ("workspace", "retarget", "{cwd}", "{new}", "--yes"),
     ("workspace", "move", "{cwd}", "{new}/moved", "--yes"),
 ]
@@ -73,6 +95,15 @@ ON_ONE = [
     ("session", "mark", "reviewed", "{id}"),
     ("session", "relocate", "{id}", "{new}"),
     ("session", "resume", "{id}"),
+    ("session", "unkeep", "{id}"),
+    ("session", "wake", "{id}"),
+    ("session", "sweep", "--session", "{id}"),
+    ("session", "lineage", "{id}"),
+    ("session", "unarchive", "{filed}"),
+    ("cleanup", "read", "{id}", "--sessions", "{allowed}"),
+    ("cleanup", "record", "{id}", "--sessions", "{allowed}", *OUTCOME),
+    ("resume", "{id}", "--fork"),
+    ("resume", "{filed}"),
     ("session", "fork", "{id}"),
     ("session", "convert", "{id}", "--to", "droid"),
     ("session", "handoff", "{id}", "--to", "droid"),
@@ -80,6 +111,83 @@ ON_ONE = [
     ("usage", "session", "{id}", "--json"),
     ("analyze", "session", "{id}", "--label", "none", "--json"),
 ]
+# commands with a test of their own, which names what they could reach
+ELSEWHERE = {
+    "harvests": "test_a_harvest_of_an_excluded_session_is_not_published",
+    "harvests assign": "test_the_harvest_of_an_excluded_codex_memory_is_not_published",
+    "harvests begin": "test_a_harvest_of_an_excluded_session_is_not_published",
+    "harvests prepare": "test_a_harvest_of_an_excluded_session_is_not_published",
+    "harvests snapshot": "test_a_harvest_of_an_excluded_session_is_not_published",
+    "harvests worktree begin": "test_a_harvest_of_an_excluded_session_is_not_published",
+    "harvests worktree commit": "test_a_harvest_of_an_excluded_session_is_not_published",
+    "data migrate": "test_a_legacy_archive_with_an_excluded_session_is_not_moved",
+    "data transaction resume": "test_an_interrupted_conversion_of_an_excluded_session_stays_put",
+    "session fork-checkpoint": "test_a_checkpoint_of_an_excluded_session_is_not_opened",
+    "mem complete": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem delete": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem detail": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem harvest": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem search": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem triage": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem mark harvested": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem restore": "test_a_removed_memory_of_an_excluded_session_is_not_put_back",
+    "mem recover": "test_a_removed_memory_of_an_excluded_session_is_not_put_back",
+}
+_SETTINGS = "reads and writes ringleader's own settings"
+_SETUP = "writes hooks, skills or a status line into an agent's settings"
+_PROVIDER = "talks to the provider about an account or its limits"
+_HARVESTS = "keeps the record of a publication that is already committed, or drops one"
+_MARK = "writes a review mark into ringleader's registry"
+UNTOUCHED = {
+    "analyze reports": "lists the report files somebody saved",
+    "config": _SETTINGS,
+    "config connect": _SETTINGS,
+    "config filter": _SETTINGS,
+    "config launcher": _SETTINGS,
+    "config set": _SETTINGS,
+    "config show": _SETTINGS,
+    "config usage-home": _SETTINGS,
+    "data presence install": _SETUP,
+    "data presence status": _SETUP,
+    "data presence uninstall": _SETUP,
+    "data transaction list": "reads the journal, which holds IDs and states",
+    "data transaction rollback": "removes staged files that are not published yet",
+    "harvests abandon": _HARVESTS,
+    "harvests consume": _HARVESTS,
+    "harvests recover": _HARVESTS,
+    "harvests worktree": _HARVESTS,
+    "harvests worktree release": _HARVESTS,
+    "harvests worktree settle": _HARVESTS,
+    "install": _SETUP,
+    "install hooks": _SETUP,
+    "install skills": _SETUP,
+    "install statusline": _SETUP,
+    "mem mark cleaned": _MARK,
+    "mem mark reviewed": _MARK,
+    "mem prune": "only explains what replaced it",
+    "mem recovery": "lists removals and their dates",
+    "mem recovery prune": "deletes expired recovery copies, which are ringleader's own",
+    "session whoami": "reads the environment",
+    "shell init": "prints a shell function",
+    "start": "starts a new session",
+    "uninstall": _SETUP,
+    "uninstall hooks": _SETUP,
+    "uninstall skills": _SETUP,
+    "uninstall statusline": _SETUP,
+    "update": _SETUP,
+    "update hooks": _SETUP,
+    "update skills": _SETUP,
+    "usage account": _PROVIDER,
+    "usage account add": _PROVIDER,
+    "usage account list": _PROVIDER,
+    "usage account remove": _PROVIDER,
+    "usage account sign-in": _PROVIDER,
+    "usage account unhide": _PROVIDER,
+    "usage account update": _PROVIDER,
+    "usage limits": _PROVIDER,
+    "usage subscription": _PROVIDER,
+    "usage token": _PROVIDER,
+}
 # which of them reach an ordinary session here, so the list above is known to bite
 REACHES = {
     "session refresh",
@@ -105,6 +213,11 @@ REACHES = {
     "session convert",
     "session handoff",
     "analyze session",
+    "session resume",
+    "session unarchive",
+    "session sweep",
+    "resume",
+    "usage local --all --archived --json",
 }
 
 
@@ -117,34 +230,46 @@ def store(tmp_path, monkeypatch):
     (tmp_path / "hidden-project").mkdir()
     cwd = str(tmp_path / "hidden-project")
     files = {(a, "open"): add(a, "open") for a in AGENTS}
-    return files | {(a, "hidden"): add(a, "hidden", cwd=cwd) for a in AGENTS}
+    return files | {(a, k): add(a, k, cwd=cwd) for a in AGENTS for k in ("hidden", "filed")}
 
 
 def _hidden_files(files):
+    """Every file of a session to exclude, wherever it is now."""
+    rows = registry.load_registry(paths.default_registry())["archived"]
+    filed = {(r["source"], "filed"): Path(r["archivePath"]) for r in rows}
     return {
         str(p): p.read_bytes()
-        for (_a, kind), transcript in files.items()
-        if kind == "hidden"
+        for (_a, kind), transcript in (files | filed).items()
+        if kind != "open"
         for p in world.owned_files(transcript)
         if p.exists()
     }
 
 
 def _stubbed(monkeypatch, tmp_path):
-    def refuse(*_args, **_options):
-        raise RuntimeError("an agent would start here")
+    """No agent or model starts. Returns what each would have been given."""
+    given = []
 
-    monkeypatch.setattr("ringleader.models.proc.run_model_process", refuse)
+    def launch(_file, argv, *_env):
+        given.append(" ".join(argv))
+        raise SystemExit(0)
+
+    def ask(argv, *, stdin_text, **_options):
+        given.append(f"{' '.join(argv)} {stdin_text}")
+        raise ModelError("no model runs here")
+
+    monkeypatch.setattr("ringleader.models.proc.run_model_process", ask)
     for name in ("execv", "execve", "execvp", "execvpe"):
-        monkeypatch.setattr(os, name, refuse)
+        monkeypatch.setattr(os, name, launch)
     stubs = tmp_path / "bin"
     stubs.mkdir()
     for name in ("claude", "codex", "cursor-agent", "droid", "pi"):
         (stubs / name).write_text("#!/bin/sh\necho 1.0.0\n")
         (stubs / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{stubs}:/usr/bin:/bin")
-    world.set_config(ai="claude")
+    world.set_config(ai="claude", cleanup_delete=True)
     world.set_presence()
+    return given
 
 
 def _state(folders):
@@ -159,8 +284,12 @@ def _restore(pristine, folders):
 
 
 def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
-    """The commands that open or change a hidden session, each run on the same state."""
-    _stubbed(monkeypatch, tmp_path)
+    """The commands that open, change, start or pass on a hidden session, each run on the
+    same state."""
+    given = _stubbed(monkeypatch, tmp_path)
+    ids = [(a, session_id(a, kind)) for a in AGENTS for kind in ("hidden", "filed")]
+    traces = [sid for _a, sid in ids] + [canary(a, k) for a in AGENTS for k in ("hidden", "filed")]
+    allowed = world.allow(tmp_path, *ids)
     notes, new = tmp_path / "notes.md", tmp_path / "new"
     notes.write_text("# Notes\n")
     new.mkdir()
@@ -175,8 +304,15 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
             monkeypatch.chdir(tmp_path)
             if _state(live) != start:
                 _restore(tmp_path / "pristine", live)
-            who = f"{agent}:{session_id(agent, 'hidden')}"
-            places = {"id": who, "notes": notes, "new": new, "cwd": tmp_path / "hidden-project"}
+            places = {
+                "id": f"{agent}:{session_id(agent, 'hidden')}",
+                "filed": f"{agent}:{session_id(agent, 'filed')}",
+                "notes": notes,
+                "new": new,
+                "cwd": tmp_path / "hidden-project",
+                "allowed": allowed,
+            }
+            given.clear()
             monkeypatch.setattr("sys.stdin", io.StringIO("y\n" * 20))
             with world.opened_files() as opened:
                 try:
@@ -192,6 +328,7 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
                 or not os.path.exists(path)
                 or Path(path).read_bytes() != content
             }
+            touched |= {trace for trace in traces if any(trace in text for text in given)}
             if touched:
                 name = " ".join(part for part in argv if "{" not in part)
                 reached.setdefault(name, set()).update(touched)
@@ -202,12 +339,35 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
 
 
 def _known(capsys):
-    """The registry holds every session, and each hidden one has a name waiting to be applied."""
+    """The registry and the analysis hold every session. Of each agent, one to exclude is
+    archived, and one is finished and has a name waiting to be applied."""
     rl(capsys, "session", "refresh")
     for agent in AGENTS:
+        filed = f"{agent}:{session_id(agent, 'filed')}"
+        assert rl(capsys, "session", "archive", filed)[0] == 0
         who = f"{agent}:{session_id(agent, 'hidden')}"
         named = ("--status", "unfinished", "--what", "x", "--name", f"named-{agent}")
         assert rl(capsys, "session", "set", "--session", who, *named)[0] == 0
+
+    def finish(reg):
+        for row in reg["threads"]:
+            row["finishOnExit"] = row["sessionId"] in {session_id(a, "hidden") for a in AGENTS}
+
+    registry.mutate_registry(paths.default_registry(), finish)
+    assert rl(capsys, "analyze", "--all", "--archived", "--label", "none")[0] == 0
+
+
+def _command(argv):
+    known = commands.command_paths()
+    return next(path for n in range(len(argv), 0, -1) if (path := " ".join(argv[:n])) in known)
+
+
+def test_every_command_is_tried_on_an_excluded_session_or_says_why_not():
+    tried = {_command(argv) for argv in [*BULK, *ON_ONE]}
+
+    assert tried | ELSEWHERE.keys() | UNTOUCHED.keys() == commands.command_paths()
+    assert tried.isdisjoint(UNTOUCHED)
+    assert all(hasattr(test_exclusions_by_command, name) for name in ELSEWHERE.values())
 
 
 def test_the_command_list_reaches_sessions_that_are_not_excluded(
@@ -226,12 +386,14 @@ def test_the_command_list_reaches_sessions_that_are_not_excluded(
 def test_no_command_opens_or_changes_an_excluded_session(by, store, tmp_path, capsys, monkeypatch):
     _known(capsys)
     if by == "id":
-        world.exclude(tmp_path, sessions=[(a, session_id(a, "hidden")) for a in AGENTS])
+        both = [(a, session_id(a, kind)) for a in AGENTS for kind in ("hidden", "filed")]
+        world.exclude(tmp_path, sessions=both)
     else:
         chat = f"chats/*/{session_id('cursor', 'hidden')}"
         chats = Path(os.environ["CURSOR_CONFIG_DIR"]).glob(chat)
-        folders = [store[a, "hidden"].parent for a in AGENTS if a != "codex"]
-        world.exclude(tmp_path, folders=[*folders, *chats, store["codex", "hidden"]])
+        folders = [store[a, k].parent for a in AGENTS if a != "codex" for k in ("hidden", "filed")]
+        single = [store["codex", kind] for kind in ("hidden", "filed")]
+        world.exclude(tmp_path, folders=[*folders, *chats, *single])
     before = paths.default_registry().read_bytes()
     hidden = {(a, session_id(a, "hidden")) for a in AGENTS}
 
@@ -551,7 +713,7 @@ def test_a_registry_that_cannot_be_read_stops_a_list_with_folders(store, tmp_pat
     code, doc = rl_json(capsys, "usage", "local", "--all")
 
     assert code == 1
-    assert "which archived sessions are excluded" in doc["message"]
+    assert "which sessions in" in doc["message"]
 
 
 def test_a_malformed_config_gives_json_callers_an_error_document(capsys):

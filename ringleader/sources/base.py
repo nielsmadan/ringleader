@@ -11,6 +11,12 @@ from typing import Protocol, runtime_checkable
 from .. import exclusions
 
 
+def truly_named(paths: Iterable[Path]) -> list[Path]:
+    """Those whose folder lists them under exactly this name. A disk that ignores case
+    also finds a file under a name that no session has."""
+    return sorted(p for p in paths if p.parent.is_dir() and p.name in os.listdir(p.parent))
+
+
 class IndexUpdate(Enum):
     """Outcome of writing to an agent's own session index. A bare bool cannot
     separate the three non-writes, and they need opposite handling: `NO_INDEX`

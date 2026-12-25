@@ -24,6 +24,7 @@ from .base import (
     iso_timestamp,
     memo_by_fingerprint,
     stat_fingerprint,
+    truly_named,
     workspace_dirs,
 )
 
@@ -247,7 +248,7 @@ class DroidSource:
 
     def files_named(self, session_id: str) -> list[Path]:
         name = f"{session_id}.jsonl"
-        return sorted(
+        return truly_named(
             p
             for p in (self.sessions_dir / name, *self.sessions_dir.glob(f"*/{name}"))
             if p.is_file() and p.parent.name != "btw"

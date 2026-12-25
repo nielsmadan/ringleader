@@ -21,6 +21,7 @@ from .base import (
     existing_files,
     iso_mtime,
     stat_fingerprint,
+    truly_named,
     workspace_dirs,
 )
 
@@ -139,7 +140,7 @@ class ClaudeCodeSource:
         return self._refs(_iter_session_files(self.projects_dir))
 
     def files_named(self, session_id: str) -> list[Path]:
-        return sorted(self.projects_dir.glob(f"*/{session_id}.jsonl"))
+        return truly_named(self.projects_dir.glob(f"*/{session_id}.jsonl"))
 
     def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
         return self._refs(files)

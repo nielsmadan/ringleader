@@ -74,10 +74,10 @@ def memory_project_rows(reg: dict[str, Any]) -> list[dict[str, Any]]:
     archived = _git_checkouts(item.get("thread") or item for item in reg.get("archived", ()))
     fields = ("gitRoot", "gitProjectLabel", "gitProjectKey")
     rows = []
-    for row in reg.get("memoryEntries", ()):
+    for row in memory_catalog.visible(reg.get("memoryEntries", ())):
         if not memory_catalog.configured(reg, row):
             continue
-        checkout = row.get("project")
+        checkout = row.get("project") or ""
         identity = active.get(checkout)
         if identity is None:
             identity = row if row.get("gitProjectKey") else archived.get(checkout, row)

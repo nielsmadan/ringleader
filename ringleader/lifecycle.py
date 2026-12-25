@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,7 @@ def _summary_from_file(path: str | None) -> str | None:
     return None
 
 
-def archive_thread(
+def archive_thread(  # noqa: PLR0913 -- the summary, index and last look are optional
     reg: dict[str, Any],
     thread: dict[str, Any],
     *,
@@ -53,6 +54,7 @@ def archive_thread(
     now_iso: str,
     summary_file: str | None = None,
     index: registry.SessionIndex | None = None,
+    last_look: Callable[[dict[str, Any]], str | None] = lambda _thread: None,
 ) -> ArchiveResult:
     """Move the transcript (+ sidecar/summary) into archive_root and record the tombstone.
 
@@ -81,7 +83,7 @@ def archive_thread(
             raise RuntimeError(f"{summary_dest} already exists, aborting")
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    scanner.hide_from_picker(thread)
+    scanner.hide_for_good(thread, last_look)
 
     warnings: tuple[str, ...] = ()
     if src.exists():

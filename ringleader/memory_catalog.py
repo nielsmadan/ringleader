@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from . import exclusions
 from .memory_sources.base import digest, memory_id
 from .memory_types import MemoryObservation, MemoryRecord, MemoryRef, MemoryScan
 
@@ -75,10 +76,15 @@ class UnknownMemoryEntry(ValueError):
     pass
 
 
+def visible(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    excluded = exclusions.current()
+    return [row for row in rows if not (excluded and excluded.covers_memory(row))]
+
+
 def select_entry(reg: Mapping[str, Any], selector: str) -> dict[str, Any]:
     matches = [
         row
-        for row in rows_by_id(reg).values()
+        for row in visible(rows_by_id(reg).values())
         if selector
         and configured(reg, row)
         and (row.get("path") == selector or row.get("memoryId", "").startswith(selector))

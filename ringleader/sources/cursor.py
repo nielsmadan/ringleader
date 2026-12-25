@@ -19,7 +19,7 @@ from .. import exclusions
 from ..paths import cursor_dir
 from ..slug import cursor_chat_key, cursor_slug, normalize
 from ..stateio import atomic_write_text
-from .base import NormalizedSession, RawRef, iso_mtime, stat_fingerprint
+from .base import NormalizedSession, RawRef, iso_mtime, stat_fingerprint, truly_named
 
 _USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.DOTALL)
 
@@ -279,9 +279,8 @@ class CursorSource:
             yield from self._refs(p.parent for p in sorted(self.chats_dir.glob("*/*/meta.json")))
 
     def files_named(self, session_id: str) -> list[Path]:
-        return sorted(
-            self.projects_dir.glob(f"*/agent-transcripts/{session_id}/{session_id}.jsonl")
-        )
+        folders = truly_named(self.projects_dir.glob(f"*/agent-transcripts/{session_id}"))
+        return truly_named(folder / f"{session_id}.jsonl" for folder in folders)
 
     def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
         chats = (self.chat_dir(p.stem) for p in files)

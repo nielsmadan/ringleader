@@ -22,15 +22,17 @@ paths assume a person: `rl triage` scans every transcript, the skill asks about 
 - **An unknown answer means leave it.** That covers presence, a second file with the same ID and a
   symbolic link. Cursor's hooks do not report every open session, so its silence proves nothing.
 - **Exclusion is a separate, global list matched by path.** A session's own header cannot say it
-  is excluded, because reading it is what must not happen. For archived copies the registry row
-  says which folder the session came from. The format is shared with Slimetrail
-  and Slugline so one file can serve all three.
+  is excluded, because reading it is what must not happen. The registry adds what it
+  knows without opening anything: which sessions are forks of an excluded one, where an archived
+  session came from, and which file holds a session whose name shows another ID. The format is
+  shared with Slimetrail and Slugline so one file can serve all three.
 
 ## Consequences
 
 - A caller must know the IDs of the sessions it started.
 - An outcome does not survive a copy or a restore of the file, and the session is judged again.
-- Forks and children with their own ID must be named in either list.
+- Forks and children with their own ID must be named in either list, except that a fork ringleader
+  made of an excluded session is excluded with it.
 - Features that hand whole stores to another tool are off while the exclusion list has entries.
   Each refusal goes through `exclusions.whole_store_refusal()` and can be removed once the tool
   takes the list.

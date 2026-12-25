@@ -7,15 +7,22 @@ import re
 import stat
 import uuid
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import publish_state, registry
+from . import exclusions, publish_state, registry
 from .gitinfo import normalize_remote, public_routing
 from .memory import parse_frontmatter
-from .memory_types import HarvestOrigin, MemoryOrigin, SessionOrigin, origin_fields, parse_origin
+from .memory_sources.base import memory_id
+from .memory_types import (
+    HarvestOrigin,
+    MemoryOrigin,
+    SessionOrigin,
+    origin_fields,
+    parse_origin,
+)
 from .paths import default_registry, state_dir
 from .stateio import atomic_write_bytes, publish_lock
 
@@ -405,10 +412,38 @@ def owned_snapshot(snapshot: HarvestSnapshot, path: str | Path) -> HarvestSnapsh
     return replace(snapshot, items=tuple(items), problems=tuple(problems))
 
 
+def of_excluded_sessions(
+    items: Iterable[Harvest | publish_state.ReceiptItem], registry_path: str | Path
+) -> frozenset[str]:
+    """The IDs of the harvests that hold text of an excluded session."""
+    excluded = exclusions.current()
+    if not excluded:
+        return frozenset()
+    stores = registry.load_registry(registry_path).get("memoryStores", {}).values()
+    memories = {
+        memory_id("codex", store["storeId"], thread)
+        for store in stores
+        if store["source"] == "codex"
+        for thread in excluded.native_ids("codex")
+    }
+    return frozenset(
+        item.harvest_id
+        for item in items
+        if (
+            item.origin.memory_id in memories
+            if isinstance(item.origin, MemoryOrigin)
+            else excluded.covers_native_id(item.origin.session_id)
+        )
+    )
+
+
 def pending_snapshot(
     registry_path: str | Path, previous: HarvestSnapshot | None = None
 ) -> HarvestSnapshot:
     snapshot = _scan_harvests(previous, compact=True)
+    if hidden := of_excluded_sessions(snapshot.items, registry_path):
+        shown = tuple(item for item in snapshot.items if item.harvest_id not in hidden)
+        snapshot = replace(snapshot, items=shown)
     if not any(isinstance(item.origin, MemoryOrigin) for item in snapshot.items):
         return snapshot
     snapshot = owned_snapshot(snapshot, registry_path)

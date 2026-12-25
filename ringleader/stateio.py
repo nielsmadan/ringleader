@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import signal
 import tempfile
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from typing import Any
 
 from .paths import ensure_state_dir
 
@@ -100,3 +102,15 @@ def atomic_write_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
 
 def atomic_write_text(path: Path, text: str, *, mode: int = 0o600) -> None:
     atomic_write_bytes(path, text.encode("utf-8"), mode=mode)
+
+
+def _distinct(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a key appears twice in one object")
+    return found
+
+
+def loads_strict(text: str | bytes) -> Any:
+    """JSON in which a repeated key is an error; `json.loads` lets the last one win."""
+    return json.loads(text, object_pairs_hook=_distinct)

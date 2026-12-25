@@ -457,7 +457,7 @@ class ClaudeMemorySource:
             if is_instruction_area(root, self.roots.config, self.paths):
                 raise ValueError(f"unsafe Claude memory store: {root}")
             context = None
-            for path in sorted(root.iterdir()):
+            for path in exclusions.current().visible(sorted(root.iterdir())):
                 if (
                     (
                         path.suffix != ".md"
@@ -493,6 +493,7 @@ class ClaudeMemorySource:
         )
 
     def selected_store(self, ref: MemoryRef) -> _Store:
+        exclusions.check(ref.source_ref)
         path, root = Path(ref.source_ref), Path(ref.store_id)
         self.paths.check(path)
         store = self._discover().stores.get(root)
