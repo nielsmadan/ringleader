@@ -62,6 +62,8 @@ def wait_until_quiet(path: str, *, timeout: float = QUIET_TIMEOUT) -> None:
 
 def _archive(reg: dict[str, Any], threads: list[dict[str, Any]], registry_path: str) -> int:
     failed = 0
+    stdout_lines: list[str] = []
+    stderr_lines: list[str] = []
     with stateio.sigterm_deferred():
         for t in threads:
             try:
@@ -74,14 +76,18 @@ def _archive(reg: dict[str, Any], threads: list[dict[str, Any]], registry_path: 
             # OSError too: the sweep runs unattended inside roundup, where a failed move
             # must not abort the prune and enrich phases that follow it
             except (RuntimeError, OSError) as e:
-                print(f"rl-sweep: {t['sessionId']}: {e}", file=sys.stderr)
+                stderr_lines.append(f"rl-sweep: {t['sessionId']}: {e}")
                 failed += 1
                 continue
             for warning in result.warnings:
-                print(f"rl-sweep: {warning}", file=sys.stderr)
-            print(f"archived {t['sessionId']} -> {result.path}")
+                stderr_lines.append(f"rl-sweep: {warning}")
+            stdout_lines.append(f"archived {t['sessionId']} -> {result.path}")
         if threads:
             registry.commit_registry(registry_path, reg)
+    for line in stderr_lines:
+        print(line, file=sys.stderr)
+    for line in stdout_lines:
+        print(line)
     return 1 if failed else 0
 
 

@@ -41,7 +41,6 @@ def cmd_complete(argv: list[str]) -> int:
         except KeyError:
             print(f"rl-complete: unknown session {args.id}", file=sys.stderr)
             return 1
-        print(f"harvested {harvested_thread['sessionId']} -> {path}")
 
         reg = registry.load_registry(args.registry)
         thread = registry.find_session(reg, args.id)
@@ -54,8 +53,9 @@ def cmd_complete(argv: list[str]) -> int:
             archive_root_path=str(archive_root()),
             now_iso=datetime.now(UTC).isoformat(),
         )
-        for warning in result.warnings:
-            print(f"rl-complete: {warning}", file=sys.stderr)
         registry.commit_registry(args.registry, reg)
+    print(f"harvested {harvested_thread['sessionId']} -> {path}")
+    for warning in result.warnings:
+        print(f"rl-complete: {warning}", file=sys.stderr)
     print(f"completed {args.id} (archived -> {result.path})")
     return 0

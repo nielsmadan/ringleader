@@ -464,3 +464,58 @@ def _close_terminal_once(tmp: Path, seed: int) -> None:
 def test_inbox_terminal_close_during_archive_exits_promptly(tmp_path):
     with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(lambda s: _close_terminal_once(tmp_path / f"run-{s}", s), range(6)))
+
+
+@pytest.mark.parametrize("cmd", ["sweep", "complete"])
+def test_cli_terminal_close_between_move_and_commit_keeps_registry_in_sync(tmp_path, cmd):
+    fixture, env, moved = _cli_world(tmp_path)
+    thread = _plain_session(fixture)
+    sid = thread["sessionId"]
+    reg_path = str(fixture.registry_path)
+
+    if cmd == "sweep":
+        raw = json.loads(fixture.registry_path.read_text(encoding="utf-8"))
+        for row in raw["threads"]:
+            if row.get("sessionId") == sid:
+                row["finishOnExit"] = True
+        fixture.registry_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    argv = _cli_argv(cmd, thread, sid)
+    proc_env = {**env, "RL_HOOK_MOVED": str(moved)}
+    if cmd == "complete":
+        proc_env["RL_HOOK_COMPLETE"] = "1"
+
+    child = pexpect.spawn(
+        sys.executable,
+        ["-P", "-m", "ringleader", *argv, "--registry", reg_path],
+        env=proc_env,
+        dimensions=(30, 100),
+        encoding=None,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not moved.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert moved.exists(), f"{cmd} did not reach move"
+        devnull = os.open("/dev/null", os.O_RDWR)
+        os.dup2(devnull, child.child_fd)
+        os.close(devnull)
+        end = time.monotonic() + 5.0
+        status = None
+        while time.monotonic() < end:
+            pid, st = os.waitpid(child.pid, os.WNOHANG)
+            if pid:
+                status = os.waitstatus_to_exitcode(st)
+                child.ptyproc.terminated = True
+                break
+            time.sleep(0.02)
+        assert status is not None, f"{cmd} did not exit after terminal close"
+    finally:
+        if child.isalive():
+            child.terminate(force=True)
+
+    moved_path = Path(moved.read_text(encoding="utf-8"))
+    assert moved_path.exists()
+    reg = registry.load_registry(fixture.registry_path)
+    assert not any(t.get("sessionId") == sid for t in reg.get("threads", []))
+    assert any(a.get("sessionId") == sid for a in reg.get("archived", []))

@@ -51,9 +51,9 @@ def cmd_archive(argv: list[str]) -> int:
             print(f"rl-archive: {e}", file=sys.stderr)
             return 1
 
-        for warning in result.warnings:
-            print(f"rl-archive: {warning}", file=sys.stderr)
         registry.commit_registry(args.registry, reg)
+    for warning in result.warnings:
+        print(f"rl-archive: {warning}", file=sys.stderr)
     dest = result.path
     summary_path = Path(dest).with_suffix(".md")
     extra = f" (+summary {summary_path.name})" if summary_path.exists() else ""
