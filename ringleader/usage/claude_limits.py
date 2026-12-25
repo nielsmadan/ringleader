@@ -50,6 +50,8 @@ def _pct(value: object) -> float | None:
 
 
 def _window(key: str, label: str, minutes: int, value: object) -> tuple[QuotaWindow, str | None]:
+    if value is None:
+        return QuotaWindow(key, label, None, minutes, None), None
     if not isinstance(value, dict):
         return (
             QuotaWindow(key, label, None, minutes, None),

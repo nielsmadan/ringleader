@@ -969,10 +969,10 @@ Each bucket is one window: `key` is the bucket name, `label` is "Gemini weekly" 
 `rl usage local --json` (and bare `rl usage --json`) prints the local summary with `version: 1`
 and `kind: "usage_local"` added; its other keys are unchanged. Days are **UTC dates**: `--since`,
 `--until`, the `since` and `until` keys and the `per_day` keys all use the UTC date of each
-
-`rl usage windows --json` adds `claude_error` (a plain-word string) when the Claude capture file is unreadable, invalid, or contains a window with an unusable percentage or reset time; absent or `null` fields do not set `claude_error`.
 record's timestamp. `--since=YYYY-MM-DD` without `--until` runs to the newest record, so a client
 wanting a period ending today passes today's UTC date, not its local one. `--all` covers all time.
+
+`rl usage windows --json` adds `claude_error` (a plain-word string) when the Claude capture file is unreadable, invalid, or contains a window with an unusable percentage or reset time; absent or `null` fields do not set `claude_error`.
 
 ```json
 {"version": 1, "kind": "usage_local", "since": "2026-11-21" | null, "until": null,

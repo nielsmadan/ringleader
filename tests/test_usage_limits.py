@@ -602,8 +602,18 @@ def test_damaged_window_figures_reported_in_windows_limits_and_subscription(caps
             {"seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())}},
             {"gemini-weekly": {"remaining_fraction": 0.6, "reset_time": RESET.isoformat()}},
         ),
+        (
+            {
+                "five_hour": None,
+                "seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())},
+            },
+            {
+                "gemini-weekly": {"remaining_fraction": 0.6, "reset_time": RESET.isoformat()},
+                "3p-weekly": None,
+            },
+        ),
     ],
-    ids=["null-fields", "absent-fields"],
+    ids=["null-fields", "absent-fields", "null-window"],
 )
 def test_absent_or_null_capture_fields_stay_quiet_across_commands(
     capsys, monkeypatch, claude_limits_body, antigravity_quota
@@ -638,6 +648,45 @@ def test_absent_or_null_capture_fields_stay_quiet_across_commands(
     code, out, _ = _run(capsys, "subscription", "--json", f"--account={_claude_id()}", "--cached")
     assert code == 0
     assert json.loads(out)["results"][0]["diagnostic"] is None
+
+
+def test_non_object_window_is_reported_as_invalid_format(capsys, monkeypatch):
+    from ringleader.commands import usage as usage_cmd
+
+    monkeypatch.setattr(usage_cmd, "_now", lambda: NOW)
+    _fleet(capsys, monkeypatch)
+    (state_dir() / "claude-limits.json").write_text(
+        json.dumps(
+            {
+                "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
+                "rate_limits": {
+                    "five_hour": "bad",
+                    "seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())},
+                },
+            }
+        )
+    )
+    write_capture(
+        {
+            "version": 1,
+            "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
+            "quota": {"gemini-weekly": [1, 2]},
+        }
+    )
+    limits_doc = _limits(capsys)
+    assert limits_doc["results"][0]["diagnostic"]["code"] == "capture_partial"
+    assert (
+        "5-hour window has an invalid format." in limits_doc["results"][0]["diagnostic"]["message"]
+    )
+    assert limits_doc["results"][2]["diagnostic"]["code"] == "capture_partial"
+    assert (
+        "Gemini weekly window has an invalid format."
+        in limits_doc["results"][2]["diagnostic"]["message"]
+    )
+
+    code, out, _ = _run(capsys, "windows", "--json")
+    assert code == 0
+    assert "5-hour window has an invalid format." in json.loads(out)["claude_error"]
 
 
 def test_healthy_capture_limits_json_matches_main_contract(capsys, monkeypatch):

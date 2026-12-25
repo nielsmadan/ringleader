@@ -60,6 +60,8 @@ def _reset_time(value: object) -> str | None:
 def _window(name: str, value: object) -> tuple[QuotaWindow, str | None]:
     label = WINDOW_LABELS.get(name, name)
     duration = _WEEK_MINUTES if name.endswith("-weekly") else None
+    if value is None:
+        return QuotaWindow(name, label, None, duration, None), None
     if not isinstance(value, dict):
         return QuotaWindow(
             name, label, None, duration, None
