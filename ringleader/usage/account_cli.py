@@ -227,6 +227,16 @@ def _print_codex_allowance(account_id: str, prog: str, action: str) -> int:
     return 0
 
 
+def _auth_stat(home: str | None) -> tuple[int, int] | None:
+    if home is None:
+        return None
+    try:
+        st = os.stat(os.path.join(home, "auth.json"))
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 def _is_signed_in(context: accounts.Context, account: Account) -> bool:
     try:
         return accounts.find_account(context, account.id).signed_in is True
@@ -395,6 +405,7 @@ def _sign_in(argv: list[str], prog: str) -> int:
         executable = shutil.which("codex")
         if executable is None:
             raise AccountError("codex_missing", "Codex CLI is not installed.")
+        before_auth = _auth_stat(account.home)
         returncode = _run_codex_login(
             context,
             account,
@@ -406,10 +417,11 @@ def _sign_in(argv: list[str], prog: str) -> int:
         return 1
     if returncode != 0:
         status_word = "cancelled" if returncode in (-signal.SIGINT, -signal.SIGTERM) else "failed"
-        if _is_signed_in(context, account):
+        after_auth = _auth_stat(account.home)
+        if after_auth is not None and after_auth != before_auth:
             print(
-                f"{prog} sign-in: codex login {status_word}, but {account.label} ({account.id}) "
-                "is signed in.",
+                f"{prog} sign-in: codex login {status_word}, but a new login was written for "
+                f"{account.label} ({account.id}).",
                 file=sys.stderr,
             )
             return 1

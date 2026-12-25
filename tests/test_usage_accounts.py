@@ -1170,3 +1170,42 @@ def test_codex_add_sigterm_to_rl_stops_codex_and_restores_handler(tmp_path):
     finally:
         os.close(fd)
     assert signal.getsignal(signal.SIGTERM) is sentinel
+
+
+def test_codex_sign_in_cancelled_renewal_checks_if_auth_json_changed(tmp_path):
+    fake = _write_fake_codex(tmp_path)
+    env = {
+        "PATH": f"{fake.parent}:/usr/bin:/bin",
+        "XDG_DATA_HOME": str(tmp_path / "xdg"),
+        "HOME": str(tmp_path / "home"),
+        "TERM": "xterm-256color",
+    }
+    # Create and sign in first
+    code, out = _run_pty(
+        ["usage", "account", "add", "--provider", "codex", "--label", "Work"],
+        env=env,
+    )
+    assert code == 0, out
+    accounts_data = json.loads(
+        (tmp_path / "xdg" / "ringleader" / "usage" / "accounts.json").read_text()
+    )
+    account_id = accounts_data["accounts"][0]["id"]
+
+    # 1. Cancelled renewal with unchanged old auth.json -> plain cancelled message
+    code, out = _run_pty(
+        ["usage", "account", "sign-in", account_id],
+        env={**env, "FAKE_CODEX_LOGIN_MODE": "wait"},
+        send_ctrl_c_on=b"READY",
+    )
+    assert code == 1
+    assert "codex login cancelled." in out
+    assert "new login" not in out
+
+    # 2. Cancelled renewal where codex writes a new auth.json before cancel -> says new login written
+    code, out = _run_pty(
+        ["usage", "account", "sign-in", account_id],
+        env={**env, "FAKE_CODEX_LOGIN_MODE": "auth_then_wait"},
+        send_ctrl_c_on=b"READY",
+    )
+    assert code == 1
+    assert "new login was written" in out
