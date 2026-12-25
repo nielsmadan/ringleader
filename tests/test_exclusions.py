@@ -47,16 +47,13 @@ BULK = [
     ("session", "search", "canary"),
     ("session", "search", "canary", "--json"),
     ("session", "search", "canary", "--archived", "--json"),
-    ("session", "search", "harvested"),
     ("overview",),
     ("overview", "--json"),
-    ("overview", "--no-scan"),
     ("overview", "--sessions", "--all"),
     ("overview", "--sessions", "--all", "--json"),
     ("overview", "--archived"),
     ("overview", "--kept"),
     ("overview", "{cwd}"),
-    ("triage", "--no-scan", "--json"),
     ("triage",),
     ("triage", "--json"),
     ("prune",),
@@ -64,7 +61,6 @@ BULK = [
     ("roundup", "--yes"),
     ("retention",),
     ("retention", "--apply", "--yes"),
-    ("inbox", "--json"),
     ("inbox", "--json", "--scan"),
     ("usage", "local", "--all", "--json"),
     ("usage", "windows", "--json"),
@@ -74,11 +70,9 @@ BULK = [
     ("analyze", "issues", "--json"),
     ("data", "exclusions", "--json"),
     ("doctor",),
-    ("mem", "refresh"),
     ("resume", "--last"),
     ("harvests",),
     ("harvests", "--json"),
-    ("harvests", "snapshot", "--json"),
     ("usage", "--json"),
     ("usage", "local", "--all", "--archived", "--json"),
     ("usage", "local", "session", "", "--json"),
@@ -88,9 +82,6 @@ BULK = [
     ("analyze", "--all", "--no-refresh", "--label", "all", "--json"),
     ("analyze", "--all", "--archived", "--label", "all", "--json"),
     ("session", "sweep", "--grace", "0"),
-    ("session", "mark", "cleaned", "{cwd}"),
-    ("handoff", "triage", "--project", "{cwd}", "--agent", "claude"),
-    ("mem", "overview"),
     ("cleanup", "list", "--sessions", "{allowed}"),
     ("cleanup", "apply", "--sessions", "{allowed}"),
     ("workspace", "retarget", "{cwd}", "{new}", "--yes"),
@@ -110,8 +101,6 @@ ON_ONE = [
     ("session", "mark", "reviewed", "{id}"),
     ("session", "relocate", "{id}", "{new}"),
     ("session", "resume", "{id}"),
-    ("session", "unkeep", "{id}"),
-    ("session", "wake", "{id}"),
     ("session", "sweep", "--session", "{id}"),
     ("session", "lineage", "{id}"),
     ("session", "unarchive", "{filed}"),
@@ -128,6 +117,11 @@ ON_ONE = [
 ]
 # commands with a test of their own, which names what they could reach
 ELSEWHERE = {
+    "handoff triage": "test_a_project_with_only_excluded_sessions_is_not_handed_over",
+    "session unkeep": "test_a_mark_on_an_excluded_session_stays",
+    "session wake": "test_a_mark_on_an_excluded_session_stays",
+    "mem overview": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
+    "mem refresh": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
     "harvests": "test_a_harvest_of_an_excluded_session_is_not_published",
     "harvests assign": "test_the_harvest_of_an_excluded_codex_memory_is_not_published",
     "harvests begin": "test_a_harvest_of_an_excluded_session_is_not_published",
@@ -184,6 +178,7 @@ UNTOUCHED = {
     "mem mark reviewed": _MARK,
     "mem prune": "only explains what replaced it",
     "mem recovery prune": "deletes expired recovery copies, which are ringleader's own",
+    "session mark cleaned": "writes the date a project was looked through",
     "session whoami": "reads the environment",
     "shell init": "prints a shell function",
     "start": "starts a new session",
@@ -205,42 +200,13 @@ UNTOUCHED = {
     "usage subscription": _PROVIDER,
     "usage token": _PROVIDER,
 }
-# which of them reach an ordinary session here, so the list above is known to bite
-REACHES = {
-    "session search canary",
-    "session search canary --archived",
-    "overview --sessions --all",
-    "overview --archived",
-    "triage --json",
-    "harvests",
-    "session refresh",
-    "session enrich",
-    "session name",
-    "overview",
-    "triage",
-    "prune --delete",
-    "roundup --yes",
-    "inbox --json --scan",
-    "usage local --all --json",
-    "usage export",
-    "data tokens --all",
-    "analyze --all --label none --json",
-    "workspace retarget",
-    "workspace move",
-    "data export",
-    "session archive",
-    "session delete",
-    "session complete",
-    "session relocate",
-    "session fork",
-    "session convert",
-    "session handoff",
-    "analyze session",
-    "session resume",
-    "session unarchive",
-    "session sweep",
-    "resume",
-    "usage local --all --archived --json",
+# every other command line reaches the session when no list is set
+SILENT = {
+    ("doctor",): "reports on the setup",
+    ("data", "exclusions", "--json"): "tells only of sessions on the list",
+    ("usage", "daily", "--source", "codex", "exclusive", "{cwd}"): "needs Slimetrail",
+    ("session", "lineage", "{id}"): "gives the recorded IDs of forks",
+    ("resume", "{filed}"): "asks to take the session out of the archive first",
 }
 
 
@@ -284,15 +250,18 @@ def _stubbed(monkeypatch, tmp_path):
     monkeypatch.setattr("ringleader.models.proc.run_model_process", ask)
     for name in ("execv", "execve", "execvp", "execvpe"):
         monkeypatch.setattr(os, name, launch)
-    stubs = tmp_path / "bin"
-    stubs.mkdir()
-    for name in ("claude", "codex", "cursor-agent", "droid", "pi"):
-        (stubs / name).write_text("#!/bin/sh\necho 1.0.0\n")
-        (stubs / name).chmod(0o755)
-    monkeypatch.setenv("PATH", f"{stubs}:/usr/bin:/bin")
-    world.set_config(ai="claude", cleanup_delete=True)
+    world.install_stub_agents(tmp_path / "bin", monkeypatch)
+    world.set_config(ai="claude", cleanup_delete=True, archive_delete_after="30d")
     world.set_presence()
     return given
+
+
+def _rows():
+    """What the registry holds about each session to exclude."""
+    reg = registry.load_registry(paths.default_registry())
+    ids = {session_id(a, kind) for a in AGENTS for kind in ("hidden", "filed")}
+    named = ("threads", "archived", "deleted")
+    return {(n, r["sessionId"]): r for n in named for r in reg[n] if r["sessionId"] in ids}
 
 
 def _state(folders):
@@ -326,7 +295,7 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
     live = [d for d in sorted(tmp_path.iterdir()) if d.is_dir() and d.name != "bin"]
     for folder in live:
         shutil.copytree(folder, tmp_path / "pristine" / folder.name, symlinks=True)
-    start = _state(live)
+    start, rows = _state(live), _rows()
     reached, refused = {}, set()
     for argv in [*BULK, *ON_ONE]:
         for agent in AGENTS if argv in ON_ONE else AGENTS[:1]:
@@ -360,9 +329,10 @@ def _reaching(capsys, monkeypatch, tmp_path, store, *, first_agent_only=False):
             touched |= {trace for trace in traces if any(trace in text for text in given)}
             if isinstance(result, tuple):
                 touched |= {f"shown {text}" for text in private if text in "".join(result[1:])}
+            now = _rows()
+            touched |= {f"row {key}" for key in rows.keys() | now if rows.get(key) != now.get(key)}
             if touched:
-                name = " ".join(part for part in argv if "{" not in part)
-                reached.setdefault(name, set()).update(touched)
+                reached.setdefault(argv, set()).update(touched)
                 if first_agent_only:
                     break
     assert refused == set()
@@ -399,6 +369,8 @@ def _known(capsys, tmp_path):
     def finish(reg):
         for row in reg["threads"]:
             row["finishOnExit"] = row["sessionId"] in {session_id(a, "hidden") for a in AGENTS}
+        for row in reg["archived"]:
+            row["archivedAt"] = "2026-01-01T00:00:00+00:00"
 
     registry.mutate_registry(paths.default_registry(), finish)
     assert rl(capsys, "analyze", "--all", "--archived", "--label", "none")[0] == 0
@@ -417,16 +389,14 @@ def test_every_command_is_tried_on_an_excluded_session_or_says_why_not():
     assert all(hasattr(test_exclusions_by_command, name) for name in ELSEWHERE.values())
 
 
-def test_the_command_list_reaches_sessions_that_are_not_excluded(
+def test_every_command_line_reaches_a_session_that_is_not_excluded(
     store, tmp_path, capsys, monkeypatch
 ):
     _known(capsys, tmp_path)
 
     reached = _reaching(capsys, monkeypatch, tmp_path, store, first_agent_only=True)
 
-    assert {
-        wanted for wanted in REACHES if not any(name.startswith(wanted) for name in reached)
-    } == set()
+    assert {argv for argv in [*BULK, *ON_ONE] if argv not in reached} == SILENT.keys()
 
 
 @pytest.mark.parametrize("by", ["id", "path"])

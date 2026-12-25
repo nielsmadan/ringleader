@@ -254,6 +254,15 @@ def _script():
     return _scripts[0]
 
 
+def install_stub_agents(folder, monkeypatch):
+    """Agent programs that only give a version, and no others, whatever this machine has."""
+    folder.mkdir()
+    for name in ("claude", "codex", "cursor-agent", "droid", "pi"):
+        (folder / name).write_text("#!/bin/sh\necho 1.0.0\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+
+
 def set_config(**values):
     target = paths.config_path()
     target.parent.mkdir(parents=True, exist_ok=True)

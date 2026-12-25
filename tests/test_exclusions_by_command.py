@@ -32,8 +32,9 @@ from test_publish_worktree import world as repository  # noqa: F401 -- a fixture
 from test_rl_mem import _guard, pinned_codex_cli  # noqa: F401 -- a fixture
 
 
-def _asked(monkeypatch):
+def _asked(monkeypatch, tmp_path):
     """What each model call would have been given."""
+    world.install_stub_agents(tmp_path / "bin", monkeypatch)
     prompts = []
 
     def ask(_argv, *, stdin_text, **_options):
@@ -209,7 +210,7 @@ def test_the_codex_memory_of_an_excluded_session_is_left_alone(
     assert refs.keys() == {KEY, KEPT}
     notes = tmp_path / "notes.md"
     notes.write_text("# Notes\n")
-    prompts = _asked(monkeypatch)
+    prompts = _asked(monkeypatch, tmp_path)
     rl(capsys, "mem", "harvest", refs[KEY].memory_id, "--dry-run")
     assert "source text" in "".join(prompts)
     prompts.clear()
@@ -371,7 +372,7 @@ def test_an_index_built_before_the_exclusion_gives_nothing_away(
     assert rl(capsys, "analyze", "--all", "--label", "none")[0] == 0
     if excluded:
         world.exclude(tmp_path, sessions=[("claude-code", sid)])
-    prompts = _asked(monkeypatch)
+    prompts = _asked(monkeypatch, tmp_path)
 
     rl(capsys, "analyze", "--all", "--no-refresh", "--label", "all")
     code, _out, err = rl(capsys, "analyze", "session", sid, "--no-refresh", "--label", "none")
@@ -569,7 +570,7 @@ def test_the_memory_of_a_thread_in_an_excluded_folder_is_left_alone(
     assert rl(capsys, "mem", "harvest", ids[KEY], "--from-file", str(notes))[0] == 0
     if excluded:
         world.exclude(tmp_path, folders=[day])
-    prompts = _asked(monkeypatch)
+    prompts = _asked(monkeypatch, tmp_path)
 
     with world.opened_files() as opened:
         seen = _threads(capsys, "overview"), _threads(capsys, "overview", "--no-scan")
@@ -667,3 +668,36 @@ def test_an_excluded_session_does_not_wait_for_a_decision(argv, by, tmp_path, ca
 
     ids = [session_id("claude-code", name)[:8] in out for name in ("hidden", "open")]
     assert ids == [by is None, True]
+
+
+def test_a_project_with_only_excluded_sessions_is_not_handed_over(tmp_path, capsys, monkeypatch):
+    world.install_stub_agents(tmp_path / "bin", monkeypatch)
+    project = tmp_path / "project"
+    project.mkdir()
+    add("codex", "hidden", cwd=str(project))
+    rl(capsys, "session", "refresh")
+    argv = ("handoff", "triage", "--project", str(project), "--agent", "claude", "--dry-run")
+    assert rl(capsys, *argv)[0] == 0
+    world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
+
+    code, _out, err = rl(capsys, *argv)
+
+    assert code == 1
+    assert "are waiting for triage" in err
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+@pytest.mark.parametrize(("mark", "undo"), [("keep", "unkeep"), ("snooze", "wake")])
+def test_a_mark_on_an_excluded_session_stays(mark, undo, excluded, tmp_path, capsys):
+    add("codex", "s")
+    rl(capsys, "session", "refresh")
+    who = f"codex:{session_id('codex', 's')}"
+    assert rl(capsys, "session", mark, who)[0] == 0
+    marked = registry.load_registry(paths.default_registry())["threads"]
+    if excluded:
+        world.exclude(tmp_path, sessions=[("codex", session_id("codex", "s"))])
+
+    code = rl(capsys, "session", undo, who)[0]
+
+    now = registry.load_registry(paths.default_registry())["threads"]
+    assert (code != 0, now == marked) == (excluded, excluded)
