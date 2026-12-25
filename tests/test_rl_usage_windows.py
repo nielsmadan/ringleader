@@ -121,18 +121,21 @@ def test_claude_windows_render_beside_codex(monkeypatch, capsys):
     monkeypatch.setattr(usage_cmd, "_now", lambda: NOW)
     monkeypatch.setattr(
         usage_cmd,
-        "collect_claude_windows",
-        lambda: [
-            WindowSnapshot(
-                source="claude",
-                timestamp="2026-08-22T11:59:00+00:00",
-                plan_type=None,
-                window="5h",
-                window_minutes=300,
-                used_percent=23.5,
-                resets_at="2026-08-22T13:00:00+00:00",
-            )
-        ],
+        "collect_claude_windows_report",
+        lambda: (
+            [
+                WindowSnapshot(
+                    source="claude",
+                    timestamp="2026-08-22T11:59:00+00:00",
+                    plan_type=None,
+                    window="5h",
+                    window_minutes=300,
+                    used_percent=23.5,
+                    resets_at="2026-08-22T13:00:00+00:00",
+                )
+            ],
+            None,
+        ),
     )
 
     rc = usage_cmd.cmd_usage(["windows", "--json"])
@@ -145,7 +148,7 @@ def test_claude_windows_render_beside_codex(monkeypatch, capsys):
 
 def test_claude_absent_points_at_the_installer(monkeypatch, capsys):
     monkeypatch.setattr(usage_cmd, "collect_windows", list)
-    monkeypatch.setattr(usage_cmd, "collect_claude_windows", list)
+    monkeypatch.setattr(usage_cmd, "collect_claude_windows_report", lambda: ([], None))
 
     usage_cmd.cmd_usage(["windows"])
 
@@ -156,18 +159,21 @@ def test_expired_claude_window_is_not_shown_as_current(monkeypatch, capsys):
     monkeypatch.setattr(usage_cmd, "collect_windows", list)
     monkeypatch.setattr(
         usage_cmd,
-        "collect_claude_windows",
-        lambda: [
-            WindowSnapshot(
-                source="claude",
-                timestamp="2026-06-05T20:59:00+00:00",
-                plan_type=None,
-                window="5h",
-                window_minutes=300,
-                used_percent=1.0,
-                resets_at="2026-06-06T01:57:00+00:00",
-            )
-        ],
+        "collect_claude_windows_report",
+        lambda: (
+            [
+                WindowSnapshot(
+                    source="claude",
+                    timestamp="2026-06-05T20:59:00+00:00",
+                    plan_type=None,
+                    window="5h",
+                    window_minutes=300,
+                    used_percent=1.0,
+                    resets_at="2026-06-06T01:57:00+00:00",
+                )
+            ],
+            None,
+        ),
     )
 
     usage_cmd.cmd_usage(["windows"])

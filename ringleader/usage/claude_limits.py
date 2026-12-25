@@ -98,7 +98,11 @@ def read_windows_report(
         for window in windows
         if window.used_percent is not None and window.resets_at is not None
     ]
-    return out, None
+    bad = [_WINDOWS[w.key][0] for w in windows if w.used_percent is None or w.resets_at is None]
+    if not bad:
+        return out, None
+    noun = "window has" if len(bad) == 1 else "windows have"
+    return out, f"{', '.join(bad)} {noun} an invalid figure."
 
 
 def read_windows(

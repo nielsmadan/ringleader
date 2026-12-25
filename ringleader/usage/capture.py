@@ -58,9 +58,9 @@ def read_capture_json(path: Path, *, follow_symlinks: bool = False) -> dict[str,
     if not encoded.strip():
         raise CaptureError("The capture file is empty.")
     try:
-        parsed = json.loads(encoded)
+        parsed = json.loads(encoded.decode("utf-8", errors="replace"))
         return object_dict(parsed)
-    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise CaptureError("The capture file is not valid JSON.") from exc
 
 

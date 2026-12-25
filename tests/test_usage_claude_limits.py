@@ -241,3 +241,19 @@ def test_symlink_to_regular_claude_capture_still_works(tmp_path):
     assert captured == datetime.fromtimestamp(CAPTURED, UTC).isoformat()
     assert len(windows) == 2
     assert len(read_windows(link, NOW)) == 2
+
+
+def test_invalid_utf8_in_claude_capture_is_tolerated(tmp_path):
+    p = tmp_path / "claude-limits.json"
+    payload = json.dumps({**_capture(), "note": "PLACEHOLDER"}).encode("utf-8")
+    p.write_bytes(payload.replace(b"PLACEHOLDER", b"\xff\xfe"))
+    captured, windows = read_capture(p, NOW)
+    assert captured == datetime.fromtimestamp(CAPTURED, UTC).isoformat()
+    assert len(windows) == 2
+
+
+def test_all_damaged_windows_in_readable_capture_report_error(tmp_path):
+    p = _write(tmp_path, _capture(five=-5.0, seven=float("nan")))
+    windows, error = read_windows_report(p, NOW)
+    assert windows == []
+    assert error is not None and "5h" in error and "weekly" in error

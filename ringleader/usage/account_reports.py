@@ -37,6 +37,7 @@ from .remote_types import (
     InvalidPayload,
     JsonGet,
     ProviderResult,
+    QuotaWindow,
     ReportData,
     ReportKind,
     ReportMode,
@@ -162,6 +163,17 @@ def _cached(run: _Run, query: AccountQuery) -> ProviderResult:
 # Claude: the status-line capture is the report
 
 
+def _partial_window_diagnostic(windows: tuple[QuotaWindow, ...]) -> Diagnostic | None:
+    bad = [w.label for w in windows if w.used_percent is None or w.resets_at is None]
+    if not bad:
+        return None
+    noun = "window has" if len(bad) == 1 else "windows have"
+    return Diagnostic(
+        "capture_partial",
+        f"{', '.join(bad)} {noun} an invalid figure; showing unknown where unreadable.",
+    )
+
+
 def _claude(run: _Run) -> ProviderResult:
     now = run.clock()
     if run.account.capture is None:
@@ -193,6 +205,7 @@ def _claude(run: _Run) -> ProviderResult:
         _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
         cached=True,
         stale=age > claude_limits.DEFAULT_TTL_SECONDS,
+        diagnostic=_partial_window_diagnostic(windows),
     )
 
 
@@ -224,6 +237,7 @@ def _antigravity_capture(
             _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
             cached=True,
             stale=age > antigravity_limits.DEFAULT_TTL_SECONDS,
+            diagnostic=_partial_window_diagnostic(windows),
         ),
         None,
     )

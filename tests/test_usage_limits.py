@@ -516,3 +516,68 @@ def test_plain_error_never_leaks_capture_contents(capsys, monkeypatch):
     code, out, err = _run(capsys, "windows")
     assert code == 0
     assert secret_marker not in out and secret_marker not in err
+
+
+def test_damaged_window_figures_reported_in_windows_limits_and_subscription(capsys, monkeypatch):
+    from ringleader.commands import usage as usage_cmd
+
+    monkeypatch.setattr(usage_cmd, "_now", lambda: NOW)
+    _fleet(capsys, monkeypatch)
+    # All windows damaged in a readable capture: windows must not say "no windows captured yet"
+    (state_dir() / "claude-limits.json").write_text(
+        json.dumps(
+            {
+                "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
+                "rate_limits": {
+                    "five_hour": {"used_percentage": -5, "resets_at": int(RESET.timestamp())},
+                    "seven_day": {
+                        "used_percentage": float("nan"),
+                        "resets_at": int(RESET.timestamp()),
+                    },
+                },
+            }
+        )
+    )
+    code, out, _ = _run(capsys, "windows")
+    assert code == 0
+    assert "no windows captured yet" not in out
+    assert "5h, weekly windows have an invalid figure." in out
+
+    code, out, _ = _run(capsys, "windows", "--json")
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["claude"] == {}
+    assert "5h, weekly" in payload["claude_error"]
+
+    # One bad window + one good window: show the good one and name the bad one
+    (state_dir() / "claude-limits.json").write_text(
+        json.dumps(
+            {
+                "captured_at": int((NOW - timedelta(seconds=30)).timestamp()),
+                "rate_limits": {
+                    "five_hour": {"used_percentage": -5, "resets_at": int(RESET.timestamp())},
+                    "seven_day": {"used_percentage": 64, "resets_at": int(RESET.timestamp())},
+                },
+            }
+        )
+    )
+    code, out, _ = _run(capsys, "windows")
+    assert code == 0
+    assert "64.0% used" in out
+    assert "5h window has an invalid figure." in out
+
+    code, out, _ = _run(capsys, "windows", "--json")
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["claude"]["weekly"]["used_percent"] == 64.0
+    assert "5h" in payload["claude_error"]
+
+    limits_doc = _limits(capsys)
+    assert limits_doc["results"][0]["diagnostic"]["code"] == "capture_partial"
+    assert "5-hour" in limits_doc["results"][0]["diagnostic"]["message"]
+
+    code, out, _ = _run(capsys, "subscription", "--json", f"--account={_claude_id()}", "--cached")
+    assert code == 0
+    sub_doc = json.loads(out)
+    assert sub_doc["results"][0]["diagnostic"]["code"] == "capture_partial"
+    assert "5-hour" in sub_doc["results"][0]["diagnostic"]["message"]

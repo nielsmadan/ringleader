@@ -312,12 +312,10 @@ def collect_windows() -> list[WindowSnapshot]:
 
 
 def collect_claude_windows() -> list[WindowSnapshot]:
-    from ..usage import claude_limits  # noqa: PLC0415
-
-    return claude_limits.read_windows(claude_limits.default_capture_path(), _now())
+    return collect_claude_windows_report()[0]
 
 
-def _collect_claude_windows_report() -> tuple[list[WindowSnapshot], str | None]:
+def collect_claude_windows_report() -> tuple[list[WindowSnapshot], str | None]:
     from ..usage import claude_limits  # noqa: PLC0415
 
     return claude_limits.read_windows_report(claude_limits.default_capture_path(), _now())
@@ -383,8 +381,7 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
 
     now = _now()
     latest, current, expired = _partition_windows(collect_windows(), now)
-    claude_windows = collect_claude_windows()
-    claude_error = _collect_claude_windows_report()[1] if not claude_windows else None
+    claude_windows, claude_error = collect_claude_windows_report()
     claude_latest, claude_current, claude_expired = _partition_windows(claude_windows, now)
     extra_codex = [h for h in _configured_homes() if h.source == "codex"]
     extra_windows = [
@@ -425,10 +422,13 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
         print()
         _print_codex_windows(e_latest, e_current, e_expired, label=label)
     print()
-    if claude_error is not None:
-        print(f"claude: {claude_error}")
-    elif not claude_latest:
-        print("claude: no windows captured yet — run `rl install statusline` to start capturing")
+    if not claude_latest:
+        if claude_error is not None:
+            print(f"claude: {claude_error}")
+        else:
+            print(
+                "claude: no windows captured yet — run `rl install statusline` to start capturing"
+            )
     else:
         print("claude subscription windows")
         for kind in ("5h", "weekly"):
@@ -442,6 +442,8 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
             old = claude_expired.get(kind)
             if old is not None:
                 print(f"  {kind:<7} no current snapshot (last one expired {old.resets_at[:16]})")
+        if claude_error is not None:
+            print(f"  {claude_error}")
     return 0
 
 

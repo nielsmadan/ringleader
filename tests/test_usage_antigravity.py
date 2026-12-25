@@ -298,3 +298,12 @@ def test_antigravity_damaged_window_keeps_sibling_window():
     by_key = {w.key: w for w in windows}
     assert by_key["gemini-weekly"].used_percent is None
     assert by_key["3p-weekly"].used_percent == 10.0
+
+
+def test_invalid_utf8_in_antigravity_capture_is_tolerated(tmp_path):
+    p = tmp_path / "antigravity-limits.json"
+    payload = json.dumps({**capture_body(), "note": "PLACEHOLDER"}).encode("utf-8")
+    p.write_bytes(payload.replace(b"PLACEHOLDER", b"\xff\xfe"))
+    captured, windows = read_capture(p, NOW)
+    assert captured == (NOW - timedelta(seconds=30)).isoformat()
+    assert len(windows) == 2
