@@ -113,12 +113,24 @@ def _render_read(doc: dict[str, Any]) -> str:
     elif companions:
         noun = "file" if companions == 1 else "files"
         lines.append(f"[{companions} companion {noun} not shown]")
+    left_out_items = doc["leftOutItems"]
+    if left_out_items is None:
+        lines.append("[unshown items could not be counted]")
+    elif left_out_items:
+        noun = "item" if left_out_items == 1 else "items"
+        lines.append(f"[{left_out_items} unshown {noun} not shown]")
     tools = doc["omittedToolItems"]
     if tools is None:
         lines.append("[tool calls and output could not be counted]")
     elif tools:
         noun = "item" if tools == 1 else "items"
         lines.append(f"[{tools} tool call/output {noun} not shown]")
+    thinking = doc["omittedThinkingItems"]
+    if thinking is None:
+        lines.append("[thinking/reasoning blocks could not be counted]")
+    elif thinking:
+        noun = "block" if thinking == 1 else "blocks"
+        lines.append(f"[{thinking} thinking/reasoning {noun} not shown]")
     header = "\n".join(lines)
     return f"{header}\n\n{doc['untrustedText']}"
 

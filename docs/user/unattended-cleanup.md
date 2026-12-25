@@ -41,7 +41,7 @@ rl cleanup apply  --sessions mine.json --json                 # archive, and rep
 `list` gives the oldest sessions first, 20 at a time (`--limit`). `read` leaves out injected
 instructions (such as Codex's `AGENTS.md` block, environment context, and skills, and Claude
 Code's `isMeta` rows without `origin`) so the `--max-chars` space goes to the conversation, and says how much it
-left out and how many companion files it did not show. It renders the conversation's text only: tool calls and their output are not shown (and are not counted in `leftOutChars`), and `read` reports their count. It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
+left out and how many companion files it did not show. It renders the conversation's text only: tool calls, their output, and the agent's thinking/reasoning are not shown (and are not counted in `leftOutChars`), and `read` reports their counts separately (`omittedToolItems` and `omittedThinkingItems`). Any other unshown row or block (including unknown kinds, unreadable lines, summaries, images, and `queued_command` attachments) is counted in `leftOutItems` (or `null` for agents without a fixed empty-row list, such as Droid and Cursor). It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
 re-judge a session whose current content already has the outcome `nothing`, `worthless` or `unfinished`;
 `harvested` stays final. `record` takes one of four outcomes:
 
@@ -79,7 +79,7 @@ Deleting is off. `apply` then lists what it would delete as `would_delete` and l
 With `rl config set cleanup.delete on`, a session is deleted only when all of this holds:
 
 - its recorded outcome is `worthless`, for the content now on disk
-- the last `read` of that content showed all conversation text (`leftOutChars` is `0`; tool calls and output are not shown by `read`)
+- the last `read` of that content showed all conversation text (`leftOutChars` is `0` and `leftOutItems` is `0`; tool calls/output and agent thinking/reasoning are not shown by `read`)
 - it has no companion files with content (or unreadable companion folders)
 - it is within the default limits of `rl prune`: older than 7 days, under 12 messages, and has a known integer `messageCount`
 - it is outside every folder in `cleanup.never_delete`

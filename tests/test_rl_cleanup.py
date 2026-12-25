@@ -1378,9 +1378,457 @@ def test_read_reports_null_omitted_tool_items_when_unreadable(tmp_path, capsys, 
 
     monkeypatch.setattr(cleanup, "open_text", broken_open)
     code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
-    assert code == 0 and doc["omittedToolItems"] is None
+    assert code == 0 and doc["omittedToolItems"] is None and doc["leftOutItems"] is None
     code, out, _err = rl(capsys, "cleanup", "read", name, "--sessions", listed)
     assert code == 0 and "tool calls and output could not be counted" in out
+
+
+def test_droid_session_has_null_left_out_items_and_refuses_worthless(tmp_path, capsys):
+    path = add("droid", "no_list")
+    side = path.with_suffix(".settings.json")
+    if side.exists():
+        side.unlink()
+    listed = allow(tmp_path, _ref("droid", "no_list"))
+    name = _name("droid", "no_list")
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0 and doc["leftOutItems"] is None
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        name,
+        "--sessions",
+        listed,
+        "--outcome",
+        "worthless",
+        "--if-fingerprint",
+        doc["fingerprint"],
+    )
+    assert code == 1 and "unshown items" in err["message"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "codex_compacted",
+        "codex_agent_message",
+        "codex_developer",
+        "codex_web_search_call",
+        "codex_local_shell_call",
+        "claude_queued_command",
+        "claude_system",
+        "claude_summary",
+        "claude_thinking",
+        "claude_image",
+        "pi_custom_message",
+        "pi_compaction",
+        "pi_branch_summary",
+        "pi_bash_execution",
+        "pi_other_role",
+        "torn_json_line",
+    ],
+)
+def test_unshown_row_and_block_cases(case, tmp_path, capsys):
+    if case.startswith("codex_") or case == "torn_json_line":
+        agent = "codex"
+        sid = session_id(agent, case)
+        path = (
+            Path(os.environ["CODEX_SESSIONS_DIR"])
+            / "2026"
+            / "09"
+            / "01"
+            / f"rollout-2026-09-01T10-00-00-{sid}.jsonl"
+        )
+        base = [
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": sid,
+                        "cwd": "/work/app",
+                        "timestamp": "2026-09-01T10:00:00Z",
+                        "source": "cli",
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "hello"}],
+                    },
+                }
+            ),
+        ]
+        extra = {
+            "codex_compacted": json.dumps({"type": "compacted", "message": "secret summary"}),
+            "codex_agent_message": json.dumps(
+                {
+                    "type": "event_msg",
+                    "payload": {"type": "agent_message", "message": "subagent report"},
+                }
+            ),
+            "codex_developer": json.dumps(
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "text", "text": "dev note"}],
+                    },
+                }
+            ),
+            "codex_web_search_call": json.dumps(
+                {
+                    "type": "response_item",
+                    "payload": {"type": "web_search_call", "action": {"query": "x"}},
+                }
+            ),
+            "codex_local_shell_call": json.dumps(
+                {
+                    "type": "response_item",
+                    "payload": {"type": "local_shell_call", "action": {"command": ["ls"]}},
+                }
+            ),
+            "torn_json_line": "{not valid json",
+        }[case]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join([*base, extra]) + "\n")
+    elif case.startswith("claude_"):
+        agent = "claude-code"
+        sid = session_id(agent, case)
+        path = Path(os.environ["SESSION_TRACKER_PROJECTS_DIR"]) / "-work-app" / f"{sid}.jsonl"
+        base = [
+            json.dumps(
+                {
+                    "sessionId": sid,
+                    "cwd": "/work/app",
+                    "timestamp": "2026-09-01T10:00:00Z",
+                    "type": "user",
+                    "uuid": "u1",
+                    "message": {"role": "user", "content": "hello"},
+                }
+            ),
+        ]
+        extra = {
+            "claude_queued_command": json.dumps(
+                {
+                    "type": "attachment",
+                    "attachment": {"type": "queued_command", "prompt": "queued user input"},
+                }
+            ),
+            "claude_system": json.dumps({"type": "system", "content": "system notice"}),
+            "claude_summary": json.dumps({"type": "summary", "summary": "session summary"}),
+            "claude_thinking": json.dumps(
+                {
+                    "sessionId": sid,
+                    "cwd": "/work/app",
+                    "timestamp": "2026-09-01T10:00:01Z",
+                    "type": "assistant",
+                    "uuid": "a1",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "thinking", "thinking": "hmm"}],
+                    },
+                }
+            ),
+            "claude_image": json.dumps(
+                {
+                    "sessionId": sid,
+                    "cwd": "/work/app",
+                    "timestamp": "2026-09-01T10:00:01Z",
+                    "type": "user",
+                    "uuid": "u2",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "image", "source": {"type": "base64", "data": "abc"}}],
+                    },
+                }
+            ),
+        }[case]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join([*base, extra]) + "\n")
+    else:
+        agent = "pi"
+        sid = session_id(agent, case)
+        path = (
+            Path(os.environ["PI_SESSIONS_DIR"])
+            / "-work-app"
+            / f"2026-09-01T10-00-00-000Z_{sid}.jsonl"
+        )
+        base = [
+            json.dumps(
+                {
+                    "type": "session",
+                    "id": sid,
+                    "timestamp": "2026-09-01T10:00:00Z",
+                    "cwd": "/work/app",
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "message",
+                    "id": "m1",
+                    "timestamp": "2026-09-01T10:00:01Z",
+                    "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+                }
+            ),
+        ]
+        extra = {
+            "pi_custom_message": json.dumps({"type": "custom_message", "content": "custom"}),
+            "pi_compaction": json.dumps({"type": "compaction", "summary": "compacted"}),
+            "pi_branch_summary": json.dumps({"type": "branch_summary", "summary": "branch"}),
+            "pi_bash_execution": json.dumps(
+                {
+                    "type": "message",
+                    "id": "m2",
+                    "timestamp": "2026-09-01T10:00:02Z",
+                    "message": {"role": "bashExecution", "command": "ls", "output": "a"},
+                }
+            ),
+            "pi_other_role": json.dumps(
+                {
+                    "type": "message",
+                    "id": "m2",
+                    "timestamp": "2026-09-01T10:00:02Z",
+                    "message": {"role": "custom", "content": [{"type": "text", "text": "other"}]},
+                }
+            ),
+        }[case]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join([*base, extra]) + "\n")
+
+    world.age(path, 30)
+    listed = allow(tmp_path, (agent, sid))
+    name = f"{agent}:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0
+
+    if case in ("codex_web_search_call", "codex_local_shell_call", "pi_bash_execution"):
+        assert doc["leftOutItems"] == 0 and doc["omittedToolItems"] == 1
+        code, out, _err = rl(capsys, "cleanup", "read", name, "--sessions", listed)
+        assert code == 0 and "[1 tool call/output item not shown]" in out
+        assert (
+            rl_json(
+                capsys,
+                "cleanup",
+                "record",
+                name,
+                "--sessions",
+                listed,
+                "--outcome",
+                "worthless",
+                "--if-fingerprint",
+                doc["fingerprint"],
+            )[0]
+            == 0
+        )
+    elif case == "claude_thinking":
+        assert doc["leftOutItems"] == 0 and doc["omittedThinkingItems"] == 1
+        code, out, _err = rl(capsys, "cleanup", "read", name, "--sessions", listed)
+        assert code == 0 and "[1 thinking/reasoning block not shown]" in out
+        assert (
+            rl_json(
+                capsys,
+                "cleanup",
+                "record",
+                name,
+                "--sessions",
+                listed,
+                "--outcome",
+                "worthless",
+                "--if-fingerprint",
+                doc["fingerprint"],
+            )[0]
+            == 0
+        )
+    else:
+        assert doc["leftOutItems"] >= 1
+        code, err = rl_json(
+            capsys,
+            "cleanup",
+            "record",
+            name,
+            "--sessions",
+            listed,
+            "--outcome",
+            "worthless",
+            "--if-fingerprint",
+            doc["fingerprint"],
+        )
+        assert code == 1 and "unshown items" in err["message"]
+
+
+def test_next_step_guards_for_worthless(tmp_path, capsys):
+    path = add("codex", "guards")
+    listed = allow(tmp_path, _ref("codex", "guards"))
+    name = _name("codex", "guards")
+    assert _record(capsys, listed, name, "worthless")[0] == 0
+    row = registry.find_session(_reg(), name)
+    policy = cleanup.Policy(delete=True, quiet=cleanup.load_policy().quiet, never_delete=())
+    now_iso = world.NOW.isoformat()
+
+    assert cleanup.next_step(row, policy, now_iso) == "delete"
+    assert cleanup.next_step({**row, "messageCount": 12}, policy, now_iso) == "archive"
+    no_read = {**row, "cleanup": {k: v for k, v in row["cleanup"].items() if k != "read"}}
+    assert cleanup.next_step(no_read, policy, now_iso) == "archive"
+    bad_fp = {
+        **row,
+        "cleanup": {**row["cleanup"], "read": {**row["cleanup"]["read"], "fingerprint": "wrong"}},
+    }
+    assert cleanup.next_step(bad_fp, policy, now_iso) == "archive"
+    bad_chars = {
+        **row,
+        "cleanup": {**row["cleanup"], "read": {**row["cleanup"]["read"], "leftOutChars": 5}},
+    }
+    assert cleanup.next_step(bad_chars, policy, now_iso) == "archive"
+    bad_items = {
+        **row,
+        "cleanup": {**row["cleanup"], "read": {**row["cleanup"]["read"], "leftOutItems": 1}},
+    }
+    assert cleanup.next_step(bad_items, policy, now_iso) == "archive"
+    null_items = {
+        **row,
+        "cleanup": {**row["cleanup"], "read": {**row["cleanup"]["read"], "leftOutItems": None}},
+    }
+    assert cleanup.next_step(null_items, policy, now_iso) == "archive"
+    assert path.exists()
+
+
+def test_record_refuses_worthless_when_read_was_for_older_fingerprint(tmp_path, capsys):
+    path = add("codex", "stale_read")
+    listed = allow(tmp_path, _ref("codex", "stale_read"))
+    name = _name("codex", "stale_read")
+    code, first = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0
+
+    _append(path)
+    world.age(path, 30)
+    work = _worklist(capsys, listed)
+    new_fp = work["items"][0]["fingerprint"]
+    assert new_fp != first["fingerprint"]
+
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        name,
+        "--sessions",
+        listed,
+        "--outcome",
+        "worthless",
+        "--if-fingerprint",
+        new_fp,
+    )
+    assert code == 1 and "must be read" in err["message"]
+
+
+def test_symlinked_companion_file_refuses_worthless_and_archives(tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    external = tmp_path / "external.jsonl"
+    external.write_text('{"role": "assistant", "content": "hi"}\n')
+    path = add("pi", "linked_file")
+    runs_dir = path.with_suffix("") / "runs"
+    runs_dir.mkdir(parents=True)
+    link = runs_dir / "sub.jsonl"
+    link.symlink_to(external)
+    old = path.stat().st_mtime
+    for target in (runs_dir, path.with_suffix("")):
+        os.utime(target, (old, old))
+    os.utime(link, (old, old), follow_symlinks=False)
+    listed = allow(tmp_path, _ref("pi", "linked_file"))
+    name = _name("pi", "linked_file")
+
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0 and doc["companionFiles"] == 1
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        name,
+        "--sessions",
+        listed,
+        "--outcome",
+        "worthless",
+        "--if-fingerprint",
+        doc["fingerprint"],
+    )
+    assert code == 1 and "companion" in err["message"]
+
+    link.unlink()
+    os.utime(runs_dir, (old, old))
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0
+    assert (
+        rl_json(
+            capsys,
+            "cleanup",
+            "record",
+            name,
+            "--sessions",
+            listed,
+            "--outcome",
+            "worthless",
+            "--if-fingerprint",
+            doc["fingerprint"],
+        )[0]
+        == 0
+    )
+
+    link.symlink_to(external)
+    os.utime(runs_dir, (old, old))
+    os.utime(link, (old, old), follow_symlinks=False)
+    assert _result(capsys, listed) == ("archived", None)
+    assert _reg()["deleted"] == []
+
+
+def test_last_look_catches_companion_or_switch_off_in_hide_from_picker(
+    tmp_path, capsys, monkeypatch
+):
+    world.set_config(cleanup_delete=True)
+    path = add("pi", "last_look_sub")
+    listed = allow(tmp_path, _ref("pi", "last_look_sub"))
+    name = _name("pi", "last_look_sub")
+    assert _record(capsys, listed, name, "worthless")[0] == 0
+
+    shown = []
+    real_hide = scanner.hide_from_picker
+
+    def add_companion_in_hide(thread):
+        run_file = path.with_suffix("") / "runs" / "sub.jsonl"
+        run_file.parent.mkdir(parents=True, exist_ok=True)
+        run_file.write_text('{"role": "assistant", "content": "hi"}\n')
+        old = path.stat().st_mtime
+        for target in (run_file, run_file.parent, path.with_suffix("")):
+            os.utime(target, (old, old))
+        return real_hide(thread)
+
+    monkeypatch.setattr(scanner, "hide_from_picker", add_companion_in_hide)
+    monkeypatch.setattr(scanner, "show_in_picker", lambda _thread, file: shown.append(file))
+
+    assert _result(capsys, listed) == ("skipped", "changed")
+    assert path.exists() and (path.with_suffix("") / "runs" / "sub.jsonl").exists()
+    assert _reg()["deleted"] == []
+
+    monkeypatch.setattr(scanner, "hide_from_picker", real_hide)
+    assert _result(capsys, listed) == ("archived", None)
+    assert _reg()["deleted"] == []
+
+    # Switch turned off after guard, before last look.
+    path2 = add("codex", "last_look_switch")
+    listed2 = allow(tmp_path, _ref("codex", "last_look_switch"))
+    name2 = _name("codex", "last_look_switch")
+    assert _record(capsys, listed2, name2, "worthless")[0] == 0
+
+    def flip_switch_in_hide(thread):
+        world.set_config(cleanup_delete=False)
+        return real_hide(thread)
+
+    monkeypatch.setattr(scanner, "hide_from_picker", flip_switch_in_hide)
+    assert _result(capsys, listed2) == ("would_delete", None)
+    assert path2.exists() and _reg()["deleted"] == []
 
 
 def test_symlinked_companion_folder_refuses_worthless_and_archives(tmp_path, capsys):
@@ -1490,6 +1938,7 @@ def test_unknown_message_count_refuses_worthless_and_never_deletes(
             "read": {
                 "fingerprint": doc["fingerprint"],
                 "leftOutChars": 0,
+                "leftOutItems": 0,
                 "readAt": world.NOW.isoformat(),
             },
         }

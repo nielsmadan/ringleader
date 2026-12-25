@@ -240,11 +240,152 @@ def _known_message_count(thread: Mapping[str, Any]) -> int | None:
     return count if type(count) is int else None
 
 
-def _omitted_tool_items(thread: Mapping[str, Any]) -> int | None:
+_CLAUDE_EMPTY_TYPES: Final = frozenset(
+    {
+        "progress",
+        "last-prompt",
+        "permission-mode",
+        "mode",
+        "ai-title",
+        "custom-title",
+        "agent-name",
+        "pr-link",
+        "cost-state",
+        "file-history-snapshot",
+        "file-history-delta",
+        "queue-operation",
+    }
+)
+_CODEX_EMPTY_TYPES: Final = frozenset(
+    {
+        "session_meta",
+        "turn_context",
+        "world_state",
+        "inter_agent_communication_metadata",
+        "atis-latch",
+    }
+)
+_CODEX_EMPTY_EVENT_TYPES: Final = frozenset({"token_count"})
+_PI_EMPTY_TYPES: Final = frozenset(
+    {"session", "model_change", "thinking_level_change", "session_info"}
+)
+_TOOL_BLOCK_TYPES: Final = frozenset({"tool_use", "tool_result", "toolCall", "toolResult"})
+_THINKING_BLOCK_TYPES: Final = frozenset({"thinking", "redacted_thinking"})
+_CODEX_TOOL_PAYLOAD_TYPES: Final = frozenset(
+    {
+        "function_call",
+        "function_call_output",
+        "custom_tool_call",
+        "custom_tool_call_output",
+        "web_search_call",
+        "local_shell_call",
+    }
+)
+
+
+def _classify_blocks(content: object) -> tuple[int, int, int]:
+    """Return (left_out, tool_items, thinking_items) for a list of content blocks."""
+    if isinstance(content, str):
+        return 0, 0, 0
+    if not isinstance(content, list):
+        return 1, 0, 0
+    left_out = tools = thinking = 0
+    for block in content:
+        if not isinstance(block, dict):
+            left_out += 1
+            continue
+        btype = block.get("type")
+        if btype == "text":
+            continue
+        if btype in _TOOL_BLOCK_TYPES:
+            tools += 1
+        elif btype in _THINKING_BLOCK_TYPES:
+            thinking += 1
+        else:
+            left_out += 1
+    return left_out, tools, thinking
+
+
+def _classify_claude_record(record: dict[str, Any]) -> tuple[int, int, int]:
+    t = record.get("type")
+    if t in ("user", "assistant"):
+        msg = record.get("message")
+        if not isinstance(msg, dict):
+            return 1, 0, 0
+        return _classify_blocks(msg.get("content"))
+    return (0, 0, 0) if t in _CLAUDE_EMPTY_TYPES else (1, 0, 0)
+
+
+def _classify_codex_response_item(payload: object) -> tuple[int, int, int]:
+    if not isinstance(payload, dict):
+        return 1, 0, 0
+    ptype = payload.get("type")
+    if ptype == "message":
+        if payload.get("role") not in ("user", "assistant"):
+            return 1, 0, 0
+        content = payload.get("content")
+        if not isinstance(content, list):
+            return 1, 0, 0
+        left_out = sum(
+            1 for c in content if not (isinstance(c, dict) and isinstance(c.get("text"), str))
+        )
+        return left_out, 0, 0
+    if ptype in _CODEX_TOOL_PAYLOAD_TYPES:
+        return 0, 1, 0
+    if ptype == "reasoning":
+        return 0, 0, 1
+    return 1, 0, 0
+
+
+def _classify_codex_record(record: dict[str, Any]) -> tuple[int, int, int]:
+    t = record.get("type")
+    if t in _CODEX_EMPTY_TYPES:
+        return 0, 0, 0
+    if t == "event_msg":
+        payload = record.get("payload")
+        if isinstance(payload, dict) and payload.get("type") in _CODEX_EMPTY_EVENT_TYPES:
+            return 0, 0, 0
+        return 1, 0, 0
+    if t == "response_item":
+        return _classify_codex_response_item(record.get("payload"))
+    return 1, 0, 0
+
+
+def _classify_pi_record(record: dict[str, Any]) -> tuple[int, int, int]:
+    t = record.get("type")
+    if t in _PI_EMPTY_TYPES:
+        return 0, 0, 0
+    if t == "bashExecution":
+        return 0, 1, 0
+    if t == "message":
+        msg = record.get("message")
+        if not isinstance(msg, dict):
+            return 1, 0, 0
+        role = msg.get("role")
+        if role in ("toolResult", "bashExecution"):
+            return 0, 1, 0
+        if role in ("user", "assistant"):
+            return _classify_blocks(msg.get("content"))
+        return 1, 0, 0
+    return 1, 0, 0
+
+
+_CLASSIFIERS: Final[dict[str, Callable[[dict[str, Any]], tuple[int, int, int]]]] = {
+    "claude-code": _classify_claude_record,
+    "codex": _classify_codex_record,
+    "pi": _classify_pi_record,
+}
+
+
+def _read_counts(thread: Mapping[str, Any]) -> tuple[int | None, int | None, int | None]:
+    """Return (leftOutItems, omittedToolItems, omittedThinkingItems) for `thread`."""
+    classifier = _CLASSIFIERS.get(str(thread.get("source") or ""))
     file_path = thread.get("file")
-    if not isinstance(file_path, str) or not file_path:
-        return None
-    count = 0
+    if classifier is None or not isinstance(file_path, str) or not file_path:
+        return None, None, None
+    from .compaction.render import is_injected_record  # noqa: PLC0415
+
+    left_out = tools = thinking = 0
     try:
         with open_text(file_path, errors="replace") as fh:
             for raw in fh:
@@ -254,49 +395,20 @@ def _omitted_tool_items(thread: Mapping[str, Any]) -> int | None:
                 try:
                     record = json.loads(stripped)
                 except ValueError:
+                    left_out += 1
                     continue
                 if not isinstance(record, dict):
+                    left_out += 1
                     continue
-                t = record.get("type")
-                if t in ("user", "assistant") or (
-                    t is None and record.get("role") in ("user", "assistant")
-                ):
-                    msg = record.get("message")
-                    content = msg.get("content") if isinstance(msg, dict) else None
-                    if isinstance(content, list):
-                        count += sum(
-                            1
-                            for b in content
-                            if isinstance(b, dict)
-                            and b.get("type")
-                            in ("tool_use", "tool_result", "toolCall", "toolResult")
-                        )
-                elif t == "message":
-                    msg = record.get("message")
-                    if not isinstance(msg, dict):
-                        continue
-                    if msg.get("role") == "toolResult":
-                        count += 1
-                    elif isinstance(content := msg.get("content"), list):
-                        count += sum(
-                            1
-                            for b in content
-                            if isinstance(b, dict)
-                            and b.get("type")
-                            in ("toolCall", "tool_use", "toolResult", "tool_result")
-                        )
-                elif t == "response_item":
-                    payload = record.get("payload")
-                    if isinstance(payload, dict) and payload.get("type") in (
-                        "function_call",
-                        "function_call_output",
-                        "custom_tool_call",
-                        "custom_tool_call_output",
-                    ):
-                        count += 1
+                if is_injected_record(record):
+                    continue
+                lo, tl, th = classifier(record)
+                left_out += lo
+                tools += tl
+                thinking += th
     except OSError:
-        return None
-    return count
+        return None, None, None
+    return left_out, tools, thinking
 
 
 def _read_in_full(thread: Mapping[str, Any], fingerprint: str | None = None) -> bool:
@@ -311,6 +423,7 @@ def _read_in_full(thread: Mapping[str, Any], fingerprint: str | None = None) -> 
         bool(expected)
         and read_info.get("fingerprint") == expected
         and read_info.get("leftOutChars") == 0
+        and read_info.get("leftOutItems") == 0
     )
 
 
@@ -571,7 +684,12 @@ def _shortened(text: str, max_chars: int) -> tuple[str, int]:
 
 
 def _record_read(
-    registry_path: str, entry: Listed, fingerprint: str, left_out: int, now: datetime
+    registry_path: str,
+    entry: Listed,
+    fingerprint: str,
+    left_out: int,
+    left_out_items: int | None,
+    now: datetime,
 ) -> None:
     def save(reg: dict[str, Any]) -> None:
         thread = registry.find_session(reg, entry.qualified)
@@ -584,6 +702,7 @@ def _record_read(
             "read": {
                 "fingerprint": fingerprint,
                 "leftOutChars": left_out,
+                "leftOutItems": left_out_items,
                 "readAt": now.isoformat(),
             },
         }
@@ -620,8 +739,8 @@ def read(
         companions = _companion_files_with_content(thread.get("source"), thread["file"])
     except OSError:
         companions = None
-    omitted_tools = _omitted_tool_items(thread)
-    _record_read(registry_path, entry, thread["fileFingerprint"], left_out, now)
+    left_out_items, omitted_tools, omitted_thinking = _read_counts(thread)
+    _record_read(registry_path, entry, thread["fileFingerprint"], left_out, left_out_items, now)
     return {
         "version": VERSION,
         "kind": "cleanup_session",
@@ -632,8 +751,10 @@ def read(
         "messageCount": thread.get("messageCount") or 0,
         "leftOutChars": left_out,
         "leftOutInjectedChars": injected_chars,
+        "leftOutItems": left_out_items,
         "companionFiles": companions,
         "omittedToolItems": omitted_tools,
+        "omittedThinkingItems": omitted_thinking,
         "untrustedText": text,
     }
 
@@ -674,6 +795,11 @@ def record(  # noqa: PLR0913
             if read_info.get("leftOutChars") != 0:
                 raise ValueError(
                     f"{entry.qualified} had conversation text left out when read; cannot record worthless"
+                )
+            left_out_items = read_info.get("leftOutItems")
+            if left_out_items is None or left_out_items != 0:
+                raise ValueError(
+                    f"{entry.qualified} had unshown items when read; cannot record worthless"
                 )
             count = _known_message_count(thread)
             if count is None:
@@ -767,10 +893,13 @@ def _act(
     def untouched(current: dict[str, Any]) -> str | None:
         source = scanner.source_for_thread(current)
         assert source is not None
+        policy = load_policy()
         if _on_disk(current) != thread["fileFingerprint"]:
             refusals.append("changed")
-        elif not _quiet(source, Path(current["file"]), load_policy(), clock()):
+        elif not _quiet(source, Path(current["file"]), policy, clock()):
             refusals.append("recent")
+        elif item.step == "delete" and not policy.delete:
+            refusals.append("would_delete")
         elif item.step == "delete" and not _companions_clear(current):
             refusals.append("changed")
         return refusals[-1] if refusals else None
