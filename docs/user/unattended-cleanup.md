@@ -41,14 +41,15 @@ rl cleanup apply  --sessions mine.json --json                 # archive, and rep
 `list` gives the oldest sessions first, 20 at a time (`--limit`). `read` leaves out injected
 instructions (such as Codex's `AGENTS.md` block, environment context, and skills, and Claude
 Code's `isMeta` rows without `origin`) so the `--max-chars` space goes to the conversation, and says how much it
-left out. It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
-re-judge a session whose current content already has the outcome `nothing` or `unfinished`;
-`harvested` stays final. `record` takes one of three outcomes:
+left out and how many companion files it did not show. It renders the conversation's text only: tool calls, their output, and the agent's thinking/reasoning are not shown (and are not counted in `leftOutChars`), and `read` reports their counts separately (`omittedToolItems` and `omittedThinkingItems`). Any other unshown row or block (including unknown kinds, unreadable lines, summaries, images, and `queued_command` attachments) is counted in `leftOutItems` (or `null` for agents without a fixed empty-row list, such as Droid and Cursor). It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
+re-judge a session whose current content already has the outcome `nothing`, `worthless` or `unfinished`;
+`harvested` stays final. `record` takes one of four outcomes:
 
 | Outcome | Means | Then |
 |---|---|---|
 | `harvested` | the notes given with `--from-file` are worth keeping, and are saved as a harvest; `--repo <checkout>` names the repository when the session was started outside one | archived |
-| `nothing` | looked at, and nothing is worth keeping | archived, or deleted if every condition below holds |
+| `nothing` | looked at, and nothing is worth keeping | archived |
+| `worthless` | conversation text read without truncation (tool calls and output are not shown), and it may be deleted for good | deleted if every condition below holds, otherwise archived |
 | `unfinished` | the work is not done | left alone until the session changes |
 
 If a session harvest is already in the queue without a clear destination, `rl harvests assign TOKEN --project <checkout>` gives it one. A destination that is already clear is not silently replaced.
@@ -77,13 +78,19 @@ the second one stops with an error.
 Deleting is off. `apply` then lists what it would delete as `would_delete` and leaves it in place.
 With `rl config set cleanup.delete on`, a session is deleted only when all of this holds:
 
-- its recorded outcome is `nothing`, for the content now on disk
-- it is within the default limits of `rl prune`: older than 7 days and under 12 messages
+- its recorded outcome is `worthless`, for the content now on disk
+- the last `read` of that content showed all conversation text (`leftOutChars` is `0` and `leftOutItems` is `0`; tool calls/output and agent thinking/reasoning are not shown by `read`)
+- it has no companion files with content (or unreadable companion folders)
+- it is within the default limits of `rl prune`: older than 7 days, under 12 messages, and has a known integer `messageCount`
 - it is outside every folder in `cleanup.never_delete`
 - none of the reasons above to leave it alone applies
 
-Every condition is checked again at the moment of the action. A session in a `never_delete` folder
-is archived instead.
+`record --outcome worthless` refuses if there was no `read` for that content, if `leftOutChars` was
+above `0`, if `leftOutItems` was above `0` or `null`, if the session has 12 messages or more (or an unknown `messageCount`), or if it has companion files with content.
+Because Codex writes `event_msg` rows (`user_message`, `agent_message`) in nearly every session, Codex sessions are not marked `worthless` and are archived instead; a Codex message that begins with injected instructions is treated as injected as a whole. Likewise, a Claude Code session with a `last-prompt` or `queue-operation` row that holds text is archived, never deleted.
+Every condition is checked again at the moment of the action. A session in a `never_delete` folder,
+or one where companion files have appeared since, is archived instead; when `cleanup.delete` is off,
+it stays `would_delete`.
 
 ```sh
 rl config set cleanup.delete on
