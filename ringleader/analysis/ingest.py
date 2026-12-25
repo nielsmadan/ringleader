@@ -488,6 +488,14 @@ def drop_excluded(
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
+def _has_scrub_marker(path: Path) -> bool:
+    try:
+        with closing(store.connect(path, read_only=True)) as conn:
+            return store.scrub_pending(conn)
+    except sqlite3.Error:
+        return False
+
+
 def leave_out_excluded(
     index_dir: Path,
     path: Path,
@@ -511,14 +519,18 @@ def leave_out_excluded(
             if not acquired:
                 raise store.IndexUnavailable(
                     f"the analysis index at {path} is busy and could not finish removing"
-                    " excluded sessions; retry on the next run",
+                    " excluded sessions; run `rl data exclusions --forget` again once it is free",
                     reason="unwritable",
                 )
             drop_excluded(path, active, always_scrub=always_scrub)
     except (OSError, sqlite3.Error) as error:
+        if not always_scrub and _has_scrub_marker(path):
+            hint = "the next run will finish it"
+        else:
+            hint = "run `rl data exclusions --forget` again"
         raise store.IndexUnavailable(
             f"the analysis index at {path} could not finish removing excluded sessions"
-            f" ({error}); retry on the next run",
+            f" ({error}); {hint}",
             reason="unwritable",
         ) from error
     return True

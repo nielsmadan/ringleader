@@ -24,10 +24,17 @@ TEXT_FIELDS: Final = (
 
 
 @dataclass(frozen=True)
+class IndexScrubFailure:
+    path: str
+    error: str
+
+
+@dataclass(frozen=True)
 class Stored:
     registry_ids: tuple[str, ...]
     index_transcripts: int
-    scrubbed_indexes: int = 0
+    scrubbed_indexes: tuple[str, ...] = ()
+    failed_indexes: tuple[IndexScrubFailure, ...] = ()
 
 
 def _copies(row: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -74,9 +81,12 @@ def forget(registry_path: str) -> Stored:
     if before.registry_ids:
         registry.mutate_registry(registry_path, blank)
     index_dir = analysis_dir()
-    scrubbed = sum(
-        1
-        for path in _indexes()
-        if ingest.leave_out_excluded(index_dir, path, excluded, always_scrub=True)
-    )
-    return replace(before, scrubbed_indexes=scrubbed)
+    scrubbed: list[str] = []
+    failed: list[IndexScrubFailure] = []
+    for path in _indexes():
+        try:
+            if ingest.leave_out_excluded(index_dir, path, excluded, always_scrub=True):
+                scrubbed.append(str(path))
+        except store.IndexUnavailable as error:
+            failed.append(IndexScrubFailure(str(path), str(error)))
+    return replace(before, scrubbed_indexes=tuple(scrubbed), failed_indexes=tuple(failed))

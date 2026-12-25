@@ -123,6 +123,7 @@ def test_second_process_holding_index_finishes_scrub_on_next_run(tmp_path, monke
             )
         assert raised.value.reason == "unwritable"
         assert "excluded" in str(raised.value).lower()
+        assert "the next run will finish it" in str(raised.value)
         with closing(store.connect(db_path, read_only=True)) as conn:
             meta_rows = dict(conn.execute("SELECT key, value FROM meta").fetchall())
             blob = " ".join(f"{k}={v}" for k, v in meta_rows.items())
@@ -205,14 +206,22 @@ def test_forget_finishes_interrupted_removal_and_reports_busy_index(tmp_path, ca
         assert rc == 1
         assert elapsed < 5.0
         assert "excluded" in captured.err.lower()
+        assert "rl data exclusions --forget" in captured.err
 
         rc_json = cli.main(
             ["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)]
         )
         json_out = json.loads(capsys.readouterr().out)
         assert rc_json == 1
-        assert (json_out["version"], json_out["kind"]) == (1, "error")
-        assert "excluded" in json_out["message"].lower()
+        assert (json_out["version"], json_out["kind"], json_out["forgotten"]) == (
+            1,
+            "session_exclusions",
+            True,
+        )
+        assert json_out["scrubbedIndexes"] == []
+        assert len(json_out["failedIndexes"]) == 1
+        assert json_out["failedIndexes"][0]["path"] == str(db_path)
+        assert "rl data exclusions --forget" in json_out["failedIndexes"][0]["error"]
 
     rc = cli.main(["data", "exclusions", "--forget", "--registry", str(reg_path)])
     capsys.readouterr()
@@ -276,6 +285,7 @@ def test_busy_write_lock_fails_fast_without_endless_waiting(tmp_path):
         assert time.monotonic() - start < 2.0
         assert raised.value.reason == "unwritable"
         assert "busy" in str(raised.value).lower()
+        assert "rl data exclusions --forget" in str(raised.value)
 
 
 def test_older_index_without_scrub_key_opens_without_rebuild(tmp_path):
@@ -314,7 +324,7 @@ def test_forget_always_scrubs_index_with_gone_rows_and_no_marker(tmp_path, capsy
     rc = cli.main(["data", "exclusions", "--forget", "--registry", str(reg_path)])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "VACUUM and WAL truncation succeeded" in out
+    assert f"scrubbed analysis index: {db_path}" in out
     with closing(store.connect(db_path, read_only=True)) as conn:
         assert store.scrub_pending(conn) is False
     assert CANARY.encode() not in _raw_index_bytes(index_dir)
@@ -346,3 +356,89 @@ def test_failed_forget_on_unmarked_index_sets_marker_for_next_command(
     with closing(store.connect(db_path, read_only=True)) as conn:
         assert store.scrub_pending(conn) is False
     assert CANARY.encode() not in _raw_index_bytes(index_dir)
+
+
+def _seed_two_indexes(tmp_path: Path, index_dir: Path) -> tuple[Path, Path]:
+    current_path, _roots = _seed_index(tmp_path, index_dir)
+    older_path = index_dir / f"index-v{store.FACTS_VERSION - 1}.sqlite"
+    older_path.write_bytes(current_path.read_bytes())
+    return older_path, current_path
+
+
+def _raw_file_bytes(db_path: Path) -> bytes:
+    return b"".join(p.read_bytes() for p in sorted(db_path.parent.glob(f"{db_path.name}*")))
+
+
+@pytest.mark.parametrize("held_which", ["first", "second"])
+def test_forget_with_two_indexes_finishes_the_free_one(tmp_path, capsys, monkeypatch, held_which):
+    index_dir = paths.analysis_dir()
+    older_path, current_path = _seed_two_indexes(tmp_path, index_dir)
+    held_path, free_path = (
+        (older_path, current_path) if held_which == "first" else (current_path, older_path)
+    )
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+    monkeypatch.setattr(store, "BUSY_TIMEOUT_SECONDS", 0.2)
+    reg_path = paths.default_registry()
+    reg_path.parent.mkdir(parents=True, exist_ok=True)
+    reg_path.write_text('{"version": 1, "threads": [], "archived": [], "deleted": []}\n')
+
+    with _hold_readonly_reader(held_path):
+        rc = cli.main(["data", "exclusions", "--forget", "--registry", str(reg_path)])
+        captured = capsys.readouterr()
+        assert rc == 1
+        assert f"scrubbed analysis index: {free_path}" in captured.out
+        assert f"not scrubbed: {held_path}" in captured.err
+        assert "rl data exclusions --forget" in captured.err
+        assert "next run" not in captured.err
+
+        rc_json = cli.main(
+            ["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)]
+        )
+        doc = json.loads(capsys.readouterr().out)
+        assert rc_json == 1
+        assert doc["kind"] == "session_exclusions"
+        assert doc["scrubbedIndexes"] == [str(free_path)]
+        assert [item["path"] for item in doc["failedIndexes"]] == [str(held_path)]
+        assert "rl data exclusions --forget" in doc["failedIndexes"][0]["error"]
+
+    # The free file was scrubbed immediately even though the other was held.
+    assert CANARY.encode() not in _raw_file_bytes(free_path)
+    assert OPEN_TEXT.encode() in _raw_file_bytes(free_path)
+
+    # Once the held file is free, running --forget again finishes both.
+    rc = cli.main(["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)])
+    doc = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert doc["scrubbedIndexes"] == [str(older_path), str(current_path)]
+    assert doc["failedIndexes"] == []
+    assert CANARY.encode() not in _raw_index_bytes(index_dir)
+
+
+def test_forget_with_write_lock_held_reports_all_files_and_forget_hint(tmp_path, capsys):
+    index_dir = paths.analysis_dir()
+    older_path, current_path = _seed_two_indexes(tmp_path, index_dir)
+    _set_exclusions(tmp_path, ["claude:ses-hidden"])
+    reg_path = paths.default_registry()
+    reg_path.parent.mkdir(parents=True, exist_ok=True)
+    reg_path.write_text('{"version": 1, "threads": [], "archived": [], "deleted": []}\n')
+    lock_path = paths.analysis_lock_path(index_dir)
+
+    with store.index_write_lock(lock_path, wait=True) as acquired:
+        assert acquired
+        start = time.monotonic()
+        rc = cli.main(["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)])
+        elapsed = time.monotonic() - start
+        doc = json.loads(capsys.readouterr().out)
+        assert elapsed < 2.0
+        assert rc == 1
+        assert doc["scrubbedIndexes"] == []
+        assert [item["path"] for item in doc["failedIndexes"]] == [
+            str(older_path),
+            str(current_path),
+        ]
+        for item in doc["failedIndexes"]:
+            assert "rl data exclusions --forget" in item["error"]
+            assert "next run" not in item["error"]
+        for path in (older_path, current_path):
+            with closing(store.connect(path, read_only=True)) as conn:
+                assert store.scrub_pending(conn) is False

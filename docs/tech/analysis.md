@@ -177,11 +177,14 @@ output is still produced.
   `meta.scrub_pending` in the same transaction as the row deletions, then runs `VACUUM` and
   checks the result row of `PRAGMA wal_checkpoint(TRUNCATE)` (`busy == 0` and `log <= 0`) before
   clearing the marker. Both the write lock (`wait=False`) and SQLite busy timeout fail promptly on
-  a busy index with `IndexUnavailable` instead of blocking; the next command that opens the index
-  (refresh, `--no-refresh`, or `rl data exclusions --forget`) finishes the scrub even if the
-  exclusion list is now empty. `rl data exclusions --forget` always runs `VACUUM` and WAL
-  truncation on every index file (setting `scrub_pending` if it fails), so an index cleaned by an
-  older `rl` without a marker can be scrubbed by running `--forget` once.
+  a busy index with `IndexUnavailable` instead of blocking; when a marker is set on the current
+  index, the next command that opens it (refresh, `--no-refresh`, or `rl data exclusions --forget`)
+  finishes the scrub even if the exclusion list is now empty, while a held write lock (where no
+  marker could be written) points to `rl data exclusions --forget`. `rl data exclusions --forget`
+  always works through every `index-v*.sqlite` file (setting `scrub_pending` on failure), reports
+  which files finished and which did not (in both text and `--json`), tells the user to run
+  `rl data exclusions --forget` again for any failed file, and exits 1 if any file did not finish,
+  so an index cleaned by an older `rl` without a marker can be scrubbed by running `--forget` once.
 
 ## Discovery and archive dispatch
 
