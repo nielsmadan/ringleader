@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import contract_io
 from ..contract import CONTRACT_VERSION
+from ..gitinfo import GIT_LOCATION_ENV
 from ..harvests import HarvestProblem
 from ..publish_checks import parse_check
 from ..publish_git import COMMIT_SUBJECT, branch_exists
@@ -30,17 +31,6 @@ from ..publish_worktree import (
 from . import default_registry
 
 _PROG = "rl harvests worktree"
-# Set inside a Git hook; they would point every command at the hook's own repository.
-_GIT_LOCATION = (
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_NAMESPACE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_WORK_TREE",
-)
 
 
 def _document(kind: str, **fields: Any) -> dict[str, Any]:
@@ -290,6 +280,6 @@ def cmd_worktree(argv: list[str]) -> int:
     )
     ap.add_argument("action", choices=SUBCOMMANDS)
     args = ap.parse_args(argv[:1])
-    for name in _GIT_LOCATION:
+    for name in GIT_LOCATION_ENV:
         os.environ.pop(name, None)
     return _ACTIONS[args.action](argv[1:])

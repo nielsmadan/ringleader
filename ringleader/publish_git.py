@@ -11,7 +11,7 @@ from itertools import pairwise
 from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
-from .gitinfo import normalize_remote, public_remote
+from .gitinfo import clean_git_env, normalize_remote, public_remote
 from .instruction_targets import InstructionTargets, instruction_targets
 from .memory_types import MemoryOrigin
 from .paths import (
@@ -63,7 +63,7 @@ def _run(checkout: str | Path, *args: str) -> subprocess.CompletedProcess[bytes]
         ["git", "-C", str(checkout), *args],
         check=False,
         capture_output=True,
-        env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
+        env=clean_git_env({"GIT_NO_REPLACE_OBJECTS": "1"}),
     )
 
 
@@ -82,7 +82,7 @@ def run_unattended(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            env={**os.environ, **(env or {})},
+            env=clean_git_env(env),
         )
     except (OSError, ValueError):
         return None
@@ -479,6 +479,7 @@ def stage_paths(checkout: str | Path, paths: Sequence[str]) -> str:
         input=b"".join(path.encode() + b"\0" for path in paths),
         check=False,
         capture_output=True,
+        env=clean_git_env({"GIT_NO_REPLACE_OBJECTS": "1"}),
     )
     if staged.returncode != 0:
         raise PublishGitError("could not stage the reported paths")

@@ -115,7 +115,6 @@ release *ARGS:
 
 # Enter the throwaway skill-testing world without resetting its state.
 sandbox:
-    @uv run rl install skills --yes
     @uv run python scripts/sandbox.py --shell
 
 # Reset the sandbox to the frozen fixture and empty registry.

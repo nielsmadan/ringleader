@@ -825,8 +825,10 @@ async def test_hosted_refresh_applies_current_decisions_on_the_ui_thread(tmp_pat
         await pilot.press("3")
         await until(pilot, lambda: isinstance(app.screen, PickerScreen))
         picker = app.screen
-        await until(pilot, lambda: not picker._refreshing)
-        assert [t["sessionId"] for t in picker._rows] == ["b"]
+        await until(
+            pilot,
+            lambda: not picker._refreshing and [t["sessionId"] for t in picker._rows] == ["b"],
+        )
         assert readers == [ui_thread, ui_thread]
 
 
@@ -872,11 +874,16 @@ async def test_hosted_picker_adopts_partial_results_after_opening_on_cached_rows
             assert [t["sessionId"] for t in picker._rows] == ["cached"]
         finally:
             gate.release.set()
-        await until(pilot, lambda: not spinner.is_on_screen)
+        await until(
+            pilot,
+            lambda: (
+                not spinner.is_on_screen
+                and [t["sessionId"] for t in picker._rows] == ["new", "cached"]
+            ),
+        )
         assert str(picker.query_one("#refresh-status", Label).render()) == (
             "Partially refreshed — cached sources: opencode"
         )
-        assert [t["sessionId"] for t in picker._rows] == ["new", "cached"]
 
 
 async def test_hosted_failed_presence_refresh_clears_previous_badges(tmp_path):
@@ -967,8 +974,10 @@ async def test_hosted_refresh_keeps_pending_decisions_hidden(tmp_path):
             picker = app.screen
             await until(pilot, lambda: not picker._refreshing)
             await pilot.press("ctrl+r")
-            await until(pilot, lambda: not picker._refreshing)
-            assert [t["sessionId"] for t in picker._rows] == ["b"]
+            await until(
+                pilot,
+                lambda: not picker._refreshing and [t["sessionId"] for t in picker._rows] == ["b"],
+            )
         finally:
             execute.gate.set()
         await until(pilot, lambda: app.idle)

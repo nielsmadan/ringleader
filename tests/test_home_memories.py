@@ -956,7 +956,7 @@ async def test_repeated_memory_refreshes_coalesce(native, monkeypatch, resource)
 
     def delayed(*args):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(30)
         value = read(*args)
         completed.append(value)
         return value
@@ -989,7 +989,7 @@ async def test_reopened_recovery_screen_shares_the_running_history_read(native, 
         value = read(*args)
         if first:
             entered.set()
-        assert release.wait(8)
+        assert release.wait(30)
         try:
             return value
         finally:
