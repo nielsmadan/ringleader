@@ -16,7 +16,12 @@ MAX_CAPTURE_BYTES = 64 * 1024
 MAX_BUCKETS = 32
 _FUTURE_TOLERANCE = timedelta(seconds=60)
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-_LABELS = {"gemini-weekly": "Gemini weekly", "3p-weekly": "Third-party weekly"}
+WINDOW_LABELS = {
+    "gemini-weekly": "Gemini weekly",
+    "gemini-5h": "Gemini 5-hour",
+    "3p-weekly": "Third-party weekly",
+    "3p-5h": "Third-party 5-hour",
+}
 _WEEK_MINUTES = 7 * 24 * 60
 
 
@@ -80,7 +85,7 @@ def _window(name: str, value: object) -> QuotaWindow:
         bucket = {}
     return QuotaWindow(
         name,
-        _LABELS.get(name, name),
+        WINDOW_LABELS.get(name, name),
         _used_percent(bucket.get("remaining_fraction")),
         _WEEK_MINUTES if name.endswith("-weekly") else None,
         _reset_time(bucket.get("reset_time")),

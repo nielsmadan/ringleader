@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 
 from . import remote_http
+from .antigravity_limits import WINDOW_LABELS
 from .provider_environment import REPORT_CREDENTIALS
 from .remote_types import (
     MAX_WINDOWS,
@@ -30,7 +31,6 @@ CHUNK_BYTES = 65536
 QUIT_GRACE = 0.2
 _WEEK_MINUTES = 7 * 24 * 60
 _WINDOW_MINUTES = {"weekly": _WEEK_MINUTES, "5h": 5 * 60}
-_LABELS = {"gemini-weekly": "Gemini weekly", "3p-weekly": "Third-party weekly"}
 _UNSUPPORTED_MARKERS = (
     "unknown command",
     "unknown option",
@@ -188,7 +188,9 @@ def _window(raw_bucket: object) -> QuotaWindow:
     duration = _WINDOW_MINUTES.get(window_kind) if isinstance(window_kind, str) else None
     if duration is None and bucket_id.endswith("-weekly"):
         duration = _WEEK_MINUTES
-    return QuotaWindow(bucket_id, _LABELS.get(bucket_id, bucket_id), used, duration, resets_at)
+    return QuotaWindow(
+        bucket_id, WINDOW_LABELS.get(bucket_id, bucket_id), used, duration, resets_at
+    )
 
 
 def parse_usage(payload: object) -> SubscriptionData:

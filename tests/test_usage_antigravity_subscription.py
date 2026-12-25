@@ -179,11 +179,13 @@ def test_subscription_source_antigravity_text_and_json(fake_agy, capsys, monkeyp
     assert (doc["version"], doc["kind"]) == (1, "subscription")
     (result,) = doc["results"]
     assert (result["provider"], result["status"], result["cached"]) == ("antigravity", "ok", False)
-    assert [(w["key"], w["used_percent"], w["resets_at"]) for w in result["data"]["windows"]] == [
-        ("gemini-weekly", 38.0, RESET_WEEKLY),
-        ("gemini-5h", 10.0, RESET_5H),
-        ("3p-weekly", 0.0, None),
-        ("3p-5h", 0.0, None),
+    assert [
+        (w["key"], w["label"], w["used_percent"], w["resets_at"]) for w in result["data"]["windows"]
+    ] == [
+        ("gemini-weekly", "Gemini weekly", 38.0, RESET_WEEKLY),
+        ("gemini-5h", "Gemini 5-hour", 10.0, RESET_5H),
+        ("3p-weekly", "Third-party weekly", 0.0, None),
+        ("3p-5h", "Third-party 5-hour", 0.0, None),
     ]
 
     assert main(["usage", "subscription", "--source", "antigravity", "--refresh"]) == 0
