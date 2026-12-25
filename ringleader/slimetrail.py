@@ -164,6 +164,7 @@ class KillableRunner:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
         ) as process:
             with self._lock:
                 self._process = process
@@ -348,9 +349,10 @@ def parse_search(
     result: RunResult, *, limit: int, binary: Path | str | None = None
 ) -> SearchOutcome:
     payload = presence.load_json_object(result.stdout)
+    where = f" ({binary})" if binary is not None else ""
     if payload is None:
         detail = _first_line(result.stderr) or f"exit {result.returncode}, no output"
-        raise SlimetrailError(f"slimetrail search failed: {detail}")
+        raise SlimetrailError(f"slimetrail search failed: {detail}{where}")
     version = payload.get("version")
     if type(version) is not int or version != PROTOCOL:
         target = f"slimetrail ({binary})" if binary is not None else "slimetrail"
@@ -368,7 +370,7 @@ def parse_search(
     if result.returncode not in (0, 1) or not isinstance(results, list):
         fatal = next((d.message for d in diagnostics if d.code == "fatal" and d.message), None)
         detail = fatal or _first_line(result.stderr) or f"exit {result.returncode}"
-        raise SlimetrailError(f"slimetrail search failed: {detail}")
+        raise SlimetrailError(f"slimetrail search failed: {detail}{where}")
     hits = tuple(h for h in map(_hit, results) if h is not None)
     skipped = len(results) - len(hits)
     if skipped:

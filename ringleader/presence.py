@@ -46,7 +46,9 @@ Runner = Callable[[list[str]], RunResult]
 
 def subprocess_runner(timeout: float) -> Runner:
     def run(cmd: list[str]) -> RunResult:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, errors="replace", timeout=timeout, check=False
+        )
         return RunResult(out.returncode, out.stdout, out.stderr)
 
     return run

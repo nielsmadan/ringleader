@@ -564,8 +564,56 @@ def test_missing_or_broken_program_gives_plain_message_on_cli(tmp_path, monkeypa
     monkeypatch.setenv("PATH", str(path_dir))
     assert search_cmd.cmd_search(["flaky", "--content", "--registry", str(reg_path)]) == 2
     err2 = capsys.readouterr().err
-    assert "slimetrail search failed: not json" in err2
+    assert f"slimetrail search failed: not json ({path_dir / 'slimetrail'})" in err2
     assert "Traceback" not in err2
+
+
+def test_non_utf8_bytes_from_stub_are_handled_without_traceback(tmp_path, monkeypatch, capsys):
+    from ringleader import contentsearch, registry
+    from ringleader.commands import search as search_cmd
+    from ringleader.picker import transcripts
+
+    path_dir = tmp_path / "bin"
+    path_dir.mkdir(parents=True)
+    stub = path_dir / "slimetrail"
+    stub.write_bytes(b"#!/bin/sh\nprintf '\\377\\376\\n'\nprintf '\\377bad\\n' >&2\nexit 2\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+    monkeypatch.setenv("PATH", str(path_dir))
+    monkeypatch.setattr(contentsearch, "available_agents", lambda: ["codex"])
+    reg_path = tmp_path / "registry.json"
+    registry.save_registry(reg_path, {"version": 2, "threads": [], "archived": []})
+
+    assert search_cmd.cmd_search(["flaky", "--content", "--registry", str(reg_path)]) == 2
+    err = capsys.readouterr().err
+    assert "slimetrail search failed:" in err
+    assert str(stub) in err
+    assert "Traceback" not in err
+
+    seam = transcripts.default_transcript_search()
+    picker_result = transcripts.run(seam, SearchRequest("flaky", ("codex",)), seam.new_runner())
+    assert isinstance(picker_result, str)
+    assert "slimetrail search failed:" in picker_result
+    assert str(stub) in picker_result
+
+    rows = slimetrail.search_rows(
+        tmp_path / "_vendor", index=tmp_path / "index", env={"PATH": str(path_dir)}
+    )
+    assert rows[0]["state"] == "error"
+    assert str(stub) in rows[0]["detail"]
+
+
+def test_valid_json_with_odd_byte_in_snippet_succeeds(tmp_path):
+    path_dir = tmp_path / "bin"
+    path_dir.mkdir(parents=True)
+    stub = path_dir / "slimetrail"
+    data_file = tmp_path / "payload.bin"
+    payload = _envelope([_raw_hit(snippets=["SNIPPET_MARKER"])]).encode("utf-8")
+    data_file.write_bytes(payload.replace(b"SNIPPET_MARKER", b"hi \xff there"))
+    stub.write_text(f"#!/bin/sh\ncat {data_file}\n")
+    stub.chmod(0o755)
+    outcome = slimetrail.search(SearchRequest("flaky", ("codex",)), binary=stub)
+    assert outcome.hits[0].snippets[0].text == "hi \ufffd there"
 
 
 # --- doctor -------------------------------------------------------------------
