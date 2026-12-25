@@ -2947,3 +2947,97 @@ def test_queued_command_with_unallowed_delivery_keys_shows_prompt_and_blocks(tmp
         doc["fingerprint"],
     )
     assert code == 1 and "unshown items" in err["message"]
+
+
+@pytest.mark.parametrize(
+    ("agent", "row"),
+    [
+        (
+            "claude-code",
+            {
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "content": [{"type": ["text"], "text": "x"}],
+            },
+        ),
+        (
+            "pi",
+            {"type": "custom_message", "content": [{"type": ["text"], "text": "x"}]},
+        ),
+        (
+            "codex",
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "agent_message",
+                    "author": "worker",
+                    "content": [{"type": ["output_text"], "text": "x"}],
+                },
+            },
+        ),
+        ("codex", {"type": "response_item", "payload": {"type": ["message"]}}),
+        ("codex", {"type": "event_msg", "payload": {"type": ["token_count"]}}),
+        ("claude-code", {"type": ["user"]}),
+        ("codex", {"type": ["session_meta"]}),
+        ("pi", {"type": ["session"]}),
+    ],
+)
+def test_list_type_fields_count_as_left_out_without_crashing(agent, row, tmp_path, capsys):
+    sid = session_id(agent, "list_type_all")
+    if agent == "claude-code":
+        _write_claude(
+            sid,
+            [
+                {
+                    "sessionId": sid,
+                    "cwd": "/work/app",
+                    "timestamp": "2026-09-01T10:00:00Z",
+                    "type": "user",
+                    "uuid": "u1",
+                    "message": {"role": "user", "content": "hello"},
+                },
+                row,
+            ],
+        )
+    elif agent == "codex":
+        _write_codex(
+            sid,
+            [
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": sid,
+                        "cwd": "/work/app",
+                        "timestamp": "2026-09-01T10:00:00Z",
+                        "source": "cli",
+                    },
+                },
+                row,
+            ],
+        )
+    else:
+        _write_pi(
+            sid,
+            [
+                {"type": "session", "id": sid, "timestamp": "2026-09-01T10:00:00Z", "cwd": "/work"},
+                row,
+            ],
+        )
+
+    listed = allow(tmp_path, (agent, sid))
+    name = f"{agent}:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0 and doc["leftOutItems"] == 1
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        name,
+        "--sessions",
+        listed,
+        "--outcome",
+        "worthless",
+        "--if-fingerprint",
+        doc["fingerprint"],
+    )
+    assert code == 1 and "unshown items" in err["message"]

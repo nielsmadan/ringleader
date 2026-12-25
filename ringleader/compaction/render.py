@@ -199,6 +199,8 @@ def is_codex_injected(text: str) -> bool:
 
 def is_injected_record(record: dict[str, Any]) -> bool:
     kind = record.get("type")
+    if not isinstance(kind, str):
+        return False
     if kind in ("user", "assistant", "queue-operation"):
         return bool(record.get("isMeta")) and not record.get("origin")
     if kind == "attachment":
@@ -248,6 +250,8 @@ def _queued_command_title(attachment: dict[str, Any]) -> str:
 
 def _cleanup_extra_section(record: dict[str, Any]) -> tuple[str, str] | None:
     kind = record.get("type")
+    if not isinstance(kind, str):
+        return None
     section: tuple[str, str] | None = None
     if kind == "attachment":
         attachment = record.get("attachment")

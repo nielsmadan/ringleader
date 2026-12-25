@@ -272,6 +272,11 @@ _CODEX_TOOL_PAYLOAD_TYPES: Final = frozenset(
 )
 
 
+def _type_name(mapping: Mapping[str, Any]) -> str | None:
+    value = mapping.get("type")
+    return value if isinstance(value, str) else None
+
+
 def _classify_blocks(content: object) -> tuple[int, int, int]:
     """Return (left_out, tool_items, thinking_items) for a list of content blocks."""
     if isinstance(content, str):
@@ -283,8 +288,8 @@ def _classify_blocks(content: object) -> tuple[int, int, int]:
         if not isinstance(block, dict):
             left_out += 1
             continue
-        btype = block.get("type")
-        if not isinstance(btype, str):
+        btype = _type_name(block)
+        if btype is None:
             left_out += 1
             continue
         if btype == "text":
@@ -404,7 +409,7 @@ def _strict_text_blocks_ok(
     for block in content:
         if not isinstance(block, dict) or not (block.keys() <= allowed):
             return False
-        if block.get("type") not in block_types or not isinstance(block.get("text"), str):
+        if _type_name(block) not in block_types or not isinstance(block.get("text"), str):
             return False
         if any(k in block and not isinstance(block[k], str) for k in extra_keys):
             return False
@@ -462,7 +467,7 @@ def _is_claude_queued_command(record: dict[str, Any]) -> bool:
 
 
 def _classify_claude_record(record: dict[str, Any]) -> tuple[int, int, int]:
-    t = record.get("type")
+    t = _type_name(record)
     if t in ("user", "assistant"):
         msg = record.get("message")
         if not isinstance(msg, dict):
@@ -538,7 +543,7 @@ def _classify_codex_compacted(record: dict[str, Any]) -> tuple[int, int, int]:
 def _classify_codex_response_item(record: dict[str, Any], payload: object) -> tuple[int, int, int]:
     if not isinstance(payload, dict):
         return 1, 0, 0
-    ptype = payload.get("type")
+    ptype = _type_name(payload)
     if ptype == "message":
         if payload.get("role") not in ("user", "assistant"):
             return 1, 0, 0
@@ -559,14 +564,16 @@ def _classify_codex_response_item(record: dict[str, Any], payload: object) -> tu
 
 
 def _classify_codex_record(record: dict[str, Any]) -> tuple[int, int, int]:
-    t = record.get("type")
+    t = _type_name(record)
+    if t is None:
+        return 1, 0, 0
     if t in _CODEX_EMPTY_TYPES:
         return 0, 0, 0
     if t == "compacted":
         return _classify_codex_compacted(record)
     if t == "event_msg":
         payload = record.get("payload")
-        if isinstance(payload, dict) and payload.get("type") in _CODEX_EMPTY_EVENT_TYPES:
+        if isinstance(payload, dict) and _type_name(payload) in _CODEX_EMPTY_EVENT_TYPES:
             return 0, 0, 0
         return 1, 0, 0
     if t == "response_item":
@@ -597,7 +604,7 @@ def _classify_pi_message(msg: object) -> tuple[int, int, int]:
 
 
 def _classify_pi_record(record: dict[str, Any]) -> tuple[int, int, int]:
-    t = record.get("type")
+    t = _type_name(record)
     if t in _PI_EMPTY_TYPES:
         return 0, 0, 0
     if t == "bashExecution":
