@@ -298,6 +298,48 @@ def _classify_blocks(content: object) -> tuple[int, int, int]:
 
 
 _QUEUE_OP_EMPTY_KEYS: Final = frozenset({"type", "operation", "timestamp", "sessionId"})
+_QUEUE_OP_TEXT_KEYS: Final = _QUEUE_OP_EMPTY_KEYS | {"content", "prompt", "isMeta", "origin"}
+_CLAUDE_ATTACHMENT_ROW_KEYS: Final = frozenset(
+    {
+        "type",
+        "attachment",
+        "uuid",
+        "parentUuid",
+        "timestamp",
+        "sessionId",
+        "cwd",
+        "gitBranch",
+        "version",
+        "isSidechain",
+        "userType",
+        "slug",
+        "entrypoint",
+        "isMeta",
+        "origin",
+    }
+)
+_CLAUDE_QUEUED_COMMAND_KEYS: Final = frozenset(
+    {"type", "prompt", "commandMode", "origin", "isMeta"}
+)
+_CLAUDE_SUMMARY_KEYS: Final = frozenset(
+    {"type", "summary", "leafUuid", "timestamp", "sessionId", "uuid", "parentUuid"}
+)
+_CODEX_RESPONSE_ITEM_KEYS: Final = frozenset({"type", "payload", "timestamp", "ordinal"})
+_CODEX_AGENT_MESSAGE_KEYS: Final = frozenset(
+    {"type", "author", "recipient", "content", "id", "phase"}
+)
+_CODEX_COMPACTED_ROW_KEYS: Final = frozenset({"type", "payload", "timestamp", "ordinal"})
+_CODEX_COMPACTED_FLAT_KEYS: Final = frozenset({"type", "message", "timestamp", "ordinal"})
+_CODEX_COMPACTED_PAYLOAD_KEYS: Final = frozenset(
+    {
+        "message",
+        "replacement_history",
+        "replacement_history_metadata",
+        "window_number",
+        "first_window_id",
+        "previous_window_id",
+    }
+)
 _LAST_PROMPT_EMPTY_KEYS: Final = frozenset({"type", "sessionId", "timestamp"})
 _PROGRESS_EMPTY_KEYS: Final = frozenset(
     {"type", "data", "timestamp", "uuid", "parentUuid", "sessionId", "toolUseID", "parentToolUseID"}
@@ -318,6 +360,26 @@ _PROGRESS_EMPTY_DATA_KEYS: Final = frozenset(
 _PI_MESSAGE_KEYS: Final = frozenset(
     {"role", "content", "timestamp", "api", "provider", "model", "usage", "stopReason"}
 )
+_PI_COMPACTION_KEYS: Final = frozenset(
+    {"type", "id", "parentId", "timestamp", "summary", "tokensBefore", "firstKeptEntryId"}
+)
+_PI_BRANCH_SUMMARY_KEYS: Final = frozenset(
+    {"type", "id", "parentId", "timestamp", "fromId", "summary"}
+)
+_PI_CUSTOM_MESSAGE_KEYS: Final = frozenset(
+    {"type", "id", "parentId", "timestamp", "customType", "content", "display"}
+)
+
+
+def _is_primitive(value: object) -> bool:
+    return value is None or isinstance(value, str | int | float | bool)
+
+
+def _is_primitive_dict(value: object) -> bool:
+    return value is None or (
+        isinstance(value, dict)
+        and all(isinstance(k, str) and _is_primitive(v) for k, v in value.items())
+    )
 
 
 def _is_empty_progress(record: dict[str, Any]) -> bool:
@@ -328,14 +390,46 @@ def _is_empty_progress(record: dict[str, Any]) -> bool:
         return True
     if not isinstance(data, dict):
         return False
-    return data.keys() <= _PROGRESS_EMPTY_DATA_KEYS and all(
-        v is None or isinstance(v, str | int | float | bool) for v in data.values()
-    )
+    return data.keys() <= _PROGRESS_EMPTY_DATA_KEYS and all(_is_primitive(v) for v in data.values())
 
 
 def _is_empty_metadata_row(record: dict[str, Any], allowed_keys: frozenset[str]) -> bool:
-    return record.keys() <= allowed_keys and all(
-        v is None or isinstance(v, str | int | float | bool) for v in record.values()
+    return record.keys() <= allowed_keys and all(_is_primitive(v) for v in record.values())
+
+
+def _is_claude_queue_operation(record: dict[str, Any]) -> bool:
+    if _is_empty_metadata_row(record, _QUEUE_OP_EMPTY_KEYS):
+        return True
+    if not (record.keys() <= _QUEUE_OP_TEXT_KEYS):
+        return False
+    if "content" in record and "prompt" in record:
+        return False
+    if not all(
+        _is_primitive(v) for k, v in record.items() if k not in ("content", "prompt", "origin")
+    ):
+        return False
+    if not _is_primitive_dict(record.get("origin")):
+        return False
+    if "content" in record:
+        lo, tl, th = _classify_blocks(record["content"])
+        return lo == 0 and tl == 0 and th == 0
+    return "prompt" in record and isinstance(record["prompt"], str)
+
+
+def _is_claude_queued_command(record: dict[str, Any]) -> bool:
+    if not (record.keys() <= _CLAUDE_ATTACHMENT_ROW_KEYS):
+        return False
+    if not all(_is_primitive(v) for k, v in record.items() if k not in ("attachment", "origin")):
+        return False
+    if not _is_primitive_dict(record.get("origin")):
+        return False
+    att = record.get("attachment")
+    if not isinstance(att, dict) or att.get("type") != "queued_command":
+        return False
+    if not (att.keys() <= _CLAUDE_QUEUED_COMMAND_KEYS) or not isinstance(att.get("prompt"), str):
+        return False
+    return all(_is_primitive(v) for k, v in att.items() if k != "origin") and _is_primitive_dict(
+        att.get("origin")
     )
 
 
@@ -347,7 +441,16 @@ def _classify_claude_record(record: dict[str, Any]) -> tuple[int, int, int]:
             return 1, 0, 0
         return _classify_blocks(msg.get("content"))
     if t == "queue-operation":
-        return (0, 0, 0) if _is_empty_metadata_row(record, _QUEUE_OP_EMPTY_KEYS) else (1, 0, 0)
+        return (0, 0, 0) if _is_claude_queue_operation(record) else (1, 0, 0)
+    if t == "attachment":
+        return (0, 0, 0) if _is_claude_queued_command(record) else (1, 0, 0)
+    if t == "summary":
+        ok = (
+            record.keys() <= _CLAUDE_SUMMARY_KEYS
+            and isinstance(record.get("summary"), str)
+            and all(_is_primitive(v) for v in record.values())
+        )
+        return (0, 0, 0) if ok else (1, 0, 0)
     if t == "progress":
         return (0, 0, 0) if _is_empty_progress(record) else (1, 0, 0)
     if t == "last-prompt":
@@ -355,7 +458,62 @@ def _classify_claude_record(record: dict[str, Any]) -> tuple[int, int, int]:
     return (0, 0, 0) if t in _CLAUDE_EMPTY_TYPES else (1, 0, 0)
 
 
-def _classify_codex_response_item(payload: object) -> tuple[int, int, int]:
+def _classify_codex_agent_message(
+    record: dict[str, Any], payload: dict[str, Any]
+) -> tuple[int, int, int]:
+    if not (record.keys() <= _CODEX_RESPONSE_ITEM_KEYS):
+        return 1, 0, 0
+    if not all(_is_primitive(v) for k, v in record.items() if k != "payload"):
+        return 1, 0, 0
+    if not (payload.keys() <= _CODEX_AGENT_MESSAGE_KEYS):
+        return 1, 0, 0
+    if not all(_is_primitive(v) for k, v in payload.items() if k != "content"):
+        return 1, 0, 0
+    content = payload.get("content")
+    if not isinstance(content, list):
+        return 1, 0, 0
+    left_out = sum(
+        1
+        for c in content
+        if not (
+            isinstance(c, dict)
+            and c.get("type") in ("text", "input_text", "output_text")
+            and isinstance(c.get("text"), str)
+        )
+    )
+    return left_out, 0, 0
+
+
+def _classify_codex_compacted(record: dict[str, Any]) -> tuple[int, int, int]:
+    if "payload" not in record:
+        ok = (
+            record.keys() <= _CODEX_COMPACTED_FLAT_KEYS
+            and isinstance(record.get("message"), str)
+            and all(_is_primitive(v) for v in record.values())
+        )
+        return (0, 0, 0) if ok else (1, 0, 0)
+    if not (record.keys() <= _CODEX_COMPACTED_ROW_KEYS):
+        return 1, 0, 0
+    if not all(_is_primitive(v) for k, v in record.items() if k != "payload"):
+        return 1, 0, 0
+    payload = record.get("payload")
+    if not isinstance(payload, dict) or not (payload.keys() <= _CODEX_COMPACTED_PAYLOAD_KEYS):
+        return 1, 0, 0
+    if not isinstance(payload.get("message"), str):
+        return 1, 0, 0
+    if payload.get("replacement_history") not in (None, []) or payload.get(
+        "replacement_history_metadata"
+    ) not in (None, []):
+        return 1, 0, 0
+    ok = all(
+        _is_primitive(v)
+        for k, v in payload.items()
+        if k not in ("replacement_history", "replacement_history_metadata")
+    )
+    return (0, 0, 0) if ok else (1, 0, 0)
+
+
+def _classify_codex_response_item(record: dict[str, Any], payload: object) -> tuple[int, int, int]:
     if not isinstance(payload, dict):
         return 1, 0, 0
     ptype = payload.get("type")
@@ -369,6 +527,8 @@ def _classify_codex_response_item(payload: object) -> tuple[int, int, int]:
             1 for c in content if not (isinstance(c, dict) and isinstance(c.get("text"), str))
         )
         return left_out, 0, 0
+    if ptype == "agent_message":
+        return _classify_codex_agent_message(record, payload)
     if ptype in _CODEX_TOOL_PAYLOAD_TYPES:
         return 0, 1, 0
     if ptype == "reasoning":
@@ -380,13 +540,37 @@ def _classify_codex_record(record: dict[str, Any]) -> tuple[int, int, int]:
     t = record.get("type")
     if t in _CODEX_EMPTY_TYPES:
         return 0, 0, 0
+    if t == "compacted":
+        return _classify_codex_compacted(record)
     if t == "event_msg":
         payload = record.get("payload")
         if isinstance(payload, dict) and payload.get("type") in _CODEX_EMPTY_EVENT_TYPES:
             return 0, 0, 0
         return 1, 0, 0
     if t == "response_item":
-        return _classify_codex_response_item(record.get("payload"))
+        return _classify_codex_response_item(record, record.get("payload"))
+    return 1, 0, 0
+
+
+def _is_pi_summary_record(record: dict[str, Any], allowed: frozenset[str]) -> bool:
+    return (
+        record.keys() <= allowed
+        and isinstance(record.get("summary"), str)
+        and all(_is_primitive(v) for v in record.values())
+    )
+
+
+def _classify_pi_message(msg: object) -> tuple[int, int, int]:
+    if not isinstance(msg, dict):
+        return 1, 0, 0
+    role = msg.get("role")
+    if role in ("toolResult", "bashExecution"):
+        return 0, 1, 0
+    if role in ("user", "assistant"):
+        lo, tl, th = _classify_blocks(msg.get("content"))
+        if not (msg.keys() <= _PI_MESSAGE_KEYS):
+            lo += 1
+        return lo, tl, th
     return 1, 0, 0
 
 
@@ -396,19 +580,19 @@ def _classify_pi_record(record: dict[str, Any]) -> tuple[int, int, int]:
         return 0, 0, 0
     if t == "bashExecution":
         return 0, 1, 0
-    if t == "message":
-        msg = record.get("message")
-        if not isinstance(msg, dict):
+    if t == "compaction":
+        return (0, 0, 0) if _is_pi_summary_record(record, _PI_COMPACTION_KEYS) else (1, 0, 0)
+    if t == "branch_summary":
+        return (0, 0, 0) if _is_pi_summary_record(record, _PI_BRANCH_SUMMARY_KEYS) else (1, 0, 0)
+    if t == "custom_message":
+        if not (record.keys() <= _PI_CUSTOM_MESSAGE_KEYS) or not all(
+            _is_primitive(v) for k, v in record.items() if k != "content"
+        ):
             return 1, 0, 0
-        role = msg.get("role")
-        if role in ("toolResult", "bashExecution"):
-            return 0, 1, 0
-        if role in ("user", "assistant"):
-            lo, tl, th = _classify_blocks(msg.get("content"))
-            if not (msg.keys() <= _PI_MESSAGE_KEYS):
-                lo += 1
-            return lo, tl, th
-        return 1, 0, 0
+        lo, tl, th = _classify_blocks(record.get("content"))
+        return (0, 0, 0) if lo == 0 and tl == 0 and th == 0 else (1, 0, 0)
+    if t == "message":
+        return _classify_pi_message(record.get("message"))
     return 1, 0, 0
 
 

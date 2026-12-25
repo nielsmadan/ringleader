@@ -56,26 +56,30 @@ def _cursor_chunks(o: dict[str, Any]) -> list[str]:
     return [c for c in (_turn("assistant", text_blocks(msg).strip()), _tool_note(msg)) if c]
 
 
-def record_chunks(o: dict[str, Any]) -> list[str]:
+def record_chunks(o: dict[str, Any], *, include_cleanup_extras: bool = False) -> list[str]:
     t = o.get("type")
     if t == "user":
         return [c for c in (_turn("user", text_blocks(o.get("message", {})).strip()),) if c]
     if t == "assistant":
         msg = o.get("message", {})
-        parts = (_turn("assistant", text_blocks(msg).strip()), _tool_note(msg))
-        return [c for c in parts if c]
+        return [c for c in (_turn("assistant", text_blocks(msg).strip()), _tool_note(msg)) if c]
     if t == "message":  # pi and droid
         msg = o.get("message")
-        if not isinstance(msg, dict):
-            return []
-        return [c for c in (_turn(msg.get("role"), text_blocks(msg).strip()),) if c]
+        return (
+            [c for c in (_turn(msg.get("role"), text_blocks(msg).strip()),) if c]
+            if isinstance(msg, dict)
+            else []
+        )
     if t is None and o.get("role") in ("user", "assistant"):
         return _cursor_chunks(o)
-    if t == "response_item":  # codex
-        payload = o.get("payload") or {}
-        if payload.get("type") != "message":
-            return []
+    if (
+        t == "response_item" and (payload := o.get("payload") or {}).get("type") == "message"
+    ):  # codex
         return [c for c in (_turn(payload.get("role"), _codex_text(payload)),) if c]
+    if include_cleanup_extras:
+        from .compaction.render import cleanup_record_chunks  # noqa: PLC0415
+
+        return cleanup_record_chunks(o)
     return []
 
 
@@ -120,7 +124,7 @@ def _render_jsonl_for_cleanup(path: str | Path) -> tuple[str, int]:
         for line in fh:
             if (record := _parse_line(line)) is None:
                 continue
-            chunks = record_chunks(record)
+            chunks = record_chunks(record, include_cleanup_extras=True)
             if chunks and is_injected_record(record):
                 injected_chars += sum(len(chunk) for chunk in chunks)
             else:

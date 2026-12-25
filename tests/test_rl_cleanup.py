@@ -1606,7 +1606,40 @@ def test_unshown_row_and_block_cases(case, tmp_path, capsys):
     code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
     assert code == 0
 
-    if case in ("codex_web_search_call", "codex_local_shell_call", "pi_bash_execution"):
+    if case in (
+        "codex_compacted",
+        "claude_queued_command",
+        "claude_summary",
+        "pi_custom_message",
+        "pi_compaction",
+        "pi_branch_summary",
+    ):
+        expected = {
+            "codex_compacted": ("## EARLIER SUMMARY", "secret summary"),
+            "claude_queued_command": ("## QUEUED", "queued user input"),
+            "claude_summary": ("## SUMMARY", "session summary"),
+            "pi_custom_message": ("## CUSTOM MESSAGE", "custom"),
+            "pi_compaction": ("## EARLIER SUMMARY", "compacted"),
+            "pi_branch_summary": ("## BRANCH SUMMARY", "branch"),
+        }[case]
+        assert doc["leftOutItems"] == 0
+        assert expected[0] in doc["untrustedText"] and expected[1] in doc["untrustedText"]
+        assert (
+            rl_json(
+                capsys,
+                "cleanup",
+                "record",
+                name,
+                "--sessions",
+                listed,
+                "--outcome",
+                "worthless",
+                "--if-fingerprint",
+                doc["fingerprint"],
+            )[0]
+            == 0
+        )
+    elif case in ("codex_web_search_call", "codex_local_shell_call", "pi_bash_execution"):
         assert doc["leftOutItems"] == 0 and doc["omittedToolItems"] == 1
         code, out, _err = rl(capsys, "cleanup", "read", name, "--sessions", listed)
         assert code == 0 and "[1 tool call/output item not shown]" in out
@@ -1834,7 +1867,7 @@ def test_last_look_catches_companion_or_switch_off_in_hide_from_picker(
 @pytest.mark.parametrize(
     ("row", "should_block"),
     [
-        ({"type": "queue-operation", "operation": "enqueue", "content": "queued text"}, True),
+        ({"type": "queue-operation", "operation": "enqueue", "content": "queued text"}, False),
         (
             {
                 "type": "queue-operation",
@@ -1843,7 +1876,7 @@ def test_last_look_catches_companion_or_switch_off_in_hide_from_picker(
             },
             True,
         ),
-        ({"type": "queue-operation", "operation": "enqueue", "prompt": "queued text"}, True),
+        ({"type": "queue-operation", "operation": "enqueue", "prompt": "queued text"}, False),
         ({"type": "queue-operation", "operation": "dequeue"}, False),
         ({"type": "progress", "data": {"type": "bash_progress", "output": "cmd output"}}, True),
         (
@@ -2405,3 +2438,386 @@ def test_codex_injected_with_image_blocks_worthless(tmp_path, capsys):
         doc["fingerprint"],
     )
     assert code == 1 and "unshown items" in err["message"]
+
+
+def _write_claude(sid: str, rows: list[dict]) -> Path:
+    path = Path(os.environ["SESSION_TRACKER_PROJECTS_DIR"]) / "-work-app" / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    world.age(path, 30)
+    return path
+
+
+def _write_codex(sid: str, rows: list[dict]) -> Path:
+    path = (
+        Path(os.environ["CODEX_SESSIONS_DIR"])
+        / "2026"
+        / "09"
+        / "01"
+        / f"rollout-2026-09-01T10-00-00-{sid}.jsonl"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    world.age(path, 30)
+    return path
+
+
+def _write_pi(sid: str, rows: list[dict]) -> Path:
+    path = (
+        Path(os.environ["PI_SESSIONS_DIR"]) / "-work-app" / f"2026-09-01T10-00-00-000Z_{sid}.jsonl"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    world.age(path, 30)
+    return path
+
+
+def test_read_shows_and_marks_all_new_row_kinds_and_preserves_export_default(tmp_path, capsys):
+    claude_sid = session_id("claude-code", "all_kinds")
+    claude_path = _write_claude(
+        claude_sid,
+        [
+            {
+                "sessionId": claude_sid,
+                "cwd": "/work/app",
+                "timestamp": "2026-09-01T10:00:00Z",
+                "type": "user",
+                "uuid": "u1",
+                "message": {"role": "user", "content": "start"},
+            },
+            {
+                "type": "attachment",
+                "uuid": "att1",
+                "parentUuid": "u1",
+                "sessionId": claude_sid,
+                "timestamp": "2026-09-01T10:00:01Z",
+                "attachment": {
+                    "type": "queued_command",
+                    "commandMode": "prompt",
+                    "origin": {"kind": "human"},
+                    "prompt": "follow up from human",
+                },
+            },
+            {
+                "type": "attachment",
+                "uuid": "att2",
+                "parentUuid": "att1",
+                "sessionId": claude_sid,
+                "timestamp": "2026-09-01T10:00:02Z",
+                "attachment": {
+                    "type": "queued_command",
+                    "commandMode": "task-notification",
+                    "prompt": "background job finished",
+                },
+            },
+            {
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "sessionId": claude_sid,
+                "timestamp": "2026-09-01T10:00:03Z",
+                "content": "enqueued correction",
+            },
+            {
+                "type": "queue-operation",
+                "operation": "dequeue",
+                "sessionId": claude_sid,
+                "timestamp": "2026-09-01T10:00:04Z",
+            },
+            {"type": "summary", "summary": "earlier claude work", "leafUuid": "u1"},
+        ],
+    )
+
+    codex_sid = session_id("codex", "all_kinds")
+    codex_path = _write_codex(
+        codex_sid,
+        [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": codex_sid,
+                    "cwd": "/work/app",
+                    "timestamp": "2026-09-01T10:00:00Z",
+                    "source": "cli",
+                },
+            },
+            {
+                "type": "compacted",
+                "payload": {"message": "compacted codex summary", "replacement_history": []},
+            },
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "agent_message",
+                    "author": "/root/helper",
+                    "recipient": "/root",
+                    "content": [{"type": "output_text", "text": "subagent findings"}],
+                },
+            },
+        ],
+    )
+
+    pi_sid = session_id("pi", "all_kinds")
+    pi_path = _write_pi(
+        pi_sid,
+        [
+            {"type": "session", "id": pi_sid, "timestamp": "2026-09-01T10:00:00Z", "cwd": "/work"},
+            {
+                "type": "compaction",
+                "id": "c1",
+                "parentId": "0",
+                "timestamp": "2026-09-01T10:00:01Z",
+                "summary": "pi compacted summary",
+                "tokensBefore": 100,
+                "firstKeptEntryId": "m1",
+            },
+            {
+                "type": "branch_summary",
+                "id": "b1",
+                "parentId": "c1",
+                "timestamp": "2026-09-01T10:00:02Z",
+                "fromId": "other",
+                "summary": "pi branch work",
+            },
+            {
+                "type": "custom_message",
+                "id": "cm1",
+                "parentId": "b1",
+                "timestamp": "2026-09-01T10:00:03Z",
+                "customType": "note",
+                "content": "pi custom note",
+                "display": False,
+            },
+        ],
+    )
+
+    listed = allow(tmp_path, ("claude-code", claude_sid), ("codex", codex_sid), ("pi", pi_sid))
+
+    code, c_doc = rl_json(
+        capsys, "cleanup", "read", f"claude-code:{claude_sid}", "--sessions", listed
+    )
+    assert code == 0 and c_doc["leftOutItems"] == 0
+    assert "## QUEUED (human)\n\nfollow up from human" in c_doc["untrustedText"]
+    assert "## QUEUED (task-notification)\n\nbackground job finished" in c_doc["untrustedText"]
+    assert "## QUEUED (enqueue)\n\nenqueued correction" in c_doc["untrustedText"]
+    assert "## SUMMARY\n\nearlier claude work" in c_doc["untrustedText"]
+
+    code, x_doc = rl_json(capsys, "cleanup", "read", f"codex:{codex_sid}", "--sessions", listed)
+    assert code == 0 and x_doc["leftOutItems"] == 0
+    assert "## EARLIER SUMMARY\n\ncompacted codex summary" in x_doc["untrustedText"]
+    assert "## SUBAGENT helper\n\nsubagent findings" in x_doc["untrustedText"]
+
+    code, p_doc = rl_json(capsys, "cleanup", "read", f"pi:{pi_sid}", "--sessions", listed)
+    assert code == 0 and p_doc["leftOutItems"] == 0
+    assert "## EARLIER SUMMARY\n\npi compacted summary" in p_doc["untrustedText"]
+    assert "## BRANCH SUMMARY\n\npi branch work" in p_doc["untrustedText"]
+    assert "## CUSTOM MESSAGE (note)\n\npi custom note" in p_doc["untrustedText"]
+
+    # Default export.render_conversation stays unchanged for the newly added kinds.
+    assert cleanup.export.render_conversation(claude_path) == "## USER\n\nstart\n"
+    assert cleanup.export.render_conversation(codex_path) == ""
+    assert cleanup.export.render_conversation(pi_path) == ""
+
+
+@pytest.mark.parametrize(
+    ("agent", "row"),
+    [
+        (
+            "claude-code",
+            {
+                "type": "attachment",
+                "attachment": {
+                    "type": "queued_command",
+                    "prompt": "queued",
+                    "inlinedImagePaths": ["/tmp/a.png"],
+                },
+            },
+        ),
+        (
+            "claude-code",
+            {
+                "type": "attachment",
+                "attachment": {"type": "queued_command", "prompt": "queued"},
+                "unknownExtra": 1,
+            },
+        ),
+        (
+            "claude-code",
+            {
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "content": "queued",
+                "unknownExtra": 1,
+            },
+        ),
+        (
+            "claude-code",
+            {"type": "summary", "summary": "sum", "unknownExtra": 1},
+        ),
+        (
+            "codex",
+            {
+                "type": "compacted",
+                "payload": {
+                    "message": "sum",
+                    "replacement_history": [{"type": "message", "role": "user", "content": []}],
+                },
+            },
+        ),
+        (
+            "codex",
+            {"type": "compacted", "payload": {"message": "sum", "unknownExtra": 1}},
+        ),
+        (
+            "codex",
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "agent_message",
+                    "author": "worker",
+                    "content": [{"type": "input_image", "image_url": "https://example.com/a.png"}],
+                },
+            },
+        ),
+        (
+            "codex",
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "agent_message",
+                    "author": "worker",
+                    "content": [{"type": "output_text", "text": "ok"}],
+                    "unknownExtra": 1,
+                },
+            },
+        ),
+        (
+            "pi",
+            {"type": "compaction", "summary": "sum", "unknownExtra": 1},
+        ),
+        (
+            "pi",
+            {"type": "branch_summary", "summary": "sum", "unknownExtra": 1},
+        ),
+        (
+            "pi",
+            {
+                "type": "custom_message",
+                "content": [{"type": "image", "source": {"data": "x"}}],
+            },
+        ),
+        (
+            "pi",
+            {"type": "custom_message", "content": "note", "unknownExtra": 1},
+        ),
+    ],
+)
+def test_new_row_kinds_with_image_or_unknown_key_still_block_worthless(
+    agent, row, tmp_path, capsys
+):
+    sid = session_id(agent, "blocked")
+    if agent == "claude-code":
+        _write_claude(
+            sid,
+            [
+                {
+                    "sessionId": sid,
+                    "cwd": "/work/app",
+                    "timestamp": "2026-09-01T10:00:00Z",
+                    "type": "user",
+                    "uuid": "u1",
+                    "message": {"role": "user", "content": "hello"},
+                },
+                row,
+            ],
+        )
+    elif agent == "codex":
+        _write_codex(
+            sid,
+            [
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": sid,
+                        "cwd": "/work/app",
+                        "timestamp": "2026-09-01T10:00:00Z",
+                        "source": "cli",
+                    },
+                },
+                row,
+            ],
+        )
+    else:
+        _write_pi(
+            sid,
+            [
+                {"type": "session", "id": sid, "timestamp": "2026-09-01T10:00:00Z", "cwd": "/work"},
+                row,
+            ],
+        )
+
+    listed = allow(tmp_path, (agent, sid))
+    name = f"{agent}:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0 and doc["leftOutItems"] >= 1
+    code, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        name,
+        "--sessions",
+        listed,
+        "--outcome",
+        "worthless",
+        "--if-fingerprint",
+        doc["fingerprint"],
+    )
+    assert code == 1 and "unshown items" in err["message"]
+
+
+def test_injected_queued_messages_stay_left_out_and_new_text_counts_towards_max_chars(
+    tmp_path, capsys
+):
+    sid = session_id("claude-code", "queued_inj")
+    _write_claude(
+        sid,
+        [
+            {
+                "sessionId": sid,
+                "cwd": "/work/app",
+                "timestamp": "2026-09-01T10:00:00Z",
+                "type": "user",
+                "uuid": "u1",
+                "message": {"role": "user", "content": "HEAD_START " + "a" * 80},
+            },
+            {
+                "type": "attachment",
+                "attachment": {
+                    "type": "queued_command",
+                    "isMeta": True,
+                    "prompt": "SECRET_INJECTED_QUEUED_CMD",
+                },
+            },
+            {
+                "type": "queue-operation",
+                "operation": "enqueue",
+                "isMeta": True,
+                "content": "SECRET_INJECTED_QUEUE_OP",
+            },
+            {
+                "type": "summary",
+                "summary": "MIDDLE " + "b" * 160 + " TAIL_END",
+            },
+        ],
+    )
+    listed = allow(tmp_path, ("claude-code", sid))
+    name = f"claude-code:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed, "--max-chars", "120")
+    assert code == 0
+    assert doc["leftOutItems"] == 0
+    assert doc["leftOutInjectedChars"] > 0
+    assert doc["leftOutChars"] > 0
+    assert "SECRET_INJECTED_QUEUED_CMD" not in doc["untrustedText"]
+    assert "SECRET_INJECTED_QUEUE_OP" not in doc["untrustedText"]
+    assert "HEAD_START" in doc["untrustedText"]
+    assert "TAIL_END" in doc["untrustedText"]
+    assert "characters left out]" in doc["untrustedText"]

@@ -40,8 +40,8 @@ rl cleanup apply  --sessions mine.json --json                 # archive, and rep
 
 `list` gives the oldest sessions first, 20 at a time (`--limit`). `read` leaves out injected
 instructions (such as Codex's `AGENTS.md` block, environment context, and skills, and Claude
-Code's `isMeta` rows without `origin`) so the `--max-chars` space goes to the conversation, and says how much it
-left out and how many companion files it did not show. It renders the conversation's text only: tool calls, their output, and the agent's thinking/reasoning are not shown (and are not counted in `leftOutChars`), and `read` reports their counts separately (`omittedToolItems` and `omittedThinkingItems`). Any other unshown row or block (including unknown kinds, unreadable lines, summaries, images, and `queued_command` attachments) is counted in `leftOutItems` (or `null` for agents without a fixed empty-row list, such as Droid and Cursor). It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
+Code's `isMeta` rows without `origin`, including inside queued messages) so the `--max-chars` space goes to the conversation, and says how much it
+left out and how many companion files it did not show. It renders conversation text along with queued messages (Claude Code `queued_command` attachments and `queue-operation` text), summaries (Claude Code `summary`, Codex `compacted` message, Pi `compaction` and `branch_summary`), Pi `custom_message`, and Codex `response_item` `agent_message` subagent reports, each marked with a heading. Tool calls, their output, and the agent's thinking/reasoning are not shown (and are not counted in `leftOutChars`), and `read` reports their counts separately (`omittedToolItems` and `omittedThinkingItems`). Any other unshown row or block (including unknown kinds, unreadable lines, images, rows with unknown keys or non-empty `replacement_history`, Codex `event_msg`, and Claude Code `last-prompt`) is counted in `leftOutItems` (or `null` for agents without a fixed empty-row list, such as Droid and Cursor). It keeps the start and the end of a longer conversation. Pass `--again` to re-read and
 re-judge a session whose current content already has the outcome `nothing`, `worthless` or `unfinished`;
 `harvested` stays final. `record` takes one of four outcomes:
 
@@ -87,7 +87,7 @@ With `rl config set cleanup.delete on`, a session is deleted only when all of th
 
 `record --outcome worthless` refuses if there was no `read` for that content, if `leftOutChars` was
 above `0`, if `leftOutItems` was above `0` or `null`, if the session has 12 messages or more (or an unknown `messageCount`), or if it has companion files with content.
-Because Codex writes `event_msg` rows (`user_message`, `agent_message`) in nearly every session, Codex sessions are not marked `worthless` and are archived instead; a Codex message that begins with injected instructions is treated as injected as a whole. Likewise, a Claude Code session with a `last-prompt` or `queue-operation` row that holds text is archived, never deleted.
+Because Codex writes `event_msg` rows (`user_message`, `agent_message`) in nearly every session, Codex sessions are not marked `worthless` and are archived instead; a Codex message that begins with injected instructions is treated as injected as a whole. Likewise, a Claude Code session with a `last-prompt` row (or any row with an image or unknown key) is archived, never deleted.
 Every condition is checked again at the moment of the action. A session in a `never_delete` folder,
 or one where companion files have appeared since, is archived instead; when `cleanup.delete` is off,
 it stays `would_delete`.
