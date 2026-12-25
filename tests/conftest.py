@@ -1,13 +1,14 @@
 import difflib
 import os
 import shutil
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn
 
 import pytest
 from ringleader.devtools.isolation import agent_store_env
-from ringleader.gitinfo import GIT_LOCATION_ENV
+from ringleader.gitinfo import GIT_LOCATION_ENV, clean_git_env
 from ringleader.portability import claude
 from ringleader.tui.snapshot import normalize_text
 
@@ -173,6 +174,29 @@ def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_with
     monkeypatch.setattr(claude, "MANAGED_SETTINGS", {})
 
 
+def _shared_git_config() -> tuple[Path, bytes] | None:
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(SKILLS_ROOT.parent),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=clean_git_env(),
+    )
+    if result.returncode != 0:
+        return None
+    config = Path(result.stdout.strip()) / "config"
+    if not config.is_file():
+        return None
+    return config, config.read_bytes()
+
+
 @pytest.fixture(autouse=True, scope="session")
 def guard_live_state(tmp_path_factory):
     """Every rl command defaults `--registry` to the user's real registry, so one missing
@@ -188,8 +212,13 @@ def guard_live_state(tmp_path_factory):
     migrate` moved the live file under `~/.local/share`, where the user's own session-end
     hooks write it while the suite runs, so restoring a snapshot would sooner or later
     revert one of their writes."""
+    shared_config = _shared_git_config()
     patch = pytest.MonkeyPatch()
     patch.setenv("XDG_DATA_HOME", str(tmp_path_factory.mktemp("xdg-data")))
     _isolate_git_env(patch)
     yield
     patch.undo()
+    if shared_config is not None:
+        config_path, before = shared_config
+        if config_path.is_file() and config_path.read_bytes() != before:
+            pytest.fail(f"test run modified shared git config: {config_path}")
