@@ -13,6 +13,7 @@ from ringleader.publish_git import (
     is_documentation_path,
     read_report_paths,
     require_clean_base,
+    run_unattended,
     stage_paths,
     status_paths,
     validate_prepared_changes,
@@ -677,3 +678,18 @@ def test_stage_paths_ignores_inherited_git_location(repo, tmp_path, monkeypatch)
     assert tree
     assert (other / ".git" / "index").read_bytes() == other_index_before
     assert (repo.path / ".git" / "index").read_bytes() != repo_index_before
+
+
+def test_run_unattended_ignores_inherited_git_location(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "elsewhere.git" / "index"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+    monkeypatch.setenv("KEEP_UNATTENDED", "1")
+    code = (
+        "import os, sys; "
+        "sys.exit(0 if 'GIT_DIR' not in os.environ and 'GIT_INDEX_FILE' not in os.environ "
+        "and 'GIT_WORK_TREE' not in os.environ and os.environ.get('KEEP_UNATTENDED') == '1' else 1)"
+    )
+    assert run_unattended([sys.executable, "-c", code], timeout=5) == 0

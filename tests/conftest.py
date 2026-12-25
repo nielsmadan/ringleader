@@ -174,7 +174,9 @@ def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_with
     monkeypatch.setattr(claude, "MANAGED_SETTINGS", {})
 
 
-_GUARDED_GIT_CONFIG = r"^(core\.(worktree|bare)|user\.|commit\.|gpg\.)"
+_GUARDED_GIT_CONFIG = (
+    r"^(core\.(worktree|bare|hookspath)|user\.|commit\.|gpg\.|tag\.|remote\..*\.url$)"
+)
 
 
 def _guarded_git_config(config: Path) -> str | None:

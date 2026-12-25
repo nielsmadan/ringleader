@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import sqlite3
+import subprocess
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -1287,3 +1289,21 @@ def test_session_v2_storage_is_named_in_the_schema_refusal(tmp_path):
         connection.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY)")
         with pytest.raises(PreservationError, match="keeps sessions in session_v2"):
             schema_fingerprint(connection)
+
+
+def test_resolve_project_ignores_inherited_git_location(tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    target = tmp_path / "target"
+    for path, remote in (
+        (other, "https://github.com/org/other.git"),
+        (target, "https://github.com/org/target.git"),
+    ):
+        subprocess.run(["git", "init", str(path)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", remote], check=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+    identity, worktree, vcs = resolve_project(target)
+    assert identity == hashlib.sha1(b"git-remote:github.com/org/target").hexdigest()
+    assert Path(worktree).resolve() == target.resolve()
+    assert vcs == "git"

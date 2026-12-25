@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from typing import Protocol
 
+from ..gitinfo import launch_git_env
 from .capabilities import RunRequest, RunResult
 from .model import PreservationError
 
@@ -44,8 +45,9 @@ class ExecLauncher:
     def launch(self, request: RunRequest) -> None:
         self.validate(request)
         previous = os.getcwd()
+        env = launch_git_env(request.cwd, caller_cwd=previous, extra=dict(request.env))
         try:
             os.chdir(request.cwd)
-            os.execvpe(request.argv[0], request.argv, {**os.environ, **dict(request.env)})
+            os.execvpe(request.argv[0], request.argv, env)
         finally:
             os.chdir(previous)
