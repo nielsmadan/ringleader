@@ -670,13 +670,13 @@ def test_service_applies_portable_before_staging(tmp_path, monkeypatch):
     monkeypatch.setattr(reader, "snapshot", with_opaque)
     request = ConversionRequest(source(tmp_path), "pi", roots(tmp_path / "target"))
     result = worker.convert(request)
-    stage = worker.store.artifacts(worker.transactions()[0]).stage.native()
+    stage = worker.store.artifacts(worker.list_transactions()[0]).stage.native()
     readback = original(SourceRequest(result.target, stage.roots, stage.source_ref))
     assert all(
         item.content[-1] == Text("[tool reference: search]")
         for item in readback.conversation.history
         if item.role == "assistant"
     )
-    assert worker.store.artifacts(worker.transactions()[0]).options.portable_version == (
+    assert worker.store.artifacts(worker.list_transactions()[0]).options.portable_version == (
         PORTABLE_TRANSFORM_VERSION
     )

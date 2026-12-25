@@ -39,7 +39,9 @@ def test_shared_supported_matrix_publication_readback_and_fork(
         source(tmp_path), source_agent, target_roots(tmp_path / "source-agent", source_agent)
     )
     seed_result = worker.convert(seed_request)
-    seed_operation = next(op for op in worker.transactions() if op.id == seed_result.operation_id)
+    seed_operation = next(
+        op for op in worker.list_transactions() if op.id == seed_result.operation_id
+    )
     stage = worker.store.artifacts(seed_operation).stage.native()
     request = ConversionRequest(
         SourceRequest(seed_result.target, stage.roots, stage.source_ref),
@@ -49,7 +51,7 @@ def test_shared_supported_matrix_publication_readback_and_fork(
     )
     snapshot = worker.adapters.reader(source_agent).snapshot(request.source)
     result = worker.convert(request)
-    operation = next(op for op in worker.transactions() if op.id == result.operation_id)
+    operation = next(op for op in worker.list_transactions() if op.id == result.operation_id)
     output = worker.store.artifacts(operation).stage.native()
     readback = worker.adapters.reader(target_agent).snapshot(
         SourceRequest(result.target, output.roots, output.source_ref)
@@ -154,7 +156,7 @@ def test_independent_native_sources_convert_in_the_target_model_view(
     result = worker.convert(request)
     assert result.lifecycle == "active"
     original = worker.adapters.reader(source_agent).snapshot(request.source).conversation
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
     stage = worker.store.artifacts(operation).stage.native()
     readback = (
         worker.adapters.reader(target_agent)

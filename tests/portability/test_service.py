@@ -132,7 +132,7 @@ def operation_after_crash(tmp_path, conversion, point):
     with pytest.raises(Crash):
         worker.convert(conversion)
     restarted = service(tmp_path)
-    operation = restarted.transactions()[0]
+    operation = restarted.list_transactions()[0]
     return restarted, operation, restarted.store.artifacts(operation).stage.native()
 
 
@@ -163,7 +163,7 @@ def test_actual_adapter_publication_and_repeat(tmp_path, agent, compact):
     writer = builtin_adapters().writer(agent)
     declared = writer.normalizations(writer.profile)
     assert result.normalizations == tuple(item.kind for item in declared)
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
     artifacts = worker.store.artifacts(operation)
     staged = artifacts.stage.native()
     assert staged.roots.cwd == conversion.source.roots.cwd.resolve()
@@ -228,7 +228,7 @@ def test_dry_run_writes_nothing_and_snapshots_once(tmp_path, agent):
     result = worker.convert(conversion, dry_run=True)
     assert (result.dry_run, result.operation_id, result.lifecycle) == (True, None, "preview")
     assert tree(tmp_path) == before
-    assert worker.transactions() == ()
+    assert worker.list_transactions() == ()
 
 
 @pytest.mark.parametrize(
@@ -261,7 +261,7 @@ def test_file_and_registry_boundary_restart(tmp_path, point):
     result = restarted.resume(operation.id)
     assert (result.lifecycle, result.target) == ("active", operation.target)
     assert (staged.roots.store / staged.source_ref).read_bytes() == staged.files[0].data
-    assert restarted.transactions()[0].state == "complete"
+    assert restarted.list_transactions()[0].state == "complete"
     assert len(registry.load_registry(restarted.registry_path)["threads"]) == 1
 
 
@@ -640,7 +640,7 @@ def test_atomic_complete_file_and_collision(tmp_path):
     worker.fault = collision
     with pytest.raises(FileExistsError):
         worker.convert(conversion)
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
     staged = worker.store.artifacts(operation).stage.native()
     assert (staged.roots.store / staged.source_ref).read_bytes() == b"unrelated collision"
     with pytest.raises(PreservationError, match="never recreate"):
@@ -680,7 +680,7 @@ def test_configuration_drift_prevents_first_external_publication(tmp_path):
     with pytest.raises(PreservationError, match="configuration changed"):
         service(tmp_path, fault=drift).convert(conversion)
     assert tree(target.store) == before
-    first = service(tmp_path).transactions()[0]
+    first = service(tmp_path).list_transactions()[0]
     result = service(tmp_path).convert(conversion)
     assert result.operation_id != first.id
 
@@ -718,7 +718,7 @@ def test_snapshot_called_once_and_preservation_refusal_precedes_journal(tmp_path
         worker.convert(conversion)
     assert reader.calls == 1
     assert tree(tmp_path) == before
-    assert worker.transactions() == ()
+    assert worker.list_transactions() == ()
 
 
 @pytest.mark.parametrize("mutation", ["version", "unknown", "steps", "symlink", "artifacts"])
@@ -803,7 +803,7 @@ def test_parallel_converts_share_one_operation(tmp_path):
         results = list(executor.map(lambda _: service(tmp_path).convert(conversion), range(4)))
     assert len({result.target for result in results}) == 1
     assert sorted(result.reused for result in results) == [False, True, True, True]
-    assert len(service(tmp_path).transactions()) == 1
+    assert len(service(tmp_path).list_transactions()) == 1
 
 
 def test_refresh_scanned_target_and_user_fields_survive_registry_receipt(tmp_path):
@@ -863,7 +863,7 @@ def test_initial_artifact_durable_write_crash_has_private_rollback(tmp_path, mon
         service(tmp_path).convert(conversion)
     monkeypatch.setattr(operations, "atomic_write_bytes", write)
     restarted = service(tmp_path)
-    operation = restarted.transactions()[0]
+    operation = restarted.list_transactions()[0]
     assert operation.state == "prepared"
     assert restarted.rollback(operation.id).state == "rolled_back"
     assert list(conversion.target_roots.store.rglob("*.jsonl")) == []
@@ -893,7 +893,7 @@ def test_failed_atomic_publication_never_streams_to_final_filename(tmp_path, mon
     monkeypatch.setattr(service_module.os, "fsync", real_fsync)
     assert list(conversion.target_roots.store.rglob("*.jsonl")) == []
     restarted = service(tmp_path)
-    assert restarted.resume(restarted.transactions()[0].id).lifecycle == "active"
+    assert restarted.resume(restarted.list_transactions()[0].id).lifecycle == "active"
 
 
 def test_attachment_and_branch_are_part_of_identity(tmp_path):
@@ -942,7 +942,7 @@ def test_picker_metadata_mismatch_fails_before_journal(tmp_path, field):
     with pytest.raises(PreservationError, match="picker metadata"):
         worker.convert(conversion)
     assert tree(tmp_path) == before
-    assert worker.transactions() == ()
+    assert worker.list_transactions() == ()
 
 
 def test_native_codex_archive_moves_path_and_preserves_lifecycle(tmp_path):
@@ -988,13 +988,13 @@ def test_ordinary_failure_is_durable_and_recovery_clears_diagnostic(tmp_path):
     with pytest.raises(OSError, match="registry unavailable"):
         worker.convert(conversion)
     restarted = service(tmp_path)
-    operation = restarted.transactions()[0]
+    operation = restarted.list_transactions()[0]
     assert (operation.last_error, operation.step("registry").phase) == (
         "registry unavailable",
         "intent",
     )
     assert restarted.resume(operation.id).lifecycle == "active"
-    assert restarted.transactions()[0].last_error is None
+    assert restarted.list_transactions()[0].last_error is None
 
 
 def test_completed_journal_requires_persisted_index_boundary(tmp_path):
@@ -1052,7 +1052,7 @@ def test_recovery_fsyncs_native_bytes_interrupted_before_first_data_fsync(
 
     monkeypatch.setattr(os, "fsync", track)
     worker = service(tmp_path)
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
 
     def check_receipt(point, current):
         receipt = "before:index:done" if boundary == "index" else "before:prepare:0:done"
@@ -1177,7 +1177,7 @@ def test_owned_partial_private_write_is_recoverable_or_cleaned(tmp_path, finish)
     with pytest.raises(Crash):
         worker.convert(conversion)
     restarted = service(tmp_path)
-    operation = restarted.transactions()[0]
+    operation = restarted.list_transactions()[0]
     assert operation.step("prepare:0").inode > 0
     if finish == "resume":
         assert restarted.resume(operation.id).lifecycle == "active"
@@ -1206,7 +1206,7 @@ def test_private_creation_without_inode_receipt_can_be_abandoned_safely(tmp_path
         service(tmp_path).convert(conversion)
     monkeypatch.setattr(os, "open", real_open)
     worker = service(tmp_path)
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
     assert operation.step("prepare:0").inode == 0
     result = worker.rollback(operation.id)
     assert result.state == "rolled_back"
@@ -1269,7 +1269,7 @@ def test_codex_unverified_private_creation_recovers_forward_after_index_append(
         service(tmp_path).convert(conversion)
     monkeypatch.setattr(os, "open", real_open)
     worker = service(tmp_path)
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
     assert operation.step("index").phase == "done"
     with pytest.raises(PreservationError, match="forward recovery"):
         worker.rollback(operation.id)

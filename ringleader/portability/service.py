@@ -541,9 +541,6 @@ class ConversionService:
             self._check_excluded(operation)
             return self._run(operation, self.store.artifacts(operation), reused=True)
 
-    def transactions(self) -> tuple[Operation, ...]:
-        return tuple(self.store.load(key) for key in self.store.ids())
-
     def list_transactions(self) -> tuple[Operation | UnreadableOperation, ...]:
         return self.store.list_operations()
 

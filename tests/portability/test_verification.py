@@ -166,7 +166,7 @@ def test_stored_operation_from_before_the_new_fields_is_reused(tmp_path):
     worker = service(tmp_path)
     conversion = request(tmp_path)
     first = worker.convert(conversion)
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
     path = worker.store.directory(operation.id) / "artifacts.json"
     artifacts = json.loads(path.read_bytes())
     del artifacts["compatibility"]["warnings"], artifacts["compatibility"]["needs_verification"]

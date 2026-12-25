@@ -136,7 +136,7 @@ def test_renamed_imported_codex_uses_native_name(environment):
     conversion = request(environment, "codex", target=initialized(environment / "target"))
     worker = service(environment)
     result = worker.convert(conversion)
-    stage = worker.store.artifacts(worker.transactions()[0]).stage.native()
+    stage = worker.store.artifacts(worker.list_transactions()[0]).stage.native()
     source = SourceRequest(result.target, stage.roots, stage.source_ref)
     scanner.source_for_thread(
         {"source": "codex", "nativeRoots": {"store": str(stage.roots.store)}}
@@ -304,7 +304,7 @@ def test_public_recovery_and_reuse_refuse_different_registry(environment, capsys
     worker = service(environment, fault=crash_at("after:create"))
     with pytest.raises(Crash):
         worker.convert(conversion)
-    operation = worker.transactions()[0]
+    operation = worker.list_transactions()[0]
     wrong = environment / "wrong-registry.json"
     before = tree(environment)
     assert (
@@ -348,7 +348,7 @@ def test_public_recovery_and_reuse_refuse_different_registry(environment, capsys
     with pytest.raises(PreservationError, match="belongs to registry"):
         other.convert(conversion)
     assert service(environment).convert(conversion).reused
-    assert len(worker.transactions()) == 1 and not wrong.exists()
+    assert len(worker.list_transactions()) == 1 and not wrong.exists()
 
 
 @pytest.fixture
