@@ -315,6 +315,13 @@ def memory_instruction_targets(checkout: Path) -> InstructionTargets:
         raise PublishGitError(f"Cannot verify agent instruction targets: {exc}") from exc
 
 
+def _linked_instructions(checkout: Path) -> InstructionTargets:
+    try:
+        return instruction_targets(checkout, ())
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PublishGitError(f"Cannot verify agent instruction targets: {exc}") from exc
+
+
 def _validate_report_targets(receipt: PublishReceipt, paths: Sequence[str]) -> None:
     root = Path(receipt.checkout).resolve()
     includes_memory = any(isinstance(item.origin, MemoryOrigin) for item in receipt.items)
@@ -322,11 +329,14 @@ def _validate_report_targets(receipt: PublishReceipt, paths: Sequence[str]) -> N
         PurePath(str(claude_config_dir().resolve()).casefold()) if includes_memory else None
     )
     protected = memory_instruction_targets(root) if includes_memory else None
+    linked = _linked_instructions(root) if receipt.worktree else None
     for value in paths:
         path = root / _validated_report_path(value)
         resolved = path.resolve()
         if not resolved.is_relative_to(root):
             raise PublishGitError("integrator report has an unsafe checkout path")
+        if linked and linked.protects(resolved):
+            raise PublishGitError("integrator changed an agent instruction path")
         if (
             protected
             and claude_config is not None
@@ -513,6 +523,10 @@ def branch_exists(receipt: PublishReceipt) -> bool:
     return git_ok(_history(receipt), "rev-parse", "--verify", "-q", f"{receipt.branch}^{{commit}}")
 
 
+def branch_tip(receipt: PublishReceipt) -> str | None:
+    return _ref_commit(_history(receipt), receipt.branch)
+
+
 def _ref_commit(history: str, ref: str) -> str | None:
     found = _run(history, "rev-parse", "--verify", "-q", ref)
     if found.returncode not in {0, 1}:
@@ -533,7 +547,7 @@ def find_prepared_commit(receipt: PublishReceipt) -> str | None:
     if receipt.worktree is None or receipt.expected_tree is None:
         return None
     history, base = _history(receipt), receipt.base_commit
-    tip = _ref_commit(history, receipt.branch)
+    tip = branch_tip(receipt)
     candidates = [tip] if tip else []
     if target := target_commit(receipt):
         rows = git_text(history, "rev-list", "--parents", f"{base}..{target}").splitlines()
@@ -612,12 +626,20 @@ def has_landed(receipt: PublishReceipt) -> bool:
         return False
     commit = receipt.commit or find_prepared_commit(receipt)
     if commit is None:
-        commit = _ref_commit(_history(receipt), receipt.branch)
+        commit = branch_tip(receipt)
         if commit == receipt.base_commit:
             return False
         if commit is None:
             raise PublishGitError("the branch is gone, so a commit on it may have landed")
-    return find_landing(receipt, commit) is not None
+    if find_landing(receipt, commit) is not None:
+        return True
+    history, target = _history(receipt), target_commit(receipt)
+    assert target is not None
+    if not _same_content(history, target, receipt.base_commit, receipt.changed_paths):
+        raise PublishGitError(
+            "the target changed a published file since, which can hide a squash or rebase"
+        )
+    return False
 
 
 def can_abandon(receipt: PublishReceipt) -> bool:

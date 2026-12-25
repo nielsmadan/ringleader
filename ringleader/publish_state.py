@@ -59,6 +59,7 @@ class WorktreeClaim:
     target: str
     subject: str = COMMIT_SUBJECT
     checks: tuple[tuple[str, ...], ...] = ()
+    changed_harvests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,7 @@ _RECEIPT_KEYS = {
     "createdAt",
 }
 _ITEM_KEYS = {"harvestId", "digest", "token", "relativePath"}
-_WORKTREE_KEYS = {"repository", "gitDir", "target", "subject", "checks"}
+_WORKTREE_KEYS = {"repository", "gitDir", "target", "subject", "checks", "changedHarvests"}
 
 
 def _receipt_path(receipt_id: str) -> Path:
@@ -228,12 +229,16 @@ def _parse_worktree(data: object) -> WorktreeClaim:
         for check in checks
     ):
         raise PublishStateError("invalid receipt checks")
+    changed = data["changedHarvests"]
+    if not isinstance(changed, list) or any(not isinstance(item, str) for item in changed):
+        raise PublishStateError("invalid receipt changedHarvests")
     return WorktreeClaim(
         repository=_require_string(data, "repository"),
         git_dir=_require_string(data, "gitDir"),
         target=_require_string(data, "target"),
         subject=_require_string(data, "subject"),
         checks=tuple(tuple(check) for check in checks),
+        changed_harvests=tuple(changed),
     )
 
 
@@ -361,6 +366,7 @@ def _worktree_data(claim: WorktreeClaim, *, private: bool) -> dict[str, object]:
         "gitDir": claim.git_dir,
         "target": claim.target,
         "subject": claim.subject,
+        "changedHarvests": list(claim.changed_harvests),
         **({"checks": [list(check) for check in claim.checks]} if private else {}),
     }
 
@@ -936,7 +942,10 @@ def _verify_outcome(
         return None
     landing = find_landing(receipt, commit, merged_as=merged_as)
     if landing is None:
-        raise PublicationOpen(f"publication has not landed on {receipt.worktree.target}")
+        raise PublicationOpen(
+            f"publication has not landed on {receipt.worktree.target} as far as Git can show; "
+            "if it was merged in another form, name that commit with --merged-as"
+        )
     return landing
 
 
@@ -1202,11 +1211,15 @@ def consume_publish(
         if receipt.worktree is not None:
             queued = {item.harvest_id for item in snapshot.items}
             kept = tuple(item for item in receipt.items if _is_unchanged(item, queued))
-            changed = tuple(item.harvest_id for item in receipt.items if item not in kept)
+            changed = (
+                *receipt.worktree.changed_harvests,
+                *(item.harvest_id for item in receipt.items if item not in kept),
+            )
             if not kept:
                 _remove_receipt_unlocked(receipt.receipt_id)
                 return ConsumeResult(receipt_id, 0, (), landing=landing, changed=changed)
-            receipt = replace(receipt, items=kept)
+            claim = replace(receipt.worktree, changed_harvests=changed)
+            receipt = replace(receipt, items=kept, worktree=claim)
         _validate_memory_receipt_items(receipt, snapshot)
         selected = _reload_receipt_items(
             receipt, allow_missing=receipt.state == "finishing" or receipt.worktree is not None

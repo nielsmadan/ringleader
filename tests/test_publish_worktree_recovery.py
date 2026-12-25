@@ -423,6 +423,78 @@ def test_a_changed_harvest_does_not_hold_up_the_others(world, change):
     assert publish_state.list_receipts() == ((), ())
 
 
+def test_changed_harvests_are_still_reported_after_an_interruption(world, monkeypatch):
+    changed = write_harvest("s1")
+    write_harvest("s2", "cache")
+    publication = world.published()
+    world.merge(publication["branch"])
+    changed.path.write_text(changed.path.read_text() + "\nmore\n")
+    restore = _killed_at(monkeypatch, registry, "commit_registry")
+    with pytest.raises(Killed):
+        world.settle()
+    restore()
+    assert world.settle()[0]["changedHarvests"] == [changed.harvest_id]
+    assert queue() == {changed.harvest_id}
+
+
+def test_a_half_consumed_publication_is_finished_without_its_repository(world, monkeypatch):
+    write_harvest()
+    publication = world.published()
+    world.merge(publication["branch"])
+    restore = _killed_at(monkeypatch, registry, "commit_registry")
+    with pytest.raises(Killed):
+        world.settle()
+    restore()
+    shutil.rmtree(world.main)
+    assert world.settle(publication["receiptId"], "--target", "main")[0]["status"] == "published"
+    assert publish_state.list_receipts() == ((), ())
+
+
+def test_a_squash_beside_another_change_does_not_count_as_a_rejection(world):
+    lines = [f"line {number}\n" for number in range(8)]
+    (world.main / "README.md").write_text("".join(lines))
+    git(world.main, "commit", "-qam", "long")
+    write_harvest()
+    receipt_id = world.begin()["publication"]["receiptId"]
+    world.edit("".join([*lines[:6], "learned\n", *lines[6:]]))
+    publication = world.commit(receipt_id)["publication"]
+    (world.main / "README.md").write_text("".join([*lines[:3], "changed\n", *lines[4:]]))
+    git(world.main, "commit", "-qam", "nearby")
+    merged = squash(world, publication["branch"])
+
+    (waiting,) = world.settle()
+    assert (waiting["status"], "--merged-as" in waiting["message"]) == ("open", True)
+    assert world.ok("release", receipt_id)["code"] == "landing-unknown"
+    assert world.settle(receipt_id, "--merged-as", merged)[0]["status"] == "published"
+
+
+def test_a_merged_commit_cannot_be_named_when_none_was_made(world, monkeypatch):
+    item = write_harvest()
+    publication = world.begin()["publication"]
+    world.edit()
+    restore = _killed_at(monkeypatch, publish_worktree, "run_unattended")
+    with pytest.raises(Killed):
+        world.commit(publication["receiptId"])
+    restore()
+    (world.main / "README.md").write_text("typo\n")
+    git(world.main, "commit", "-qam", "typo")
+    typo = git(world.main, "rev-parse", "main")
+    (unfinished,) = world.settle(publication["receiptId"], "--merged-as", typo)
+    assert unfinished["status"] == "unfinished"
+    assert queue() == {item.harvest_id}
+
+
+def test_the_publications_own_branch_on_any_remote_is_no_target(world):
+    write_harvest()
+    publication = world.published()
+    branch = publication["branch"]
+    git(world.main, "remote", "add", "my/fork", "https://github.com/me/fork.git")
+    for remote in ("origin", "my/fork", "gone/remote"):
+        git(world.main, "update-ref", f"refs/remotes/{remote}/{branch}", publication["commit"])
+        refused = world.ok("settle", publication["receiptId"], "--target", f"{remote}/{branch}")
+        assert refused["code"] == "unknown-target"
+
+
 def test_an_unreadable_harvest_file_is_not_taken_for_a_changed_one(world, monkeypatch):
     item = write_harvest()
     publication = world.published()

@@ -630,7 +630,7 @@ instead. `publication` is null when `begin` was `empty`.
   `check-refused` or `check-failed` for the subject and branch name.
 - **Refusal codes of `commit`**: `worktree-missing`, `worktree-changed`, `bad-report`,
   `not-text`, `filtered-path`, `too-large`, `secret-found`, `check-refused`, `check-failed`,
-  `commit-failed`, `commit-altered`.
+  `git-failed`, `commit-failed`, `commit-altered`.
 - **Refusal codes of `settle` with `--target`**: `unknown-target`.
 - **Refusal codes of `release`**: `landed`, and `landing-unknown` when Git cannot tell and
   `--not-landed` was not given.

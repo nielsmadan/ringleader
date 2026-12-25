@@ -359,6 +359,7 @@ def test_the_receipt_listing_does_not_show_check_arguments(world):
 
 
 _NOT_DOCS = "integrator changed a non-documentation path"
+_INSTRUCTIONS = "integrator changed an agent instruction path"
 
 
 @pytest.mark.parametrize("path", ("docs/a/guide.rst", "README", "SECURITY.txt", "CHANGELOG.md"))
@@ -373,7 +374,7 @@ def test_documents_can_be_committed(world, path):
     ("path", "reported", "message"),
     (
         ("src/app.py",) * 2 + (_NOT_DOCS,),
-        ("AGENTS.md",) * 2 + (_NOT_DOCS,),
+        ("AGENTS.md",) * 2 + (_INSTRUCTIONS,),
         (".github/workflows/security.yml",) * 2 + (_NOT_DOCS,),
         ("src/security.py",) * 2 + (_NOT_DOCS,),
         ("prompts/support-agent.md",) * 2 + (_NOT_DOCS,),
@@ -382,7 +383,7 @@ def test_documents_can_be_committed(world, path):
         ("docs/requirements.txt",) * 2 + (_NOT_DOCS,),
         ("docs/.gitattributes",) * 2 + (_NOT_DOCS,),
         ("docs/.claude/rules.md",) * 2 + (_NOT_DOCS,),
-        ("docs/GEMINI.md",) * 2 + (_NOT_DOCS,),
+        ("docs/GEMINI.md",) * 2 + (_INSTRUCTIONS,),
         ("docs/new.md", "README.md", "integrator report does not match Git status"),
     ),
 )
@@ -540,7 +541,8 @@ def test_a_worktree_made_by_someone_else_meanwhile_is_left_alone(world, branch):
     )
     refused = world.begin("--branch", "docs-x", "--check", check)
     assert refused["code"] == "git-failed"
-    assert str(world.tree) in refused["message"]
+    assert refused["message"].count(str(world.tree)) == 1
+    assert refused["message"].endswith("branch docs-x")
     assert env.read_text() == "local"
     assert f"refs/heads/{branch}" in _refs(world)
 
@@ -627,6 +629,53 @@ def test_a_secret_in_the_subject_or_branch_stops_begin(world, arguments):
     assert (refused["status"], refused["code"]) == ("refused", "secret-found")
     assert GITHUB_TOKEN not in json.dumps(refused)
     assert publish_state.list_receipts()[0] == ()
+
+
+@pytest.mark.parametrize("branch", ("Docs-Notes", "Main"))
+def test_a_branch_that_differs_only_in_case_is_the_same_branch(world, branch):
+    write_harvest()
+    git(world.main, "branch", "docs-notes")
+    git(world.main, "pack-refs", "--all")
+    assert world.begin("--branch", branch)["code"] == "branch-exists"
+    assert _refs(world) == ["refs/heads/docs-notes", "refs/heads/main"]
+
+
+@pytest.mark.parametrize("path", ("docs/guide.md", "docs/commands/new.md"))
+def test_agent_instructions_behind_a_link_are_not_documents(world, path):
+    (world.main / "docs" / "commands").mkdir(parents=True)
+    (world.main / "docs" / "guide.md").write_text("guide\n")
+    (world.main / "docs" / "commands" / "run.md").write_text("run\n")
+    (world.main / "AGENTS.md").symlink_to("docs/guide.md")
+    (world.main / ".claude").mkdir()
+    (world.main / ".claude" / "commands").symlink_to("../docs/commands")
+    git(world.main, "add", "-A")
+    git(world.main, "commit", "-qm", "links")
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit("changed\n", path)
+    refused = world.commit(publication["receiptId"])
+    assert (refused["code"], refused["message"]) == (
+        "bad-report",
+        "integrator changed an agent instruction path",
+    )
+
+
+def test_a_refused_new_file_can_be_dropped_for_the_retry(world):
+    write_harvest()
+    publication = world.begin()["publication"]
+    world.edit(f"{GITHUB_TOKEN}\n", "docs/new.md")
+    assert world.commit(publication["receiptId"])["code"] == "secret-found"
+    (world.tree / "docs" / "new.md").unlink()
+    world.edit()
+    assert world.commit(publication["receiptId"])["publication"]["changedPaths"] == ["README.md"]
+
+
+def test_a_harvests_title_counts_towards_the_limit(world):
+    item = write_harvest("s1", "x" * (publish_state.MAX_BYTES - 1))
+    begun = world.begin()
+    assert [(row["harvestId"], row["code"]) for row in begun["retained"]] == [
+        (item.harvest_id, "too-large")
+    ]
 
 
 def test_an_existing_bundle_file_is_never_overwritten(world):

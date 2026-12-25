@@ -141,18 +141,26 @@ begun -> prepared -> committed -> finishing -> (removed)
   its index. Git's location variables, which a Git hook sets, are dropped first. A new worktree
   inside a checkout, of any repository, has to be ignored there. Git answers whether a path is
   inside one, so letter case and separate Git directories do not matter. The local branch with
-  the target's name is refused as a branch to commit on.
+  the target's name is refused as a branch to commit on. Branch names that differ only in case
+  count as one, because on macOS and Windows creating the second can move the first.
 - **Only prose is committed.** In a checkout the user sees the commit; here a pushed branch can
   start a changed workflow. `publish_git.is_document` allows Markdown, reStructuredText and
   AsciiDoc files under `docs`, `doc` or `documentation`, and in the root the usual names
   (`README`, `CHANGELOG`, `CONTRIBUTING`, `SECURITY`, `SUPPORT`) in those formats, as `.txt` or
   without a suffix. It refuses names that start with a dot, agent instruction files and symlinks.
+  A document that an instruction file or folder links to, such as `AGENTS.md -> docs/guide.md`,
+  is refused too.
 - **A published harvest is a landed one.** `publish_git.find_landing` accepts the commit itself, a
   commit with the same patch, or identical files at the target, in that order. It returns None
   only when Git showed that none of them is there, and raises when Git cannot tell. `settle`
   turns that into `blocked`, and `release` needs `--not-landed`. `consume_publish` calls it under
   the publish lock. See
   [0020](../decisions/0020-count-a-harvest-as-published-when-it-lands.md).
+- **`has_landed` is stricter than `find_landing`,** because `release` acts on a "no". It also
+  raises when the target changed a published file since the base.
+- **A `finishing` receipt needs no Git,** so it can be finished when its repository is gone. A
+  landed one that was not settled before its repository moved cannot be: move the folder back,
+  settle, and move it again.
 - **The claim is on the harvest, not on its text.** A harvest that is edited while its branch is
   open stays claimed. When the publication lands, the unchanged harvests are consumed and the
   edited one returns to the queue, reported in `changedHarvests`.

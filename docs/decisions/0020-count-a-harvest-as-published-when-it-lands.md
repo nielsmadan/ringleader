@@ -19,8 +19,9 @@ target is a branch recorded at the start, by default the branch the work was bas
   the target has a commit with the same patch, or when the published files are identical there.
   Each of the three survives the removal of the worktree, and the last two cover rebase and
   squash merges.
-- A squash or rebase whose text review changed cannot be recognised. The caller names the merged
-  commit. `rl` verifies that it is on the target, is not part of the publication's base and
+- A squash or rebase cannot always be recognised: not when review changed the text, and not when
+  the target changed a nearby line of the same file, because then neither the patch nor the file
+  is the same. The caller names the merged commit. `rl` verifies that it is on the target, is not part of the publication's base and
   changes a published file. It cannot verify that the commit carries the knowledge: an unrelated
   later commit to the same file passes, so the caller vouches for it.
 - **Landed once is landed.** A commit that was merged and later reverted counts, and so does a
@@ -30,7 +31,8 @@ target is a branch recorded at the start, by default the branch the work was bas
   harvests to the queue. It refuses a publication that has landed.
 - **"Cannot tell" is never "not landed".** When the target ref, the branch or the commit is gone,
   the clone is shallow or Git fails, `settle` reports `blocked` and `release` refuses until the
-  caller states `--not-landed`.
+  caller states `--not-landed`. `release` also refuses when the target changed a published file
+  since the base, because that can hide a squash. `settle` calls such a publication `open`.
 - A harvest that changed during the review goes back to the queue when the others are consumed.
 - `rl` reads local refs and never fetches, so the caller decides how fresh the answer is, for
   `release` as much as for `settle`.

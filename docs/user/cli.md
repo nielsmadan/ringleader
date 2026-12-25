@@ -388,7 +388,7 @@ rl harvests worktree commit "$receipt" --report "$private/report.txt"
 | `begin` | Claims the harvests that belong to the repository, oldest first, up to 100 items or 128 KiB, and writes them to `--bundle`. Opens the branch in a new worktree (`--create PATH --repo PATH --base REF`) or in a clean one you name (`--worktree PATH`). |
 | `commit RECEIPT --report FILE` | Checks that exactly the reported files changed and that they are documentation, checks the added text, and commits with the repository's hooks on. |
 | `settle [RECEIPT]` | Resumes interrupted publications and consumes the harvests of those that have landed. |
-| `release RECEIPT` | Gives the harvests of a rejected or abandoned branch back to the queue. Leaves the branch and worktree alone. Refuses when the text has landed, and also when Git cannot tell, unless you state `--not-landed`. |
+| `release RECEIPT` | Gives the harvests of a rejected or abandoned branch back to the queue. Leaves the branch and worktree alone. Refuses when the text has landed. Refuses too when Git cannot tell, for example because the target changed one of the files since; state `--not-landed` if you know that the text is not there. |
 
 - **Branch and subject** are yours: `--branch NAME` (default `harvest-docs-<id>`) and
   `--subject TEXT` (default `chore: update docs`). With `--worktree`, `--branch` can also name the
@@ -398,8 +398,9 @@ rl harvests worktree commit "$receipt" --report "$private/report.txt"
   origin's default branch. Use `origin/main` as the base when your local `main` can be old.
 - **Fetch before `settle` and before `release`.** They compare against local refs, and with an old
   one a merged branch looks open. `settle` names the ref and commit in `target` and
-  `targetCommit`. It recognises merge, rebase and squash. If review changed the text in a squash,
-  name the merged commit: `settle RECEIPT --merged-as COMMIT`, with the full ID. `rl` cannot see
+  `targetCommit`. It recognises a merge, and a rebase or squash with the same patch or the same
+  files. It misses a squash or rebase when review changed the text or when the target changed a
+  nearby line. Then name the merged commit: `settle RECEIPT --merged-as COMMIT`, with the full ID. `rl` cannot see
   whether that commit carries the knowledge, so you vouch for it. After the target branch was
   renamed, name the new one: `settle RECEIPT --target BRANCH`.
 - **Documentation only:** Markdown, reStructuredText and AsciiDoc files under `docs`, `doc` or
@@ -412,6 +413,10 @@ rl harvests worktree commit "$receipt" --report "$private/report.txt"
   on the added text, next to the built-in secret patterns. A command that is missing, crashes or
   takes more than two minutes blocks too. Only added lines are checked, so a secret split over a
   new and an existing line can be missed.
+- **Settle before you move the repository.** Afterwards a landed branch cannot be compared. Move
+  the folder back, settle, and move it again.
+- **Do not build an unreviewed branch with secrets in the environment.** Some documentation
+  builders run code from Markdown.
 - **Archive the sessions yourself.** `settle` reports a publication as `blocked` while a session
   behind it is still live, and does not archive it.
 

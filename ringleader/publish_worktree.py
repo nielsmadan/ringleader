@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from .publish_git import (
     COMMIT_SUBJECT,
     Landing,
     PublishGitError,
+    branch_tip,
     common_dir,
     filtered_paths,
     find_prepared_commit,
@@ -210,21 +212,35 @@ def _target(git_dir: Path, requested: str | None, base: str | None) -> str:
     return found
 
 
+def _as_file_name(branch: str) -> str:
+    """Git keeps branches as files, and macOS and Windows ignore case and Unicode form in those."""
+    return unicodedata.normalize("NFC", branch).casefold()
+
+
+def _find_branch(git_dir: Path, name: str) -> str | None:
+    names = git_text(git_dir, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/")
+    wanted = _as_file_name(name)
+    return next((found for found in names.splitlines() if _as_file_name(found) == wanted), None)
+
+
 def _new_branch(git_dir: Path, requested: str | None) -> str:
     name = requested or f"harvest-docs-{uuid.uuid4().hex[:8]}"
     ref = f"refs/heads/{name}"
     if name.startswith("-") or name == "HEAD" or not git_ok(git_dir, "check-ref-format", ref):
         raise WorktreeRefused("bad-branch", "not a valid branch name")
-    if git_ok(git_dir, "show-ref", "--verify", "--quiet", ref):
-        raise WorktreeRefused("branch-exists", f"branch already exists: {name}")
+    if found := _find_branch(git_dir, name):
+        raise WorktreeRefused("branch-exists", f"branch already exists: {found}")
     return ref
 
 
-def _same_branch(target: str, branch: str) -> bool:
+def _same_branch(git_dir: Path, target: str, branch: str) -> bool:
     """Whether they are one branch, or a remote-tracking ref and its local namesake."""
-    if target.startswith("refs/remotes/"):
-        return target.split("/", 3)[-1] == branch.removeprefix("refs/heads/")
-    return target == branch
+    remotes = git_text(git_dir, "remote").splitlines()
+    prefixes = ["refs/heads/", *(f"refs/remotes/{remote}/" for remote in remotes)]
+    known = [target.removeprefix(prefix) for prefix in prefixes if target.startswith(prefix)]
+    parts = target.split("/")[2:]
+    names = known or ["/".join(parts[start:]) for start in range(len(parts))]
+    return _as_file_name(branch.removeprefix("refs/heads/")) in map(_as_file_name, names)
 
 
 def _in_checkout(path: Path, *, ignored_ok: bool) -> bool:
@@ -305,7 +321,7 @@ def _place(request: BeginRequest) -> _Place:
             "base-not-in-target",
             f"the base holds commits that are not in {place.target}; the branch would carry them",
         )
-    if _same_branch(place.target, place.branch):
+    if _same_branch(place.repository.git_dir, place.target, place.branch):
         raise WorktreeRefused("bad-branch", "this is the branch that the commit has to reach")
     bundle = request.bundle.resolve()
     if bundle.is_relative_to(place.checkout) or _in_checkout(bundle, ignored_ok=False):
@@ -331,7 +347,7 @@ def _destination(
 
 
 def _refuse_item(
-    item: harvests.Harvest, destination: str, claimed: set[str]
+    item: harvests.Harvest, destination: str, claimed: set[str], size: int
 ) -> tuple[RetainedCode, str] | None:
     if destination == "elsewhere":
         return "other-repository", "belongs to another repository"
@@ -341,7 +357,7 @@ def _refuse_item(
         return "unclear-destination", "the recorded remote and folder do not name one repository"
     if item.harvest_id in claimed:
         return "claimed", "already part of another publication"
-    if item.content_bytes > MAX_BYTES:
+    if size > MAX_BYTES:
         return "too-large", f"exceeds {MAX_BYTES} UTF-8 bytes"
     return None
 
@@ -361,6 +377,7 @@ def select_harvests(
     ]
     selected: list[harvests.Harvest] = []
     size = 0
+    sizes = {item.token: item.content_bytes + len((item.name or "").encode()) for item in pending}
 
     def keep(item: harvests.Harvest, code: RetainedCode, message: str) -> None:
         retained.append(Retained(item.harvest_id, item.session_id, code, message))
@@ -371,16 +388,16 @@ def select_harvests(
         destination = _destination(item, repository)
         if destination == "elsewhere" and not named:
             continue
-        refusal = _refuse_item(item, destination, claimed)
+        refusal = _refuse_item(item, destination, claimed, sizes[item.token])
         if refusal is not None:
             keep(item, *refusal)
-        elif len(selected) == MAX_ITEMS or size + item.content_bytes > MAX_BYTES:
+        elif len(selected) == MAX_ITEMS or size + sizes[item.token] > MAX_BYTES:
             keep(item, "over-limit", "left for a later publication")
         elif failure := find_failure(f"{item.name}\n{item.content}", request.checks):
             keep(item, failure.code, failure.message)
         else:
             selected.append(item)
-            size += item.content_bytes
+            size += sizes[item.token]
     return selected, retained
 
 
@@ -408,8 +425,11 @@ def _open_branch(place: _Place) -> None:
         # After a failure the path and the branch can be somebody else's.
         if place.action == "create" and status == 0:
             _remove_new_worktree(place)
-        left = f"; not removed: {place.checkout}" if place.checkout.exists() else ""
-        raise WorktreeRefused("git-failed", f"could not open the branch: {error}{left}") from error
+        left = [str(place.checkout)] if place.checkout.exists() else []
+        if place.action != "keep" and _find_branch(place.repository.git_dir, name):
+            left.append(f"branch {name}")
+        rest = f"; not removed: {', '.join(left)}" if left else ""
+        raise WorktreeRefused("git-failed", f"could not open the branch: {error}{rest}") from error
 
 
 def _remove_new_worktree(place: _Place) -> None:
@@ -480,7 +500,10 @@ def _require_worktree(receipt: PublishReceipt, claim: WorktreeClaim) -> bytes:
         raise WorktreeRefused("worktree-changed", str(error)) from error
     if (state.branch, state.head) != (receipt.branch, receipt.base_commit):
         raise WorktreeRefused("worktree-changed", "the worktree left the recorded branch or base")
-    return state.status
+    # A refused attempt leaves its files staged, and the retry may drop one of them.
+    if not git_ok(checkout, "reset", "-q"):
+        raise WorktreeRefused("git-failed", "could not reset the worktree's index")
+    return read_status(checkout)
 
 
 def _read_text(checkout: str, tree: str, path: str) -> str | None:
@@ -560,7 +583,8 @@ def commit(receipt_id: str, report: Path) -> PublishReceipt:
 
 
 def _consume(receipt: PublishReceipt, merged_as: str | None) -> Settlement:
-    compared = target_commit(receipt)
+    # What is left of a finishing receipt needs no Git, and its repository may be gone.
+    compared = target_commit(receipt) if receipt.state != "finishing" else None
     commit = receipt.commit or merged_as
     try:
         result = consume_publish(receipt.receipt_id, commit=commit, merged_as=merged_as)
@@ -587,6 +611,8 @@ def _settle(receipt: PublishReceipt, merged_as: str | None = None) -> Settlement
             found = find_prepared_commit(receipt)
             if found is not None:
                 receipt = record_commit(receipt.receipt_id, found)
+            elif branch_tip(receipt) == receipt.base_commit:
+                return Settlement(receipt, "unfinished", "no commit was made")
             elif merged_as is None and has_landed(receipt):
                 message = "a commit that was not checked has landed; name it with --merged-as"
                 return Settlement(receipt, "blocked", message)
@@ -610,8 +636,11 @@ def release(receipt_id: str, *, not_landed: bool = False) -> PublishReceipt:
 
 def _retarget(receipt_id: str, target: str) -> None:
     receipt, claim = load_worktree_receipt(receipt_id)
-    found = _target(Path(claim.git_dir), target, None)
-    if _same_branch(found, receipt.branch):
+    if receipt.state == "finishing":
+        return
+    git_dir = Path(claim.git_dir)
+    found = _target(git_dir, target, None)
+    if _same_branch(git_dir, found, receipt.branch):
         raise WorktreeRefused("unknown-target", "the target cannot be the publication's own branch")
     retarget_worktree(receipt_id, found)
 

@@ -38,8 +38,9 @@ If the caller says that a branch was rejected or abandoned, run
 `rl harvests worktree release "$receipt_id"`. Never conclude any of these yourself.
 
 `release` refuses with `landed` when the text is on the target: settle it instead. It refuses with
-`landing-unknown` when Git cannot tell. Add `--not-landed` only if the caller states that the text
-did not reach the target; otherwise report the code and leave the receipt.
+`landing-unknown` when Git cannot tell, for example because the target changed the same file. Add
+`--not-landed` only if the caller states that the text did not reach the target, as with a pull
+request closed without a merge; otherwise report the code and leave the receipt.
 
 Report `changedHarvests`: those harvests were edited meanwhile and are pending again.
 
@@ -72,7 +73,8 @@ that document. Leave out personal details, credentials, and anything about the s
 Eligible are Markdown, reStructuredText and AsciiDoc files under `docs`, `doc` or `documentation`,
 and files in the root whose name starts with `readme`, `changelog`, `contributing`, `security` or
 `support` in those formats, as `.txt`, or without a suffix. Agent instruction files such as
-`AGENTS.md` and `CLAUDE.md`, names that start with a dot, and symlinks are not eligible. Do not use the `doc` adapter unless it can run without questions.
+`AGENTS.md` and `CLAUDE.md`, documents they link to, names that start with a dot, and symlinks are
+not eligible. Do not use the `doc` adapter unless it can run without questions.
 
 Write every changed path to the report, relative to the worktree, one per line. A rename needs
 both paths.
