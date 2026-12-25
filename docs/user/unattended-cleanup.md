@@ -185,6 +185,15 @@ rl data exclusions             # what is stored; opens no session
 rl data exclusions --forget    # remove it
 ```
 
-A later scan does not bring the text back while the exclusion stands. This does not delete a
+A later scan does not bring the text back while the exclusion stands. Run `rl data exclusions --forget`
+once after adding an exclusion so any text already copied into the registry or analysis index
+(including a transcript whose rows were dropped before it was excluded) is scrubbed from disk.
+If removing excluded rows from the analysis index is interrupted or another process holds the
+index before `VACUUM` and WAL truncation finish, the command says so and the next command that
+opens the index (`rl analyze`, `rl analyze --no-refresh`, or `rl data exclusions --forget`)
+finishes it, even if the exclusion list has been emptied in the meantime. If you used an older
+version of `rl` that already removed excluded rows without recording an unfinished scrub, run
+`rl data exclusions --forget` once to vacuum and truncate the WAL of every analysis index file.
+This does not delete a
 saved harvest or a handoff export (remove its file), and does not reach the summaries `rl analyze` generated for issues
 that span sessions, or the bundled Slimetrail's own search index.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from typing import Any
 
 from .. import contract_io, exclusions, stored_text
@@ -25,7 +26,7 @@ def cmd_exclusions(argv: list[str]) -> int:
     def work() -> dict[str, Any]:
         path, excluded = exclusions.configured_file(), exclusions.current()
         stored = (stored_text.forget if args.forget else stored_text.find)(args.registry)
-        return {
+        doc: dict[str, Any] = {
             "version": 1,
             "kind": "session_exclusions",
             "file": None if path is None else str(path),
@@ -35,19 +36,57 @@ def cmd_exclusions(argv: list[str]) -> int:
             "registryText": list(stored.registry_ids),
             "indexTranscripts": stored.index_transcripts,
         }
+        if args.forget:
+            doc["remainingIndexTranscripts"] = stored.remaining_index_transcripts
+            doc["scrubbedIndexes"] = list(stored.scrubbed_indexes)
+            doc["removedSidecars"] = list(stored.removed_sidecars)
+            doc["failedIndexes"] = [
+                {"path": item.path, "error": item.error} for item in stored.failed_indexes
+            ]
+        elif stored.failed_indexes:
+            doc["failedIndexes"] = [
+                {"path": item.path, "error": item.error} for item in stored.failed_indexes
+            ]
+        return doc
 
     if args.json:
-        return contract_io.run_json(work)
+        emitted: list[dict[str, Any]] = []
+
+        def run() -> dict[str, Any]:
+            result = work()
+            emitted.append(result)
+            return result
+
+        code = contract_io.run_json(run)
+        if code != 0:
+            return code
+        return 1 if emitted and emitted[0].get("failedIndexes") else 0
     doc = work()
+    failed = doc.get("failedIndexes", [])
+    scrubbed = doc.get("scrubbedIndexes", [])
+    sidecars = doc.get("removedSidecars", [])
+    remaining = doc.get("remainingIndexTranscripts", 0)
     if doc["file"] is None:
         print(f"no exclusion list — set one with `rl config set {exclusions.SETTING} <file>`")
-        return 0
-    verb = "removed" if args.forget else "still stored"
-    print(f"{doc['file']}: {doc['sessions']} sessions, {doc['paths']} paths")
-    print(
-        f"{verb}: text of {len(doc['registryText'])} sessions in the registry, "
-        f"{doc['indexTranscripts']} transcripts in the analysis index"
-    )
-    if not args.forget and (doc["registryText"] or doc["indexTranscripts"]):
-        print("run `rl data exclusions --forget` to remove it")
-    return 0
+    else:
+        verb = "removed" if args.forget else "still stored"
+        print(f"{doc['file']}: {doc['sessions']} sessions, {doc['paths']} paths")
+        print(
+            f"{verb}: text of {len(doc['registryText'])} sessions in the registry, "
+            f"{doc['indexTranscripts']} transcripts in the analysis index"
+        )
+        if args.forget and remaining:
+            print(f"not removed: {remaining} transcripts in the analysis index", file=sys.stderr)
+        if not args.forget and (doc["registryText"] or doc["indexTranscripts"]):
+            print("run `rl data exclusions --forget` to remove it")
+    if args.forget:
+        for index_path in scrubbed:
+            print(f"scrubbed analysis index: {index_path}")
+        for sidecar_path in sidecars:
+            print(f"removed orphan sidecar: {sidecar_path}")
+        for item in failed:
+            print(f"not scrubbed: {item['path']}: {item['error']}", file=sys.stderr)
+    else:
+        for item in failed:
+            print(f"unreadable analysis index: {item['path']}: {item['error']}", file=sys.stderr)
+    return 1 if failed else 0

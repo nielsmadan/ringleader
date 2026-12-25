@@ -80,7 +80,7 @@ Facts, rebuilt only by re-extracting a transcript:
 - `user_messages`, `compactions`, `rewinds`.
 - `failures`: transcripts that could not be extracted, with the fingerprint and `facts_version`
   they failed at.
-- `meta`: `facts_version`, `derive_version`, `created_at`, `complete_at`.
+- `meta`: `facts_version`, `derive_version`, `created_at`, `complete_at`, and transient `scrub_pending` (set while an excluded-session `VACUUM` and WAL truncation are unfinished; holds no session text, title or ID).
 
 Derived, rebuilt from the facts alone:
 
@@ -173,6 +173,21 @@ output is still produced.
   build and nothing else.
 - `--index DIR` moves the index, the lock and `labels.sqlite` together. Saved reports and the
   Codex start cache stay under the state dir (see below).
+- Removing excluded transcripts (`ingest.drop_excluded`, `ingest.leave_out_excluded`, and
+  `ingest.refresh` when dropping newly excluded rows as vanished) sets `meta.scrub_pending` in the
+  same transaction as the row deletions, then runs `VACUUM` and checks the result row of
+  `PRAGMA wal_checkpoint(TRUNCATE)` (`busy == 0` and `log <= 0`) before clearing the marker.
+  Waiting on our own `index.lock` serializes concurrent `rl` runs with `WAITING_NOTICE` so
+  parallel runs succeed; only a reader or lock outside `index.lock` fails promptly via the short
+  scrub busy timeout (`SCRUB_BUSY_TIMEOUT_SECONDS`). When a marker is set on the current index,
+  the next command that opens it (refresh, `--no-refresh`, or `rl data exclusions --forget`)
+  finishes the scrub even if the exclusion list is now empty. `rl data exclusions --forget` always
+  works through every `index-v*.sqlite` file (even if one is corrupt, unreadable, foreign, empty
+  or busy) and removes orphan `-wal`/`-shm` sidecars under the write lock, reports removed and
+  not-removed counts plus per-file status in both text and `--json`, tells the user to run
+  `rl data exclusions --forget` again for any failed file, and exits 1 if any file did not finish.
+  `store.prune_old_versions` deletes `-wal`/`-shm` sidecars before their main `.sqlite` file so an
+  interrupted prune leaves no orphan sidecars.
 
 ## Discovery and archive dispatch
 
