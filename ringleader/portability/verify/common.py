@@ -5,7 +5,7 @@ import os
 import queue
 import subprocess
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -145,22 +145,35 @@ def _answer_stream(answer: str) -> bytes:
     ).encode()
 
 
+Reply = tuple[int, str, bytes]
+
+
 @contextmanager
 def loopback(error: dict[str, Any], answer: str | None = None) -> Iterator[Capture]:
+    reply = (
+        (400, "application/json", json.dumps(error).encode())
+        if answer is None
+        else (200, "text/event-stream", _answer_stream(answer))
+    )
+    with serve(lambda _: reply) as capture:
+        yield capture
+
+
+@contextmanager
+def serve(respond: Callable[[bytes], Reply]) -> Iterator[Capture]:
     from http.server import (  # noqa: PLC0415 -- heavy; verify-only
         BaseHTTPRequestHandler,
         ThreadingHTTPServer,
     )
 
     requests: queue.Queue[tuple[str, dict[str, str], bytes]] = queue.Queue()
-    response = json.dumps(error).encode() if answer is None else _answer_stream(answer)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             requests.put((self.path, dict(self.headers), body))
-            self.send_response(400 if answer is None else 200)
-            kind = "application/json" if answer is None else "text/event-stream"
+            status, kind, response = respond(body)
+            self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()

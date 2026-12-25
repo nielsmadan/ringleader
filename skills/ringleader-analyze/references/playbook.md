@@ -450,8 +450,11 @@ it; `rl session handoff <id> --to AGENT` forks and launches directly. These laun
 replace the current process. `rl session resume <id>` uses the recorded workspace;
 archived/deleted targets produce lifecycle diagnostics. Archived source histories
 can be converted in place. `rl session lineage <id>` reads authoritative relationships.
-`rl session fork-checkpoint` takes an explicitly sealed Pi or Codex checkpoint and
-returns coordinates without starting either; see `docs/user/cli.md` for the contract.
+`rl session fork-checkpoint` takes an explicitly sealed Claude Code, Pi or Codex
+checkpoint and returns coordinates without starting the agent.
+`rl session fork-checkpoint-discard` blocks a Claude Code operation ID and deletes what
+an unfinished fork left; it never deletes a created session. See `docs/user/cli.md` for
+the contract.
 
 Use `rl data transaction list` to inspect unfinished conversion operations,
 `rl data transaction resume <id>` for forward recovery, and

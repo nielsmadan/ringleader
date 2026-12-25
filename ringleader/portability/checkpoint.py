@@ -3,15 +3,37 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Callable
-from contextlib import ExitStack
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .capabilities import Adapter, AdapterRegistry, NativeRoots, Runner, SourceRequest
-from .model import Identity, PreservationError
-from .operations import OPERATION_ID, digest
-from .service import ConversionRequest, ConversionService, OperationConflict, TargetChanged
+from .model import Conversation, Identity, PreservationError
+from .operations import (
+    OPERATION_ID,
+    RECEIPT_VERSION,
+    ContextCount,
+    OperationStore,
+    PublishedFile,
+    Receipt,
+    digest,
+)
+from .private import (
+    CleanupFailed,
+    Discard,
+    DiscardIncomplete,
+    OperationDiscarded,
+    PrivateConversionService,
+    discard,
+)
+from .service import (
+    ConversionRequest,
+    ConversionService,
+    OperationConflict,
+    PreparedConversion,
+    TargetChanged,
+)
 from .snapshot import SourceSnapshot
 
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
@@ -57,9 +79,28 @@ class CheckpointResult:
 
 
 @dataclass(frozen=True)
+class PrivateCheckpointResult(CheckpointResult):
+    hidden_context: tuple[ContextCount, ...]
+
+
+@dataclass(frozen=True)
+class DiscardResult:
+    status: str
+    operation_id: str
+    session_id: str | None
+    native_path: str | None
+    unverified_files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Projection:
     snapshot: SourceSnapshot
     omitted_setup: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PrivateProjection(Projection):
+    hidden_context: tuple[ContextCount, ...]
 
 
 @dataclass(frozen=True)
@@ -71,6 +112,9 @@ class CheckpointHarness[P: Projection]:
     unsupported_history: str
     project: Callable[[CheckpointRequest, bytes, Identity], P]
     adapter: Callable[[CheckpointRequest, P], Adapter]
+    max_bytes: int | None = None
+    source_mode: int | None = None
+    model_id: re.Pattern[str] = SELECTOR_ID
 
     def refuse_history(self) -> CheckpointRefusal:
         return CheckpointRefusal("unsupported_history", self.unsupported_history)
@@ -150,7 +194,14 @@ def _seal(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def _read_sealed(path: Path, expected_digest: str) -> tuple[bytes, tuple[int, ...]]:
+def _sealed_mode(mode: int, expected: int | None) -> bool:
+    return not mode & 0o222 if expected is None else stat.S_IMODE(mode) == expected
+
+
+def _read_sealed[P: Projection](
+    path: Path, expected_digest: str, harness: CheckpointHarness[P]
+) -> tuple[bytes, tuple[int, ...]]:
+    limit = harness.max_bytes or MAX_CHECKPOINT_BYTES
     try:
         with ExitStack() as stack:
             descriptor = _open_at(path, stack)
@@ -160,14 +211,14 @@ def _read_sealed(path: Path, expected_digest: str) -> tuple[bytes, tuple[int, ..
                 not stat.S_ISREG(info.st_mode)
                 or info.st_nlink != 1
                 or info.st_uid != os.geteuid()
-                or info.st_mode & 0o222
-                or info.st_size > MAX_CHECKPOINT_BYTES
+                or not _sealed_mode(info.st_mode, harness.source_mode)
+                or info.st_size > limit
             ):
                 raise CheckpointRefusal(
                     "unsafe_source",
                     "Expected a bounded, read-only, owned regular file with one link",
                 )
-            data = stream.read(MAX_CHECKPOINT_BYTES + 1)
+            data = stream.read(limit + 1)
             if (
                 len(data) != info.st_size
                 or _seal(os.fstat(descriptor)) != _seal(info)
@@ -185,6 +236,153 @@ def _read_sealed(path: Path, expected_digest: str) -> tuple[bytes, tuple[int, ..
         ) from exc
 
 
+def _origin(error: BaseException) -> str:
+    """The function in our own code that refused; never a value it was given."""
+    root = Path(__file__).parents[1]
+    traceback, place = error.__traceback__, "ringleader"
+    while traceback is not None:
+        code = traceback.tb_frame.f_code
+        if Path(code.co_filename).is_relative_to(root):
+            place = f"{Path(code.co_filename).stem}.{code.co_name}"
+        traceback = traceback.tb_next
+    return place
+
+
+def _content_free(error: Exception) -> str:
+    reason = os.strerror(error.errno) if isinstance(error, OSError) and error.errno else None
+    name = type(error).__name__
+    return f"{f'{name}: {reason}' if reason else name} at {_origin(error)}"
+
+
+@contextmanager
+def hiding_content(code: str, message: str) -> Iterator[None]:
+    try:
+        yield
+    except CheckpointRefusal:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- any message may quote session content
+        raise CheckpointRefusal(code, f"{message} ({_content_free(exc)})") from None
+
+
+def _without_content(
+    prepared: PreparedConversion, title: str, source_sha256: str
+) -> PreparedConversion:
+    """Journal the converted files only; the key then depends on the request alone."""
+    snapshot = prepared.artifacts.snapshot
+    empty = Conversation(prepared.source, snapshot.conversation.branch_id, (), (), (), (), title)
+    return replace(
+        prepared,
+        artifacts=replace(
+            prepared.artifacts,
+            snapshot=SourceSnapshot(
+                empty, (), snapshot.format_profile, (("checkpoint-sha256", source_sha256),)
+            ),
+            conversation=empty,
+        ),
+    )
+
+
+def _receipt(
+    request: CheckpointRequest,
+    projection: PrivateProjection,
+    prepared: PreparedConversion,
+) -> Receipt:
+    stage = prepared.artifacts.stage
+    return Receipt(
+        RECEIPT_VERSION,
+        request.operation_id,
+        prepared.source,
+        request.source_sha256,
+        prepared.target.native_id,
+        str(request.destination_home),
+        stage.roots.cwd,
+        str(request.destination_home / stage.source_ref),
+        request.destination_provider,
+        request.destination_model,
+        projection.omitted_setup,
+        projection.hidden_context,
+        len(prepared.artifacts.conversation.history),
+        tuple(
+            PublishedFile(item.relative_path, len(item.data), item.digest) for item in stage.files
+        ),
+    )
+
+
+def _private_result(status: str, receipt: Receipt) -> PrivateCheckpointResult:
+    return PrivateCheckpointResult(
+        status,
+        receipt.operation_id,
+        receipt.source.agent,
+        receipt.session_id,
+        receipt.destination_home,
+        receipt.cwd,
+        receipt.native_path,
+        receipt.destination_provider,
+        receipt.destination_model,
+        receipt.omitted_setup,
+        receipt.hidden_context,
+    )
+
+
+def _publish_private(
+    service: PrivateConversionService,
+    request: CheckpointRequest,
+    conversion: ConversionRequest,
+    projection: PrivateProjection,
+    guard: Callable[[], None],
+    unsupported_history: str,
+) -> PrivateCheckpointResult:
+    title = f"Fork of {request.source_id}"
+    with hiding_content("unsupported_history", unsupported_history):
+        prepared = service.prepare(replace(conversion, title=title), snapshot=projection.snapshot)
+        receipt = _receipt(request, projection, prepared)
+        prepared = _without_content(prepared, title, request.source_sha256)
+    with hiding_content(
+        "publication_failed",
+        "Publication did not finish; repeat the command with the same operation ID, or discard it",
+    ):
+        try:
+            result = service.publish_private(prepared, receipt, guard=guard)
+        except OperationDiscarded as exc:
+            raise CheckpointRefusal("operation_discarded", str(exc)) from None
+        except CleanupFailed as exc:
+            raise CheckpointRefusal("cleanup_failed", str(exc)) from None
+        except OperationConflict as exc:
+            raise CheckpointRefusal("operation_conflict", str(exc)) from None
+        except TargetChanged as exc:
+            raise CheckpointRefusal("writer_changed", str(exc)) from None
+    return _private_result("already_created" if result.reused else "created", result.receipt)
+
+
+def discard_checkpoint(operations: Path, operation_id: str) -> DiscardResult | CheckpointResult:
+    if not OPERATION_ID.fullmatch(operation_id):
+        raise CheckpointRefusal(
+            "invalid_request", "Expected an operation ID of 32 lowercase hex digits"
+        )
+    if _directory_identity(_absolute(operations)) is None:
+        raise CheckpointRefusal("unsafe_path", "The operations directory does not exist")
+    with hiding_content(
+        "discard_failed", "Discarding did not finish; repeat the command to finish it"
+    ):
+        try:
+            result = discard(OperationStore(operations), operation_id)
+        except DiscardIncomplete as exc:
+            raise CheckpointRefusal("discard_failed", str(exc)) from None
+        except CleanupFailed as exc:
+            raise CheckpointRefusal("cleanup_failed", str(exc)) from None
+        except OperationConflict as exc:
+            raise CheckpointRefusal("operation_conflict", str(exc)) from None
+    if isinstance(result, Discard):
+        return DiscardResult(
+            "already_discarded" if result.repeated else "discarded",
+            operation_id,
+            result.session_id,
+            result.native_path,
+            result.unverified_files,
+        )
+    return _private_result("already_created", result)
+
+
 def publish_checkpoint[P: Projection](
     request: CheckpointRequest, harness: CheckpointHarness[P], runner: Runner
 ) -> CheckpointResult:
@@ -193,7 +391,7 @@ def publish_checkpoint[P: Projection](
         or not SHA256.fullmatch(request.source_sha256)
         or not OPERATION_ID.fullmatch(request.operation_id)
         or not SELECTOR_ID.fullmatch(request.destination_provider)
-        or not SELECTOR_ID.fullmatch(request.destination_model)
+        or not harness.model_id.fullmatch(request.destination_model)
     ):
         raise CheckpointRefusal(
             "invalid_request",
@@ -235,17 +433,17 @@ def publish_checkpoint[P: Projection](
 
     initial_roots = root_identities()
     identity = Identity(harness.agent, request.source_id)
-    data, seal = _read_sealed(source_path, request.source_sha256)
+    data, seal = _read_sealed(source_path, request.source_sha256, harness)
     try:
         projection = harness.project(request, data, identity)
     except CheckpointRefusal:
         raise
     except (ValueError, OverflowError, RecursionError) as exc:
         raise harness.refuse_history() from exc
+    del data
     roots = NativeRoots(home, home, cwd, state / "config", state / "cache")
     adapters = AdapterRegistry()
     adapters.register(harness.adapter(request, projection))
-    service = ConversionService(adapters, runner, registry_path=registry, operations_path=journal)
     source_roots = NativeRoots(source_home, source_home, cwd, source_home, source_home)
     conversion = ConversionRequest(
         SourceRequest(identity, source_roots, str(source_path)), harness.agent, roots, fork=True
@@ -254,10 +452,22 @@ def publish_checkpoint[P: Projection](
     def guard() -> None:
         if root_identities() != initial_roots:
             raise CheckpointRefusal("unsafe_path", "Handoff root changed before publication")
-        _, current = _read_sealed(source_path, request.source_sha256)
+        _, current = _read_sealed(source_path, request.source_sha256, harness)
         if current != seal:
             raise CheckpointRefusal("source_changed", "Checkpoint changed before publication")
 
+    if isinstance(projection, PrivateProjection):
+        return _publish_private(
+            PrivateConversionService(
+                adapters, runner, registry_path=registry, operations_path=journal
+            ),
+            request,
+            conversion,
+            projection,
+            guard,
+            harness.unsupported_history,
+        )
+    service = ConversionService(adapters, runner, registry_path=registry, operations_path=journal)
     try:
         prepared = service.prepare(conversion, snapshot=projection.snapshot)
         result = service.publish(prepared, operation_id=request.operation_id, guard=guard)

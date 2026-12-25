@@ -902,9 +902,14 @@ def read(
 def _read(
     data: bytes, identity: Identity, branch_id: str | None, *, strict: bool
 ) -> tuple[Conversation, tuple[str, ...]]:
+    return read_rows(native.records(data), identity, branch_id, strict=strict)
+
+
+def read_rows(
+    rows: list[dict[str, Any]], identity: Identity, branch_id: str | None, *, strict: bool = False
+) -> tuple[Conversation, tuple[str, ...]]:
     if identity.agent != "claude-code":
         raise PreservationError("Source identity does not belong to claude-code")
-    rows = native.records(data)
     skip = _Skip()
     graph = _graph(rows, identity, strict=strict, skip=skip)
     entries = claude_chain.index(graph)
@@ -993,6 +998,13 @@ def _checkpoint_stream(conversation: Conversation) -> tuple[Message, ...]:
     return (*conversation.history[:cut], *latest.following_context)
 
 
+def project_slug(cwd: Path) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", unicodedata.normalize("NFC", str(cwd.resolve())))
+    if len(slug) > MAX_SLUG_LENGTH:
+        raise PreservationError("Claude cwd exceeds verified native project slug length")
+    return slug
+
+
 def cli_version(output: str) -> str:
     match = re.fullmatch(r"(\S+) \(Claude Code\)", output.strip())
     return match.group(1) if match else output.strip()
@@ -1073,11 +1085,7 @@ class ClaudeAdapter:
         written = model_view(conversation, hides=True)
         if not written.history:
             raise PreservationError("Claude requires a nonempty conversation")
-        slug = re.sub(
-            r"[^a-zA-Z0-9]", "-", unicodedata.normalize("NFC", str(request.roots.cwd.resolve()))
-        )
-        if len(slug) > MAX_SLUG_LENGTH:
-            raise PreservationError("Claude cwd exceeds verified native project slug length")
+        slug = project_slug(request.roots.cwd)
         now_time = datetime.now(UTC)
         now = now_time.isoformat(timespec="milliseconds").replace("+00:00", "Z")
         assets = {item.id: item for item in conversation.attachments}
