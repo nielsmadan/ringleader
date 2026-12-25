@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import zstandard
 from ringleader import cleanup, decisions, exclusions, paths, registry, scanner, stateio
 from ringleader.sources.base import IndexUpdate
 
@@ -3077,3 +3078,448 @@ def test_cleanup_read_codex_counts_non_object_payloads_as_left_out(tmp_path, cap
     assert code == 0
     assert doc["leftOutItems"] == 4
     assert "keep going" in doc["untrustedText"]
+
+
+def _archive_via_cleanup(capsys, tmp_path, agent, name="arch", *, outcome="nothing"):
+    """Archive a session through the normal `rl cleanup` flow."""
+    listed = allow(tmp_path, _ref(agent, name))
+    who = _name(agent, name)
+    notes = tmp_path / f"notes-{agent}-{name}.md"
+    if outcome == "harvested":
+        notes.write_text("# Archived harvest notes\n")
+    code, rec_doc = _record(
+        capsys, listed, who, outcome, str(notes) if outcome == "harvested" else None
+    )
+    assert code == 0, rec_doc
+    report = _apply(capsys, listed)
+    assert report[who]["result"] == "archived", report
+    row = next(r for r in _reg()["archived"] if registry.qualified_id(r) == who)
+    return listed, who, row
+
+
+@pytest.mark.parametrize("agent", ("claude-code", "codex", "pi"))
+def test_cleanup_read_reads_archived_session_and_marks_it_without_writing(agent, tmp_path, capsys):
+    add(agent, "arch", turns=6)
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, agent, outcome="harvested")
+    archive_path = Path(row["archivePath"])
+    assert archive_path.exists()
+
+    reg_path = paths.default_registry()
+    before_tree = world.snapshot(tmp_path)
+    before_reg_bytes = reg_path.read_bytes()
+    before_mtime_ns = archive_path.stat().st_mtime_ns
+
+    code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code == 0, doc
+    assert doc["kind"] == "cleanup_session"
+    assert doc["id"] == who
+    assert doc["archived"] is True
+    assert canary(agent, "arch") in doc["untrustedText"]
+    assert doc["fingerprint"]
+
+    code_txt, out_txt, err_txt = rl(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code_txt == 0, err_txt
+    header, _, body = out_txt.partition("\n\n")
+    assert doc["fingerprint"] in header
+    assert "[archived]" in header
+    assert canary(agent, "arch") in body
+
+    assert world.snapshot(tmp_path) == before_tree
+    assert reg_path.read_bytes() == before_reg_bytes
+    assert archive_path.stat().st_mtime_ns == before_mtime_ns
+
+
+def test_cleanup_read_live_session_reports_archived_false(tmp_path, capsys):
+    add("codex", "live")
+    listed = allow(tmp_path, _ref("codex", "live"))
+    who = _name("codex", "live")
+
+    code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code == 0, doc
+    assert doc["archived"] is False
+
+    code_txt, out_txt, err_txt = rl(capsys, "cleanup", "read", who, "--sessions", listed, "--again")
+    assert code_txt == 0, err_txt
+    header = out_txt.partition("\n\n")[0]
+    assert "[archived]" not in header
+
+
+@pytest.mark.parametrize("outcome", ("nothing", "worthless", "unfinished"))
+def test_cleanup_record_still_refuses_archived_session(outcome, tmp_path, capsys):
+    add("codex", "arch")
+    listed, who, _row = _archive_via_cleanup(capsys, tmp_path, "codex")
+
+    code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code == 0 and doc["archived"] is True
+
+    reg_before = paths.default_registry().read_bytes()
+    code_rec, err = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        who,
+        "--sessions",
+        listed,
+        "--outcome",
+        outcome,
+        "--if-fingerprint",
+        doc["fingerprint"],
+    )
+    assert code_rec == 1
+    assert "already_archived" in err["message"]
+    assert paths.default_registry().read_bytes() == reg_before
+
+
+def test_cleanup_apply_still_skips_archived_session_even_with_delete_on(tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    add("codex", "arch")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex")
+    archive_path = Path(row["archivePath"])
+
+    code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code == 0 and doc["archived"] is True
+
+    before = world.snapshot(tmp_path)
+    report = _apply(capsys, listed)
+    assert report[who]["result"] == "skipped"
+    assert report[who]["reason"] == "already_archived"
+    assert archive_path.exists()
+    assert world.snapshot(tmp_path) == before
+
+
+def test_cleanup_read_archived_requires_session_on_list(tmp_path, capsys):
+    add("codex", "arch")
+    add("codex", "other")
+    _listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex", name="arch")
+    other_list = allow(tmp_path, _ref("codex", "other"))
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", other_list)
+
+    assert code == 1
+    assert "not one session on the list" in doc["message"]
+    assert row["archivePath"] not in opened
+
+
+def test_cleanup_read_archived_respects_home_limit(tmp_path, capsys):
+    add("codex", "arch")
+    _listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex")
+    other_home_list = tmp_path / "other-home.json"
+    other_home_list.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "kind": "cleanup_sessions",
+                "sessions": [
+                    {
+                        "agent": "codex",
+                        "id": session_id("codex", "arch"),
+                        "home": str(tmp_path / "different-home"),
+                    }
+                ],
+            }
+        )
+    )
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", str(other_home_list))
+
+    assert code == 1
+    assert "other_home" in doc["message"]
+    assert row["archivePath"] not in opened
+
+
+@pytest.mark.parametrize(
+    "mode", ("id", "archive_file", "archive_dir", "original_file", "original_dir")
+)
+@pytest.mark.parametrize("agent", ("claude-code", "codex", "pi"))
+def test_cleanup_read_archived_refuses_excluded_before_opening(agent, mode, tmp_path, capsys):
+    original = add(agent, "arch")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, agent)
+    archived = Path(row["archivePath"])
+
+    if mode == "id":
+        world.exclude(tmp_path, sessions=[_ref(agent, "arch")])
+    elif mode == "archive_file":
+        world.exclude(tmp_path, folders=[archived])
+    elif mode == "archive_dir":
+        world.exclude(tmp_path, folders=[archived.parent])
+    elif mode == "original_file":
+        world.exclude(tmp_path, folders=[original])
+    else:
+        world.exclude(tmp_path, folders=[original.parent])
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+
+    assert code == 1
+    assert "excluded" in doc["message"]
+    assert str(archived) not in opened
+
+
+def test_cleanup_read_archived_preserves_unshown_counts_and_truncation(tmp_path, capsys):
+    sid = session_id("claude-code", "counts")
+    _write_claude(
+        sid,
+        [
+            {
+                "sessionId": sid,
+                "cwd": "/work/app",
+                "timestamp": "2026-09-01T10:00:00Z",
+                "type": "user",
+                "uuid": "u0",
+                "isMeta": True,
+                "message": {"role": "user", "content": "Injected skill " + ("x" * 200)},
+            },
+            {
+                "sessionId": sid,
+                "cwd": "/work/app",
+                "timestamp": "2026-09-01T10:00:01Z",
+                "type": "user",
+                "uuid": "u1",
+                "message": {"role": "user", "content": "Real user prompt " + ("a" * 150)},
+            },
+            {
+                "sessionId": sid,
+                "cwd": "/work/app",
+                "timestamp": "2026-09-01T10:00:02Z",
+                "type": "assistant",
+                "uuid": "a1",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "deep thought"},
+                        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                        {"type": "image", "source": {}},
+                        {"type": "text", "text": "Real assistant reply " + ("b" * 150)},
+                    ],
+                },
+            },
+        ],
+    )
+    transcript = (
+        Path(os.environ["SESSION_TRACKER_PROJECTS_DIR"])
+        / world.slugify("/work/app")
+        / f"{sid}.jsonl"
+    )
+    side = transcript.with_suffix("") / "subagents" / "agent-a1.jsonl"
+    side.parent.mkdir(parents=True, exist_ok=True)
+    side.write_text('{"type": "user", "message": {"role": "user", "content": "sub"}}\n')
+    world.age(transcript, 30)
+
+    listed = allow(tmp_path, ("claude-code", sid))
+    who = f"claude-code:{sid}"
+    code_live, live_doc = rl_json(
+        capsys, "cleanup", "read", who, "--sessions", listed, "--max-chars", "120"
+    )
+    assert code_live == 0, live_doc
+    assert live_doc["archived"] is False
+
+    code_rec, rec_doc = rl_json(
+        capsys,
+        "cleanup",
+        "record",
+        who,
+        "--sessions",
+        listed,
+        "--outcome",
+        "nothing",
+        "--if-fingerprint",
+        live_doc["fingerprint"],
+    )
+    assert code_rec == 0, rec_doc
+    assert _apply(capsys, listed)[who]["result"] == "archived"
+
+    code_arch, arch_doc = rl_json(
+        capsys, "cleanup", "read", who, "--sessions", listed, "--max-chars", "120"
+    )
+    assert code_arch == 0, arch_doc
+    assert arch_doc["archived"] is True
+    for key in (
+        "leftOutChars",
+        "leftOutInjectedChars",
+        "leftOutItems",
+        "companionFiles",
+        "omittedToolItems",
+        "omittedThinkingItems",
+        "untrustedText",
+    ):
+        assert arch_doc[key] == live_doc[key], key
+    assert arch_doc["leftOutChars"] > 0
+    assert arch_doc["leftOutInjectedChars"] > 0
+    assert arch_doc["leftOutItems"] == 1
+    assert arch_doc["companionFiles"] == 1
+    assert arch_doc["omittedToolItems"] == 1
+    assert arch_doc["omittedThinkingItems"] == 1
+
+
+@pytest.mark.parametrize("agent", ("claude-code", "codex", "pi"))
+def test_cleanup_read_archived_compressed_and_companions(agent, tmp_path, capsys):
+    sid = session_id(agent, "zst")
+    if agent == "claude-code":
+        transcript = add("claude-code", "zst", turns=4)
+    elif agent == "pi":
+        transcript = add("pi", "zst", turns=4)
+        pi_sub = transcript.with_suffix("") / "run-1.json"
+        pi_sub.parent.mkdir(parents=True, exist_ok=True)
+        pi_sub.write_text('{"ok": true}\n')
+        world.age(transcript, 30)
+    else:
+        _write_codex(
+            sid,
+            [
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": sid,
+                        "cwd": "/work/app",
+                        "timestamp": "2026-09-01T10:00:00Z",
+                        "source": "cli",
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": f"{canary('codex', 'zst')} hello"}
+                        ],
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "agent_message",
+                        "author": "helper",
+                        "content": [{"type": "output_text", "text": "subagent report text"}],
+                    },
+                },
+            ],
+        )
+
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, agent, name="zst")
+    archived = Path(row["archivePath"])
+    compressed = archived.with_name(archived.name + ".zst")
+    compressed.write_bytes(zstandard.ZstdCompressor().compress(archived.read_bytes()))
+    archived.unlink()
+
+    before = world.snapshot(tmp_path)
+    code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code == 0, doc
+    assert doc["archived"] is True
+    assert canary(agent, "zst") in doc["untrustedText"]
+    if agent in ("claude-code", "pi"):
+        assert doc["companionFiles"] == 1
+    else:
+        assert doc["companionFiles"] == 0
+        assert "## SUBAGENT helper\n\nsubagent report text" in doc["untrustedText"]
+    assert world.snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("damage", ("missing", "corrupt_zst", "corrupt_jsonl", "compacted"))
+def test_cleanup_read_archived_missing_or_damaged_gives_plain_message(damage, tmp_path, capsys):
+    add("codex", "bad")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex", name="bad")
+    archived = Path(row["archivePath"])
+
+    if damage == "missing":
+        archived.unlink()
+        expected = "missing"
+    elif damage == "corrupt_zst":
+        archived.with_name(archived.name + ".zst").write_bytes(b"not a valid zstd frame")
+        archived.unlink()
+        expected = "could not be read"
+    elif damage == "corrupt_jsonl":
+        archived.write_bytes(b"not valid json at all\n\xff\xfe\n")
+        expected = "damaged"
+    else:
+        archived.unlink()
+
+        def mark_compacted(reg):
+            rec = next(r for r in reg["archived"] if registry.qualified_id(r) == who)
+            rec["compactedAt"] = "2026-09-10T00:00:00+00:00"
+            rec["originalsRemovedAt"] = "2026-09-18T00:00:00+00:00"
+
+        registry.mutate_registry(paths.default_registry(), mark_compacted)
+        expected = "compacted"
+
+    before = world.snapshot(tmp_path)
+    code_json, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code_json == 1
+    assert doc["kind"] == "error"
+    assert expected in doc["message"]
+
+    code_txt, out_txt, err_txt = rl(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code_txt == 1
+    assert out_txt == ""
+    assert expected in err_txt
+    assert world.snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("agent", ("claude-code", "codex", "pi"))
+def test_cleanup_read_refuses_when_archived_and_live_both_exist(agent, tmp_path, capsys):
+    add(agent, "both")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, agent, name="both")
+    archived = Path(row["archivePath"])
+    live = add(agent, "both", turns=4)
+
+    before = world.snapshot(tmp_path)
+    with world.opened_files() as opened:
+        code_json, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+        code_txt, out_txt, err_txt = rl(capsys, "cleanup", "read", who, "--sessions", listed)
+
+    assert code_json == 1
+    assert doc["kind"] == "error"
+    assert "both an archived record and a live session file" in doc["message"]
+    assert code_txt == 1
+    assert out_txt == ""
+    assert "both an archived record and a live session file" in err_txt
+    assert str(archived) not in opened
+    assert str(live) not in opened
+    assert world.snapshot(tmp_path) == before
+
+
+def test_cleanup_read_archived_and_live_respects_exclusion_on_live_path(tmp_path, capsys):
+    add("codex", "both-excl")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex", name="both-excl")
+    archived = Path(row["archivePath"])
+    live = add("codex", "both-excl", turns=4)
+    # Put the live file in a different date folder so excluding it does not match originalPath.
+    moved_live = live.parent.parent / "02" / live.name
+    moved_live.parent.mkdir(parents=True, exist_ok=True)
+    live.rename(moved_live)
+    world.exclude(tmp_path, folders=[moved_live.parent])
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+
+    assert code == 1
+    assert "excluded" in doc["message"]
+    assert str(archived) not in opened
+    assert str(moved_live) not in opened
+
+
+def test_cleanup_read_refuses_multiple_archive_records_for_same_id(tmp_path, capsys):
+    add("codex", "dup")
+    listed, who, row = _archive_via_cleanup(capsys, tmp_path, "codex", name="dup")
+    archived = Path(row["archivePath"])
+
+    def duplicate(reg):
+        reg["archived"].append(dict(row))
+
+    registry.mutate_registry(paths.default_registry(), duplicate)
+
+    before = world.snapshot(tmp_path)
+    with world.opened_files() as opened:
+        code_json, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+        code_txt, out_txt, err_txt = rl(capsys, "cleanup", "read", who, "--sessions", listed)
+
+    assert code_json == 1
+    assert doc["kind"] == "error"
+    assert "multiple archive records" in doc["message"]
+    assert code_txt == 1
+    assert out_txt == ""
+    assert "multiple archive records" in err_txt
+    assert str(archived) not in opened
+    assert world.snapshot(tmp_path) == before
