@@ -688,7 +688,8 @@ rl session convert <id>... --to <agent> [--compact] [--strict] [--dry-run] [--js
 rl session convert --open --to <agent> [--from <agent>] [--workspace <path>]
 rl session convert --running --to <agent> [--from <agent>] [--workspace <path>]
 rl session fork <id> [--to <agent>] [--compact] [--strict] [--resume] [--json]
-rl session fork-checkpoint --source-home PATH --source-file RELATIVE_JSONL --source-agent pi|codex --source-id UUID --source-sha256 HEX --destination-home PATH --destination-cwd PATH --destination-provider ID --destination-model ID --operation-id HEX32 --operations PATH --verified PATH
+rl session fork-checkpoint --source-home PATH --source-file RELATIVE_JSONL --source-agent claude|pi|codex --source-id UUID --source-sha256 HEX --destination-home PATH --destination-cwd PATH --destination-provider ID --destination-model ID --operation-id HEX32 --operations PATH --verified PATH
+rl session fork-checkpoint-discard --operations PATH --operation-id HEX32
 rl session handoff <id> --to <agent> [--compact] [--strict] [--json]
 rl session resume <id> [--json]
 rl session lineage <id> [--json]
@@ -771,11 +772,15 @@ independent of a `--registry` override), and `--verified PATH` (default
 `verified-targets.json` under the ringleader state directory). JSON controls rl's
 output; a successful resume then hands output to the native CLI. `--compact` defaults
 off; `--dry-run` exists only on convert and defaults off. Convert requires `--to`;
-`fork-checkpoint` is a separate, JSON-only interface for a detached Pi or Codex
-checkpoint; see the input and result contracts for
+`fork-checkpoint` is a separate, JSON-only interface for a detached Claude Code, Pi or
+Codex checkpoint; see the input and result contracts for
+[Claude Code](../tech/session-portability.md#detached-claude-code-checkpoint-handoff),
 [Pi](../tech/session-portability.md#detached-pi-checkpoint-handoff) and
 [Codex](../tech/session-portability.md#detached-codex-checkpoint-handoff).
-It neither looks up sessions nor starts either agent.
+It neither looks up sessions nor starts the agent. For Claude Code, run
+`rl doctor --verify-conversion claude` again after every Claude update.
+`fork-checkpoint-discard` blocks a Claude Code operation ID and deletes the private copy of
+an unfinished fork; it never deletes a finished session.
 
 fork defaults `--to` to the source agent and defaults `--resume` off; handoff requires
 `--to` and always launches. Convert's `--from` and `--workspace` filters apply with

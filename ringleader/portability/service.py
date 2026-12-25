@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import fcntl
 import os
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,6 +40,7 @@ from .operations import (
     durable_directory,
     encode,
     fsync_directory,
+    publisher_path,
 )
 from .snapshot import SourceSnapshot, TransformOptions
 
@@ -175,20 +175,21 @@ class ConversionService:
         self.store = OperationStore(operations_path or conversion_operations_dir())
         self.fault = fault
 
-    @contextmanager
-    def _lock(self) -> Iterator[None]:
-        # Operation lock precedes the short registry mutation lock.
-        if self.store.root.resolve() != self.store.root:
-            raise PreservationError("Conversion state root changed")
-        durable_directory(self.store.root)
-        if (self.store.root / "operations.lock").is_symlink():
-            raise PreservationError("Conversion operation lock must not be a symlink")
-        descriptor = os.open(self.store.root / "operations.lock", os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            yield
-        finally:
-            os.close(descriptor)
+    def _lock(self) -> AbstractContextManager[None]:
+        return self.store.lock()
+
+    def _failure(self, error: Exception) -> str:
+        return str(error)
+
+    def _message_count(self, operation: Operation, artifacts: Artifacts) -> int:
+        return len(artifacts.conversation.history)
+
+    def _refuse_private(self, operation_id: str) -> None:
+        if self.store.is_private(operation_id):
+            raise PreservationError(
+                "This is a private checkpoint fork; repeat rl session fork-checkpoint with the "
+                "same operation ID, or run rl session fork-checkpoint-discard"
+            )
 
     def _point(self, name: str, operation: Operation) -> None:
         if self.fault:
@@ -531,6 +532,7 @@ class ConversionService:
 
     def resume(self, operation_id: str) -> ConversionResult:
         with self._lock():
+            self._refuse_private(operation_id)
             operation = self.store.load(operation_id)
             self._check_registry(operation)
             if operation.state == "rolled_back":
@@ -589,7 +591,7 @@ class ConversionService:
             )
         except (OSError, ValueError, RuntimeError, TypeError, LookupError) as exc:
             current = self.store.load(operation.id)
-            self.store.save(replace(current, last_error=str(exc)))
+            self.store.save(replace(current, last_error=self._failure(exc)))
             raise
 
     def _resume(
@@ -741,9 +743,7 @@ class ConversionService:
         return self._step(operation, Step("index", "done"))
 
     def _publisher(self, operation: Operation, target: Path, index: int) -> Path:
-        prepared = operation.step(f"prepare:{index}")
-        suffix = f"-{prepared.publisher_token}" if prepared and prepared.publisher_token else ""
-        return target.parent / f".ringleader-{operation.id}-{index}{suffix}.pending"
+        return publisher_path(operation, target, index)
 
     def _prepare(self, operation: Operation, stage: NativeStage, index: int) -> Operation:
         item = stage.files[index]
@@ -977,7 +977,7 @@ class ConversionService:
             "mtime": operation.created_at,
             "custom_title": artifacts.conversation.title,
             "size_bytes": sum(len(item.data) for item in stage.files),
-            "message_count": len(artifacts.conversation.history),
+            "message_count": self._message_count(operation, artifacts),
         }
 
         def mutation(reg: dict[str, Any]) -> None:
@@ -1048,6 +1048,7 @@ class ConversionService:
 
     def rollback(self, operation_id: str) -> Operation:
         with self._lock():
+            self._refuse_private(operation_id)
             operation = self.store.load(operation_id)
             self._check_registry(operation)
             if operation.state == "rolled_back":

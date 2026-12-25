@@ -425,7 +425,7 @@ def test_identity_source_and_path_refusals(
         world, capsys, "source_identity_mismatch", source_id="6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
     )
     _refuse(world, capsys, "source_changed", source_sha256="0" * 64)
-    _refuse(world, capsys, "unsupported_harness", source_agent="claude-code")
+    _refuse(world, capsys, "unsupported_harness", source_agent="droid")
     _refuse(world, capsys, "invalid_request", destination_model="two words")
     world.source.chmod(0o600)
     _refuse(world, capsys, "unsafe_source")
@@ -792,4 +792,4 @@ def test_checkpoint_verification_inputs_stay_with_their_agent() -> None:
     files = ["checkpoint.py", "codex_checkpoint.py", "service.py"]
     assert _input_names(files, "codex")[:3] == ("checkpoint.py", "codex.py", "codex_checkpoint.py")
     assert "codex_checkpoint.py" not in _input_names(files, "pi")
-    assert "checkpoint.py" not in _input_names(files, "claude-code")
+    assert "checkpoint.py" not in _input_names(files, "droid")

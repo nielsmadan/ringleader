@@ -268,3 +268,48 @@ def test_opencode_runs_a_private_server_when_the_cli_offers_one():
 
     assert standalone_flags("  --standalone   Run with a private server") == ("--standalone",)
     assert standalone_flags("  --format string") == ()
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_a_failed_claude_fork_check_withholds_only_forking(tmp_path, monkeypatch, passes):
+    from ringleader.portability.verify import claude
+
+    executable = tmp_path / "claude"
+    executable.write_bytes(b"synthetic")
+    for name in ("source_conversation", "native_case", "preserved_case", "attachment_case"):
+        monkeypatch.setattr(claude, name, lambda *_: None)
+    monkeypatch.setattr(claude, "probe", lambda *_: "2.1.355")
+
+    def check(*_):
+        if not passes:
+            raise VerificationFailed("no notice")
+
+    monkeypatch.setattr(claude, "verify_checkpoint_fork", check)
+    result = claude.run(str(executable), tmp_path / "work")
+    assert result.version == "2.1.355"
+    if passes:
+        assert (result.installation, result.warning) == (
+            claude.executable_identity(str(executable)),
+            None,
+        )
+    else:
+        assert result.installation is None
+        assert result.warning == "fork-checkpoint stays refused, its check did not pass: no notice"
+
+
+def test_the_claude_fork_check_detects_what_a_wrong_fork_would_send():
+    from ringleader.portability.verify import claude_fork as fork
+
+    system = fork.CHILD_NOTICES[0]
+    messages = " ".join((*fork.CARRIED, fork.CHILD_QUESTION))
+    fork._require_history(system, messages)
+    for wrong in (
+        ("", messages),
+        (system + fork.SOURCE_NOTICE, messages),
+        (system, messages.replace(fork.CARRIED[2], "")),
+        (system, messages + fork.REASONING),
+        (system, messages + fork.AFTER_CUT),
+        (system, fork.CHILD_QUESTION + messages.replace(fork.CHILD_QUESTION, "")),
+    ):
+        with pytest.raises(VerificationFailed):
+            fork._require_history(*wrong)

@@ -50,6 +50,7 @@ _SESSION = {
     "convert": Lazy("conversion", "cmd_convert"),
     "fork": Lazy("conversion", "cmd_fork"),
     "fork-checkpoint": Lazy("fork_checkpoint", "cmd_fork_checkpoint"),
+    "fork-checkpoint-discard": Lazy("fork_checkpoint", "cmd_fork_checkpoint_discard"),
     "handoff": Lazy("conversion", "cmd_handoff"),
     "resume": Lazy("conversion", "cmd_resume"),
     "lineage": Lazy("conversion", "cmd_lineage"),

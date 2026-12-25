@@ -1299,3 +1299,12 @@ def test_malformed_publisher_token_cannot_redirect_rollback(tmp_path):
     with pytest.raises(PreservationError, match="publisher generation"):
         worker.rollback(operation.id)
     assert tree(conversion.target_roots.store) == before
+
+
+def test_an_ordinary_fork_keeps_its_full_copy_and_no_receipt(tmp_path):
+    worker = service(tmp_path)
+    prepared = worker.prepare(replace(request(tmp_path, "claude-code"), fork=True))
+    result = worker.publish(prepared, operation_id="f" * 32)
+    folder = worker.store.directory(result.operation_id)
+    assert sorted(path.name for path in folder.iterdir()) == ["artifacts.json", "journal.json"]
+    assert worker.store.artifacts(worker.store.load(result.operation_id)) == prepared.artifacts
