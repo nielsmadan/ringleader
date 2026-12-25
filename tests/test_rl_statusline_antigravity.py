@@ -1,3 +1,4 @@
+import contextlib
 import fcntl
 import json
 import os
@@ -314,6 +315,43 @@ def test_killing_the_line_ends_the_previous_command_and_keeps_the_capture(settin
 
     assert (process.returncode, out) == (-signal.SIGKILL, b"")
     assert "40% used" in _used()
+
+
+def test_a_line_killed_at_any_point_leaves_no_payload_in_a_file(settings, tmp_path):
+    _write(settings, _document("echo line"))
+    _install()
+    payload = PAYLOAD[:-1] + b', "pad": "' + b"x" * (256 * 1024) + b'"}'
+    scratch = tmp_path / "scratch"
+
+    for step in range(60):
+        process = _start(_command(settings), tmp_path)
+        assert process.stdin is not None
+        with contextlib.suppress(BrokenPipeError):
+            process.stdin.write(payload[: len(payload) // 2])
+            process.stdin.write(payload[len(payload) // 2 :])
+            process.stdin.close()
+        time.sleep(step * 0.002)
+        process.kill()
+        process.stdin = None
+        process.communicate(timeout=30)
+        _settle(process)
+
+        assert [(f.name, f.stat().st_size) for f in scratch.iterdir() if f.stat().st_size] == []
+
+
+def test_the_payload_is_written_only_to_a_file_without_a_name(settings, tmp_path):
+    _write(settings, _document("cat"))
+    _install()
+    shim = tmp_path / "shim" / "rm"
+    shim.parent.mkdir()
+    sizes = tmp_path / "sizes"
+    shim.write_text(f'#!/bin/sh\nwc -c < "$2" >> {shlex.quote(str(sizes))}\nexec /bin/rm "$@"\n')
+    shim.chmod(0o755)
+    env = _environment(tmp_path)
+    env["PATH"] = f"{shim.parent}{os.pathsep}{env['PATH']}"
+
+    assert _run(_command(settings), tmp_path, env=env).stdout == PAYLOAD
+    assert sizes.read_text().split() == ["0"]
 
 
 def test_without_a_temporary_folder_the_line_still_runs(settings, tmp_path):

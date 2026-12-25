@@ -65,21 +65,21 @@ def installed_command(installed: Installed) -> str:
     if original is None:
         return f"{header}\n{capture} >/dev/null 2>&1 || :"
     # Antigravity kills only the process it started, so the previous command must `exec`
-    # into it. Its stdin is an unlinked file: a pipe would leave a second process behind.
+    # into it, with stdin from a file: a pipe would leave a second process behind. The
+    # kill can't be trapped, so the file loses its name before the payload goes in.
     return "\n".join(
         [
             header,
             f"_rl_cmd={shlex.quote(original)}",
             '_rl_f=$(mktemp "${TMPDIR:-/tmp}/rl-status.XXXXXX" 2>/dev/null) || exec sh -c "$_rl_cmd"',
-            "_rl_in=$(cat; printf x); _rl_in=${_rl_in%x}",
-            'if printf \'%s\' "$_rl_in" 2>/dev/null >"$_rl_f"; then',
-            '  exec 3<"$_rl_f" 4<"$_rl_f"',
-            '  rm -f "$_rl_f"',
-            f"  {capture} <&3 >/dev/null 2>&1 3<&- 4<&- &",
-            '  exec sh -c "$_rl_cmd" <&4 3<&- 4<&-',
-            "fi",
+            'exec 3>"$_rl_f" 4<"$_rl_f" 5<"$_rl_f"',
             'rm -f "$_rl_f"',
-            'printf \'%s\' "$_rl_in" 2>/dev/null | sh -c "$_rl_cmd"',
+            "_rl_in=$(cat; printf x); _rl_in=${_rl_in%x}",
+            "if printf '%s' \"$_rl_in\" 2>/dev/null >&3; then",
+            f"  {capture} <&4 >/dev/null 2>&1 3>&- 4<&- 5<&- &",
+            '  exec sh -c "$_rl_cmd" <&5 3>&- 4<&- 5<&-',
+            "fi",
+            'printf \'%s\' "$_rl_in" 2>/dev/null | sh -c "$_rl_cmd" 3>&- 4<&- 5<&-',
         ]
     )
 

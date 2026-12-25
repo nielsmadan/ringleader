@@ -135,8 +135,10 @@ handles Antigravity, which runs `statusLine.command` with `sh -c`
   stop, with the same shell, environment, output and exit code. Antigravity kills that process
   alone ([observed](../reference/provider-usage.md)); anything left in a subshell or pipeline
   would run on, holding its stdout;
-- gives it the payload on an unlinked temporary file, because feeding a pipe needs a second
-  process. A heredoc would add a newline;
+- gives it the payload on a temporary file, because feeding a pipe needs a second process (a
+  heredoc would add a newline). The file is opened and unlinked before the payload is written:
+  `SIGKILL` cannot be trapped, so a stopped redraw may leave an empty `rl-status.*`, never a
+  full one;
 - starts the capture in the background and does not wait, so it survives that kill;
 - names `rl` and the state folder absolutely, because `HOME` may differ, and starts with a JSON
   comment recording them and the text it replaced. Uninstall rebuilds the command from that record

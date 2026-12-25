@@ -126,9 +126,9 @@ left as it is.
 `"stack_with_default": true`, so Antigravity's built-in line stays.
 
 Your command reads the payload from a temporary file instead of a pipe. The file is in `TMPDIR`,
-readable only by you, and removed before your command starts; a stop in that instant can leave it
-behind. Preparing it adds about 20 ms to a redraw. Without a temporary folder your command still
-runs, and nothing is captured.
+readable only by you, and loses its name before the payload is written to it, so a stopped redraw
+can leave an empty `rl-status.*` file there and never the payload. Preparing it adds about 20 ms
+to a redraw. Without a temporary folder your command still runs, and nothing is captured.
 
 If `rl` is later removed or moved, your status line still shows; run `rl install statusline` again
 to point at the new `rl` or state folder. `statusLine.enabled: false` is left as it is, and
