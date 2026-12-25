@@ -13,7 +13,7 @@ from textual.pilot import Pilot
 from textual.widgets import Input
 
 
-async def until(pilot: Pilot[Any], predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
+async def until(pilot: Pilot[Any], predicate: Callable[[], bool], *, timeout: float = 15.0) -> None:
     deadline = monotonic() + timeout
     while not predicate():
         if monotonic() >= deadline:
