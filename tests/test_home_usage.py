@@ -770,3 +770,33 @@ async def test_subscription_view_lists_the_antigravity_account(tmp_path, monkeyp
         lines = app.screen.query_one("#output-log", Log).lines
         assert lines[:3] == ["Antigravity", "===========", "Antigravity subscription"]
         assert lines[4].startswith("  Gemini weekly (10,080 min)   40% used   resets ")
+
+
+async def test_subscription_view_refreshes_antigravity_on_r(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    from ringleader.config import Config, save_config
+
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    agy = bin_dir / "agy"
+    agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "print(json.dumps({'status': 'SUCCESS', 'command': {'name': 'usage', 'data': {'groups': [{'buckets': [{'id': 'gemini-weekly', 'window': 'weekly', 'remaining_fraction': 0.75}]}]}}}))\n"
+    )
+    agy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    (Path.home() / ".gemini" / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+    save_config(Config(usage_antigravity_auth="agent"))
+
+    app = _app(build_fixture(tmp_path, threads=5, now=NOW_DT).registry_path)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await until(pilot, lambda: app.idle)
+        await pilot.press("7", "tab")
+        await until(pilot, lambda: "Saved reports" in screen_text(app), timeout=SPAWN_DEADLINE)
+        await pilot.press("r")
+        await until(pilot, lambda: "Refresh complete" in screen_text(app), timeout=SPAWN_DEADLINE)
+        lines = app.screen.query_one("#output-log", Log).lines
+        assert any("Gemini weekly (10,080 min)   25% used" in line for line in lines)

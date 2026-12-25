@@ -227,6 +227,7 @@ twice. `rl usage --merge <dir>` is the consumer.
 - `usage/pricing.py` — `PRICES`, `estimate()`.
 - `usage/claude_limits.py` — `read_windows()`, `default_capture_path()`.
 - `usage/antigravity_limits.py` — `read_capture()`, `default_capture_path()`.
+- `usage/antigravity_subscription.py` — `read_usage()`, `parse_usage()`, bounded `agy usage --json` runner.
 - `usage/antigravity_capture.py` — `rl usage capture antigravity`, the capture's writer. `cli.main`
   dispatches it before the other imports, because it runs on every status-line redraw.
 - `commands/usage.py` — local accounting and remote command routing.
@@ -270,14 +271,15 @@ invalid cache reports `cache_repaired`. An unsupported cache version is preserve
 An ordinary endpoint failure preserves overlapping Retry-After instructions. A newer success
 clears earlier instructions for that endpoint.
 
-The config stores only `usage.claude_auth`, `usage.codex_auth` and `usage.cache_seconds`
-preferences. Validation is lazy at the remote command boundary, so malformed remote settings
+The config stores only `usage.claude_auth`, `usage.codex_auth`, `usage.antigravity_auth` and
+`usage.cache_seconds` preferences. Validation is lazy at the remote command boundary, so malformed remote settings
 cannot break local accounting; `rl config set` validates values before saving them.
 
 ### Subscription providers
 
-`subscription.py` coordinates independent Claude and Codex quota reports. Claude can
-reuse a fresh snapshot for the resolved OAuth credential and profile. Each online Codex
+`subscription.py` coordinates independent Claude, Codex and Antigravity quota reports (plain
+`rl usage subscription` defaults to Claude and Codex; Antigravity runs with `--source antigravity`).
+Claude can reuse a fresh snapshot for the resolved OAuth credential and profile. Each online Codex
 call fetches because the account ID is only available from the app-server response. If a
 successful reply has a missing or empty `accountId`, the snapshot uses the `unknown`
 cache key and a null report identity. Cached output shows the last fetched identity and
@@ -368,8 +370,11 @@ app-server client as the legacy report with `CODEX_HOME` passed explicitly, whil
 folder's lock from `accounts.home_lock`, so two rl processes never share one profile's refresh
 token. Key accounts go through `_keyed`, which mirrors the legacy OpenRouter flow (snapshot reuse,
 endpoint backoff, stale data after a failure, secret scrubbing) but keys the cache by account.
-The Antigravity account reads `antigravity_limits.read_capture()` the same way. Its detected id
-hashes a constant, so a later on-demand read can report under the same account. See the
+The Antigravity account combines on-demand `agy usage --json` fetches (when
+`usage.antigravity_auth` is `agent`) with `antigravity_limits.read_capture()`, picking whichever
+figure is newer and deriving staleness from its age. Its detected id
+hashes a constant so both sources report under the same account, and configured `usage.homes`
+Antigravity entries get their own account ids without sharing the default capture. See the
 [capture contract](json-contract.md#antigravity-status-line-capture).
 
 `account_reports.saved_limits()` is `rl usage limits`: it lists accounts with

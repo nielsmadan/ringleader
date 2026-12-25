@@ -21,8 +21,8 @@ full report.
 ### Usage accounts
 
 An account is one place usage is read from. Some are detected: Claude Code (from the status-line
-capture) and Antigravity (from [its capture](#antigravity)), both after `rl install statusline`, your
-default Codex login, and `FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
+capture), Antigravity (via `agy` or [its capture](#antigravity)), your default Codex login, and
+`FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
 `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
 more with `rl usage account add`: a Codex profile (`--provider codex`, which on a terminal signs in
 through `codex login` and prints the account's allowance; use `--device-auth` or
@@ -44,19 +44,35 @@ It only reads saved data: it contacts no provider and opens no transcript, crede
 keychain.
 Each account's figures are the ones `rl usage subscription --account=<id> --cached` shows:
 
-- Claude Code and Antigravity come from their status-line captures. A capture over ten minutes
-  old is marked stale.
+- Claude Code comes from its status-line capture. A capture over ten minutes old is marked
+  stale.
+- Antigravity shows whichever is newer of its status-line capture and the last on-demand fetch
+  (`rl usage subscription --source antigravity` or `--account=<id> --refresh`, or `r` in the
+  inbox), and its age decides whether it is stale. Reading the capture works without
+  `usage.antigravity_auth agent`.
 - Codex and key accounts show the last report fetched for that account. Fetch one with
   `rl usage subscription --account=<id> --refresh`, or press `r` in the inbox. A figure saved by
-  `rl usage subscription` without `--account` does not appear here.
-- Your default Codex login also needs `rl config set usage.codex_auth agent`.
+  `rl usage subscription` without `--account` does not appear here for Codex.
+- Your default Codex login also needs `rl config set usage.codex_auth agent`, and on-demand
+  Antigravity fetches need `rl config set usage.antigravity_auth agent`.
 
 An account with no saved figures, or with saved data that can't be read, says so. A reset time
 that has passed reads as expired.
 
 ### Antigravity
 
-Antigravity hands its quota to its status line, and Ringleader saves it from there:
+Ringleader can read Antigravity quota on demand via `agy` 1.6.2 or newer (opt-in) or from its
+status-line capture:
+
+```sh
+rl config set usage.antigravity_auth agent
+rl usage subscription --source antigravity
+```
+
+To use another `HOME` directory for Antigravity, register it under `usage.homes` (`rl config
+usage-home add <label> antigravity <path>`) or pass `--home antigravity[:label]=<path>`.
+
+If you prefer the status-line capture instead (no opt-in required):
 
 ```sh
 rl install statusline            # shows the change and asks
@@ -68,8 +84,8 @@ each quota is used and when it resets. A status line you already have keeps prin
 To feed the capture from a script of your own instead, use
 [`rl usage capture antigravity`](cli.md#rl-usage-capture-antigravity).
 
-The account appears once the capture exists. A disabled quota, or one without a usable figure,
-reads as unknown.
+The account appears once `~/.gemini/antigravity-cli`, a configured `usage.homes` Antigravity
+home, or the capture exists. A disabled quota, or one without a usable figure, reads as unknown.
 
 The CLI and inbox automatically save and reuse local usage results. Each report still checks
 which session files are present. It rereads new and edited files in range, including old
@@ -224,6 +240,7 @@ displays as unknown, and an elapsed reset time displays as expired.
 | Claude environment auth (default) | Supply `CLAUDE_CODE_OAUTH_TOKEN` with the `user:profile` OAuth scope. |
 | Claude agent auth | Set `rl config set usage.claude_auth agent` to reuse the selected signed-in profile. Sign in again in Claude Code if the profile credential expires. |
 | Codex agent auth (opt-in) | Set `rl config set usage.codex_auth agent` and use Codex CLI 0.170.0 or newer with an existing login. |
+| Antigravity agent auth (opt-in) | Set `rl config set usage.antigravity_auth agent` and use Antigravity CLI (`agy`) 1.6.2 or newer with an existing login. |
 
 Claude agent auth uses the profile at `CLAUDE_SECURESTORAGE_CONFIG_DIR`, then
 `CLAUDE_CONFIG_DIR`, then `~/.claude`. On macOS, the default login profile can use Keychain
@@ -233,7 +250,8 @@ credentials file or return to `rl config set usage.claude_auth env` and supply t
 
 Codex starts its local app-server to query account quota. Startup can load Codex plugins
 and configuration, and Codex can persist its normal auth refresh. `rl config set
-usage.codex_auth disabled` turns off Codex usage access.
+usage.codex_auth disabled` turns off Codex usage access, and `rl config set
+usage.antigravity_auth disabled` turns off on-demand Antigravity fetches.
 
 `--source` can be repeated to request more than one provider. Without it, both providers
 are reported and one successful provider can make missing setup for the other informational.

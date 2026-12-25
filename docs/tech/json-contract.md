@@ -710,8 +710,8 @@ An account is `{id, label, provider, origin}` (an `AccountRef`) plus `scope`, `c
 - `scope`: `subscription` for claude, codex, antigravity, droid and opencode-go; `token` for
   openrouter.
 - `credential`: `claude_profile` (the default Claude Code profile, reported from its status-line
-  capture), `codex_home` (a Codex profile folder), `antigravity_capture` (the Antigravity
-  status-line capture), `token` (keys in the credential store) or
+  capture), `codex_home` (a Codex profile folder), `antigravity_capture` (the default Antigravity
+  login and/or status-line capture, or a configured `usage.homes` Antigravity home), `token` (keys in the credential store) or
   `environment` (keys in rl's own environment).
 - `signed_in`: for `codex_home`, whether the folder holds a Codex login (`auth.json`); `null`
   for every other credential.
@@ -732,7 +732,7 @@ Detection:
 |---|---|
 | Claude Code (`claude_profile`) | anything is at `claude-limits.json` under the state dir |
 | Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
-| Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir |
+| Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir, `~/.gemini/antigravity-cli` exists, or `usage.homes` configures an Antigravity home |
 | `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank |
 
 ### `usage_accounts`
@@ -844,7 +844,7 @@ identity. A subscription account yields one result; an OpenRouter account yields
 | Credential | Report |
 |---|---|
 | `claude_profile` | The status-line capture: `status: "ok"`, `cached: true`, `fetched_at` = capture time, `stale` once the capture is over 600 s old. Windows keep their values; a `resets_at` in the past marks an elapsed window. No capture file: `not_configured`, `no_capture`. `--refresh` reads the capture too; nothing is fetched. |
-| `antigravity_capture` | The [Antigravity capture](#antigravity-status-line-capture), with the same `status`, `cached`, `fetched_at`, `stale`, `no_capture` and `--refresh` behaviour as the Claude capture. |
+| `antigravity_capture` | Combines the [Antigravity capture](#antigravity-status-line-capture) and saved `agy usage --json` snapshots (newer timestamp wins; its age decides `stale`). Reading the capture needs no opt-in; on-demand `agy` fetch requires `usage.antigravity_auth agent`. Configured `usage.homes` Antigravity accounts have no capture and report their own `HOME` only. |
 | `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. A folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex. The detected default home needs `usage.codex_auth agent`, else `not_configured`, `opt_in_required`. |
 | `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`. |
 | droid, opencode-go | One `subscription` result: Factory's Standard and Droid Core windows (keys `standard:fiveHour` … `core:monthly`), or OpenCode Go's `rolling`, `weekly` and `monthly` meters (plan `Go`). A monthly window has `duration_minutes: null`. |
@@ -859,11 +859,11 @@ Result diagnostic codes (closed list):
 | Code | Status | Meaning |
 |---|---|---|
 | `cache_miss` | `uncached` | no saved report for this account |
-| `no_capture` | `not_configured` | Claude or Antigravity has written no status-line capture yet |
+| `no_capture` | `not_configured` | Claude has written no status-line capture yet |
 | `capture_invalid` | `error` | the capture file is unreadable or invalid |
 | `report_failed` | `error` | `usage limits` only: the account's saved data could not be read for another reason |
 | `not_signed_in` | `not_configured` | the Codex profile has no login, or Codex rejected it |
-| `opt_in_required` | `not_configured` | the default Codex home is not enabled (`usage.codex_auth`) |
+| `opt_in_required` | `not_configured` | the Codex or Antigravity login is not enabled (`usage.codex_auth` / `usage.antigravity_auth`) |
 | `missing_key` | `not_configured` | the account has no key for this report |
 | `busy` | `error` | another rl process holds the Codex folder's lock |
 | `credential_unreadable` | `error` | the stored key could not be read |
@@ -880,8 +880,9 @@ Result diagnostic codes (closed list):
 | `http_error`, `http_timeout`, `http_size`, `http_redirect`, `http_endpoint`, `http_protocol` | `error` | the request failed |
 | `period_changed` | `error` | the UTC day changed during an activity fetch |
 | `invalid_payload` | `error` | the provider answered with data rl does not accept |
-| `not_configured` | `not_configured` | Codex CLI is missing |
+| `not_configured` | `not_configured` | Codex CLI or Antigravity CLI (`agy`) is missing |
 | `unsupported_version`, `unsupported_method`, `codex_timeout`, `codex_output_limit`, `codex_protocol`, `codex_error` | `error` | the Codex app-server failed |
+| `antigravity_timeout`, `antigravity_output_limit`, `antigravity_protocol`, `antigravity_error` | `error` | the Antigravity CLI (`agy`) failed |
 | `cache_invalid`, `cache_repaired`, `cache_version`, `cache_read`, `cache_future`, `cache_busy`, `cache_write` | any | the report cache had a problem; a `cache_repaired` or `cache_write` warning can sit on an `ok` result |
 
 Account reports are cached in `usage/remote-v2.json`, keyed by account id and credential

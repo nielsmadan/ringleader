@@ -81,6 +81,7 @@ def test_config_set_and_show_roundtrip(tmp_path):
         "inbox_keys": "vim",
         "usage_claude_auth": "env",
         "usage_codex_auth": "disabled",
+        "usage_antigravity_auth": "disabled",
         "usage_cache_seconds": 60,
         "usage_homes": {},
         "exclude_file": None,

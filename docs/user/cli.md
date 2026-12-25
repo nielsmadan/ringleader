@@ -58,7 +58,7 @@ rl
 | `rl retention` | Delete archived sessions past `archive.delete_after` and compact those past `archive.compact_after` into digests. **Previews unless `--apply`.** See [`rl retention`](#rl-retention). | `--apply`, `--yes`, `--project`, `--limit`, `--max-cost`, `--no-delete`, `--registry` |
 | `rl usage` | Token usage from local transcript files and agent databases. | `--by day\|home\|model\|project\|repo\|session\|source`, `--breakdown`, `--source`, `--home <source[:label]=path\|label>`, `--days`/`--since`/`--until` (`YYYY-MM-DD`), `--all`, `--archived` (compacted sessions are not counted), `--limit`, `--merge`, `--json` |
 | `rl usage local` | Explicit local accounting; same output and flags as bare `rl usage`. Nested `local session`, `local windows` and `local export` accept their root aliases' arguments. | Same flags as `rl usage` |
-| `rl usage subscription` | Fetch or read saved Claude and Codex quota windows. Both sources are shown by default. | `--source claude\|codex` (repeatable), `--home <source[:label]=path\|label>`, `--account ID` (one usage account), `--cached\|--refresh`, `--json` |
+| `rl usage subscription` | Fetch or read saved Claude, Codex and Antigravity quota windows. Claude and Codex are shown by default. | `--source claude\|codex\|antigravity` (repeatable), `--home <source[:label]=path\|label>`, `--account ID` (one usage account), `--cached\|--refresh`, `--json` |
 | `rl usage limits` | Every subscription account's saved usage and reset times. Offline: reads status-line captures and saved reports, and contacts no provider. | `--json` |
 | [`rl usage capture antigravity`](#rl-usage-capture-antigravity) | Save the quota from an Antigravity status-line payload on stdin. | `--state-dir DIR` |
 | `rl usage token` | Fetch or read saved OpenRouter key spend, endpoint activity, and credits. All three scopes are shown by default. | `--source openrouter`, `--account ID` (one usage account), `--report all\|key\|activity\|credits`, `--days 1..30` (activity only), `--cached\|--refresh`, `--json` |
@@ -595,6 +595,7 @@ and a `launchers:` line naming the saved launchers and any invalid entry.
 | `debug` | `on` \| `off` (default) \| `default`. When on, every error rl catches and carries on from, and every crash, is appended with its full traceback to `<state dir>/errors.log`, which `rl config show` names. The file is owner-only, rotates to `errors.log.1` at 1 MB and keeps the command line of each entry. Secrets are masked best-effort, but entries can include session paths and transcript excerpts, so read a log before sharing it. |
 | `usage.claude_auth` | `env` (default) for an environment OAuth token, or `agent` to reuse the selected Claude Code profile. `default` resets to `env`. |
 | `usage.codex_auth` | `disabled` (default), or `agent` to reuse the Codex CLI login. `default` resets to `disabled`. |
+| `usage.antigravity_auth` | `disabled` (default), or `agent` to reuse the Antigravity CLI (`agy`) login. `default` resets to `disabled`. |
 | `usage.cache_seconds` | Integer from `0` to `3600` for online usage cache freshness. The default is `60`. `default` resets to `60`. |
 
 See the [usage guide](usage-analytics.md#on-demand-subscription-quotas) for credential setup.

@@ -45,6 +45,7 @@ class Config:
     inbox_keys: str = "vim"
     usage_claude_auth: str = "env"
     usage_codex_auth: str = "disabled"
+    usage_antigravity_auth: str = "disabled"
     usage_cache_seconds: int = 60
     usage_homes: object = field(default_factory=dict)
     exclude_file: str | None = None
@@ -57,6 +58,7 @@ class Config:
 USAGE_DEFAULTS: Final[dict[str, str | int]] = {
     "usage.claude_auth": Config.usage_claude_auth,
     "usage.codex_auth": Config.usage_codex_auth,
+    "usage.antigravity_auth": Config.usage_antigravity_auth,
     "usage.cache_seconds": Config.usage_cache_seconds,
 }
 
@@ -69,6 +71,7 @@ def usage_preference(key: str, value: object) -> str | int:
     choices = {
         "usage.claude_auth": ("env", "agent"),
         "usage.codex_auth": ("disabled", "agent"),
+        "usage.antigravity_auth": ("disabled", "agent"),
     }
     if key not in choices:
         raise ValueError("unknown usage preference")
@@ -180,6 +183,7 @@ def load_config(path: Path | None = None) -> Config:
         inbox_keys=data.get("inbox_keys", "vim"),
         usage_claude_auth=data.get("usage_claude_auth", Config.usage_claude_auth),
         usage_codex_auth=data.get("usage_codex_auth", Config.usage_codex_auth),
+        usage_antigravity_auth=data.get("usage_antigravity_auth", Config.usage_antigravity_auth),
         usage_cache_seconds=data.get("usage_cache_seconds", Config.usage_cache_seconds),
         usage_homes=data.get("usage_homes", {}),
         exclude_file=data.get("exclude_file"),

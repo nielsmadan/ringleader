@@ -39,10 +39,18 @@ access. The version probe and app-server exchange share a 20-second budget.
 
 ## Antigravity
 
-Antigravity passes its status line a JSON payload with `quota.<bucket>`, each holding
-`remaining_fraction` (0 to 1), `reset_time` (ISO 8601) and sometimes `disabled`. The known
-buckets are `gemini-weekly` and `3p-weekly`. Ringleader reads only the
-[capture file](../tech/json-contract.md#antigravity-status-line-capture) written from it.
+Ringleader reads Antigravity quota in two ways:
+
+1. **On-demand (`agy usage --json`)** in `ringleader/usage/antigravity_subscription.py` when
+   `usage.antigravity_auth` is `agent`. It spawns `agy usage --json` with stdin closed,
+   `REPORT_CREDENTIALS` removed from the environment, `HOME` set to the selected home when
+   configured, a 20-second deadline and bounded stdout/stderr, killing and reaping the child on
+   timeout or signal. Requires `agy` 1.6.2 or newer. Only bucket `id`, `window`, `remaining_fraction`,
+   `reset_time` and `disabled` are read; description texts and stderr are discarded.
+2. **Status-line capture**: Antigravity passes its status line a JSON payload with `quota.<bucket>`,
+   each holding `remaining_fraction` (0 to 1), `reset_time` (ISO 8601) and sometimes `disabled`.
+   The known buckets are `gemini-weekly` and `3p-weekly`. Ringleader reads the
+   [capture file](../tech/json-contract.md#antigravity-status-line-capture) written from it.
 
 Its [status line documentation](https://antigravity.google/docs/cli/statusline), read on
 2026-12-25, says: "the CLI runs your command with `sh -c` (`cmd /c` on Windows), pipes the session
@@ -130,6 +138,8 @@ rl config set usage.claude_auth agent
 rl usage subscription --source claude --refresh --json
 rl config set usage.codex_auth agent
 rl usage subscription --source codex --refresh --json
+rl config set usage.antigravity_auth agent
+rl usage subscription --source antigravity --refresh --json
 ```
 
 For OpenRouter, supply the ordinary and management keys independently. These example
@@ -148,7 +158,8 @@ the date range ends at yesterday UTC. Then open `rl inbox`, press `7`, and selec
 Subscription or Token. Confirm the saved report appears and `r` starts a refresh.
 
 To restore the default login preferences after an agent-auth check, use
-`rl config set usage.claude_auth env` and `rl config set usage.codex_auth disabled`.
+`rl config set usage.claude_auth env`, `rl config set usage.codex_auth disabled` and
+`rl config set usage.antigravity_auth disabled`.
 
 For usage accounts, add a key and read it per account. These read real keys, so run them
 yourself, not through an agent:

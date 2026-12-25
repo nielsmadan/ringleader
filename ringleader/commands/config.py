@@ -97,7 +97,7 @@ def _show() -> int:
             preference = "invalid — use rl config set"
         print(f"{key}: {preference}")
     configured_homes, home_problems = usage_homes.parse_config_homes(
-        cfg.usage_homes, usage_homes.USAGE_SOURCES
+        cfg.usage_homes, usage_homes.CONFIG_SOURCES
     )
     home_summary = ", ".join(f"{h.label}:{h.source}={h.path}" for h in configured_homes) or "none"
     home_invalid = f" (invalid: {'; '.join(home_problems)})" if home_problems else ""
@@ -511,7 +511,7 @@ def _usage_home(args: list[str]) -> int:
         if not raw:
             print("no usage homes")
             return 0
-        configured, problems = usage_homes.parse_config_homes(raw, usage_homes.USAGE_SOURCES)
+        configured, problems = usage_homes.parse_config_homes(raw, usage_homes.CONFIG_SOURCES)
         for item in configured:
             print(f"{item.label}  {item.source:<8} {item.path}")
         for problem in problems:
@@ -530,7 +530,7 @@ def _add_usage_home(
 ) -> int:
     try:
         usage_homes.validate_label(label)
-        usage_homes.validate_source(source, usage_homes.USAGE_SOURCES)
+        usage_homes.validate_source(source, usage_homes.CONFIG_SOURCES)
         path = usage_homes.validate_path(path_str)
     except usage_homes.HomeError as exc:
         print(f"rl config usage-home add: {exc}", file=sys.stderr)

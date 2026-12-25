@@ -164,12 +164,13 @@ OpenRouter reports. The `usage` skill uses them to inspect usage:
   `rl usage local session ID [--json]`, `rl usage local windows [--json]` and
   `rl usage local export [--out PATH]` are explicit local spellings of the older commands.
   These commands read local state and never access provider credentials or the network.
-- `rl usage subscription [--source claude|codex] [--cached | --refresh] [--json]`
+- `rl usage subscription [--source claude|codex|antigravity] [--cached | --refresh] [--json]`
   reports independent provider quota windows. `--cached` reads the last saved
   snapshots offline. Request live data only when the user asks for it. Claude uses
   `CLAUDE_CODE_OAUTH_TOKEN` with the `user:profile` scope, or the exact agent profile
   after `rl config set usage.claude_auth agent`. Codex needs `rl config set
-  usage.codex_auth agent` and Codex CLI 0.170.0 or newer.
+  usage.codex_auth agent` and Codex CLI 0.170.0 or newer. Antigravity needs
+  `rl config set usage.antigravity_auth agent` and `agy` 1.6.2 or newer.
 - `rl usage token [--source openrouter] [--report all|key|activity|credits] [--days 1..30]
   [--cached | --refresh] [--json]` reports OpenRouter key spend, management-visible
   activity, and authenticated-user credits separately. The key report uses

@@ -12,6 +12,8 @@ from typing import Literal, cast
 from ..config import Config, load_config, usage_preference
 from . import (
     accounts,
+    antigravity_limits,
+    antigravity_subscription,
     claude_credentials,
     claude_subscription,
     codex_subscription,
@@ -32,8 +34,9 @@ from .remote_types import (
     result_to_dict,
 )
 
-SubscriptionProvider = Literal["claude", "codex"]
-SOURCES: tuple[SubscriptionProvider, ...] = ("claude", "codex")
+SubscriptionProvider = Literal["claude", "codex", "antigravity"]
+SOURCES: tuple[SubscriptionProvider, ...] = ("claude", "codex", "antigravity")
+DEFAULT_SOURCES: tuple[SubscriptionProvider, ...] = ("claude", "codex")
 INVALID_PAYLOAD = Diagnostic(
     "invalid_payload", "Provider returned invalid subscription usage data."
 )
@@ -341,6 +344,105 @@ def _codex(
     return replace(result, diagnostic=warning)
 
 
+def _antigravity(
+    config: Config,
+    cache: RemoteCache,
+    *,
+    refresh: bool,
+    clock: Callable[[], datetime],
+    target: _Target,
+) -> ProviderResult:
+    now = clock()
+    if config.usage_antigravity_auth != "agent":
+        return _with_home(
+            _result(
+                "antigravity",
+                "not_configured",
+                diagnostic=Diagnostic(
+                    "not_configured",
+                    "Enable Antigravity usage with rl config set usage.antigravity_auth agent.",
+                ),
+            ),
+            target.home_label,
+        )
+    home = str(target.home_path) if target.home_path is not None else None
+    resolved_home = os.path.abspath(home) if home is not None else os.path.abspath(Path.home())
+    cache_fp = (
+        fingerprint("antigravity", "home", target.home_label, resolved_home)
+        if target.home_path is not None and target.home_label is not None
+        else fingerprint("antigravity", resolved_home)
+    )
+    key = CacheKey("antigravity", "subscription", cache_fp)
+    backoff = BackoffKey("antigravity", "subscription", cache_fp)
+    snapshot: ProviderResult | None = None
+    warning: Diagnostic | None = None
+    try:
+        snapshot, _blocked = cache.lookup_with_backoff(
+            key, backoff, now=now, cache_seconds=config.usage_cache_seconds
+        )
+    except CacheError as exc:
+        warning = exc.diagnostic
+    if (
+        not refresh
+        and config.usage_cache_seconds
+        and snapshot is not None
+        and snapshot.status == "ok"
+        and not snapshot.stale
+        and warning is None
+    ):
+        return _with_home(snapshot, target.home_label)
+    attempt_at = clock()
+    try:
+        payload = antigravity_subscription.read_usage(home)
+        data = antigravity_subscription.parse_usage(payload)
+    except antigravity_subscription.AntigravityUsageError as exc:
+        status: Status = "not_configured" if exc.diagnostic.code == "not_configured" else "error"
+        return _with_stale_data(
+            _with_home(
+                _result("antigravity", status, diagnostic=exc.diagnostic), target.home_label
+            ),
+            snapshot,
+        )
+    except InvalidPayload:
+        return _with_stale_data(
+            _with_home(
+                _result("antigravity", "error", diagnostic=INVALID_PAYLOAD), target.home_label
+            ),
+            snapshot,
+        )
+    result = _with_home(
+        _result(
+            "antigravity",
+            "ok",
+            data=data,
+            fetched_at=attempt_at.astimezone(UTC).isoformat(),
+        ),
+        target.home_label,
+    )
+    saved = cache.save(key, result, now=attempt_at)
+    account_id = (
+        accounts.detected_id("antigravity", "statusline")
+        if target.home_path is None
+        else (
+            accounts.detected_id("antigravity", f"home:{target.home_label}:{resolved_home}")
+            if target.home_label is not None
+            else None
+        )
+    )
+    if account_id is not None:
+        v2 = RemoteCache(clock=clock, version=2)
+        v2_key = CacheKey(
+            "antigravity",
+            "subscription",
+            fingerprint("antigravity", resolved_home),
+            account=account_id,
+        )
+        v2_result = replace(result, home=None)
+        v2_warning = v2.save(v2_key, v2_result, now=attempt_at)
+        saved = saved or v2_warning
+    return replace(result, diagnostic=saved or warning)
+
+
 def _online(
     target: _Target,
     config: Config,
@@ -359,6 +461,8 @@ def _online(
         )
     if target.provider == "claude":
         return _claude(config, cache, refresh=refresh, clock=clock, target=target)
+    if target.provider == "antigravity":
+        return _antigravity(config, cache, refresh=refresh, clock=clock, target=target)
     return _codex(config, cache, now=clock(), target=target)
 
 
@@ -367,7 +471,7 @@ def _subscription_targets(
     config: Config,
     home_args: Sequence[str],
 ) -> tuple[tuple[_Target, ...], bool]:
-    configured, _problems = homes.parse_config_homes(config.usage_homes, homes.USAGE_SOURCES)
+    configured, _problems = homes.parse_config_homes(config.usage_homes, homes.CONFIG_SOURCES)
     sub_configured = tuple(h for h in configured if h.source in SOURCES)
     entries, _labels = homes.resolve_homes(
         requested,
@@ -377,6 +481,12 @@ def _subscription_targets(
         known_extra_labels={h.label for h in configured},
         require_filter_match=True,
     )
+    has_configured_antigravity = any(h.source == "antigravity" for h in sub_configured)
+    has_default_antigravity = (
+        Path.home() / ".gemini" / "antigravity-cli"
+    ).is_dir() or os.path.lexists(antigravity_limits.default_capture_path())
+    if not home_args and has_configured_antigravity and not has_default_antigravity:
+        entries = tuple(e for e in entries if not (e.source == "antigravity" and e.path is None))
     multi = bool(home_args) or any(entry.path is not None for entry in entries)
     targets = tuple(
         _Target(
@@ -401,7 +511,7 @@ def subscription_results(
         return now
 
     current_time = clock if clock is not None else fixed_clock
-    requested = tuple(dict.fromkeys(sources)) or SOURCES
+    requested = tuple(dict.fromkeys(sources)) or DEFAULT_SOURCES
     try:
         config = load_config()
         usage_preference("usage.cache_seconds", config.usage_cache_seconds)
