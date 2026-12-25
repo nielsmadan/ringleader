@@ -8,6 +8,7 @@ from typing import Final
 
 DEFAULT_HOME: Final = "default"
 USAGE_SOURCES: Final[tuple[str, ...]] = ("claude", "codex", "devin", "droid", "opencode", "pi")
+CONFIG_SOURCES: Final[tuple[str, ...]] = (*USAGE_SOURCES, "antigravity")
 HOME_LABEL: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 

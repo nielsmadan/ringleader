@@ -11,6 +11,7 @@ from ..config import Config, load_config, usage_preference
 from . import (
     accounts,
     antigravity_limits,
+    antigravity_subscription,
     claude_limits,
     codex_subscription,
     factory,
@@ -42,6 +43,7 @@ from .remote_types import (
     Scope,
     Status,
     SubscriptionData,
+    fingerprint,
     result_to_dict,
 )
 from .secret_store import SecretStore, SecretStoreError, open_store
@@ -194,17 +196,18 @@ def _claude(run: _Run) -> ProviderResult:
     )
 
 
-# Antigravity: the status-line capture is the report
+# Antigravity: on-demand `agy usage --json` and status-line capture
 
 
-def _antigravity(run: _Run) -> ProviderResult:
-    now = run.clock()
+def _antigravity_capture(
+    run: _Run, now: datetime
+) -> tuple[ProviderResult | None, ProviderResult | None]:
     if run.account.capture is None:
-        return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
+        return None, None
     try:
         capture = antigravity_limits.read_capture(Path(run.account.capture), now)
     except antigravity_limits.CaptureError:
-        return _result(
+        return None, _result(
             run,
             "subscription",
             "error",
@@ -213,19 +216,132 @@ def _antigravity(run: _Run) -> ProviderResult:
             ),
         )
     if capture is None:
-        return _result(
-            run,
-            "subscription",
-            "not_configured",
-            diagnostic=Diagnostic("no_capture", "No Antigravity status-line capture yet."),
-        )
+        return None, None
     captured_at, windows = capture
     age = (now - datetime.fromisoformat(captured_at)).total_seconds()
-    return replace(
-        _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
-        cached=True,
-        stale=age > antigravity_limits.DEFAULT_TTL_SECONDS,
+    return (
+        replace(
+            _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
+            cached=True,
+            stale=age > antigravity_limits.DEFAULT_TTL_SECONDS,
+        ),
+        None,
     )
+
+
+def _newer_antigravity(
+    snapshot: ProviderResult | None, capture_result: ProviderResult | None
+) -> ProviderResult | None:
+    if (
+        snapshot is not None
+        and snapshot.status == "ok"
+        and snapshot.fetched_at is not None
+        and capture_result is not None
+        and capture_result.fetched_at is not None
+    ):
+        if datetime.fromisoformat(capture_result.fetched_at) >= datetime.fromisoformat(
+            snapshot.fetched_at
+        ):
+            return capture_result
+        return snapshot
+    return capture_result or snapshot
+
+
+def _antigravity_fetch(run: _Run, home: str, best: ProviderResult | None) -> ProviderResult:
+    attempt_at = run.clock()
+    try:
+        payload = antigravity_subscription.read_usage(home)
+        data = antigravity_subscription.parse_usage(payload)
+    except antigravity_subscription.AntigravityUsageError as exc:
+        diagnostic = exc.diagnostic
+        status: Status = (
+            "not_configured" if diagnostic.code in ("not_configured", "not_signed_in") else "error"
+        )
+        return _stale(_result(run, "subscription", status, diagnostic=diagnostic), best)
+    except InvalidPayload:
+        return _stale(_result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD), best)
+    result = _ok(run, "subscription", data, attempt_at)
+    scope = fingerprint("antigravity", os.path.abspath(home))
+    key = CacheKey("antigravity", "subscription", scope, account=run.account.id)
+    warning = run.cache.save(key, result, now=attempt_at)
+    return replace(result, diagnostic=warning)
+
+
+def _antigravity_cached(
+    run: _Run,
+    best: ProviderResult | None,
+    capture_error: ProviderResult | None,
+    cache_error: ProviderResult | None,
+    opt_in: Diagnostic,
+) -> ProviderResult:
+    if best is not None:
+        return best
+    if capture_error is not None:
+        return capture_error
+    if cache_error is not None:
+        return cache_error
+    if run.config.usage_antigravity_auth != "agent":
+        return _result(run, "subscription", "not_configured", diagnostic=opt_in)
+    return _result(run, "subscription", "uncached", diagnostic=CACHE_MISS)
+
+
+def _antigravity_unconfigured(
+    run: _Run,
+    capture_result: ProviderResult | None,
+    capture_error: ProviderResult | None,
+    snapshot: ProviderResult | None,
+    opt_in: Diagnostic,
+) -> ProviderResult:
+    fallback = capture_result or capture_error
+    if fallback is not None:
+        return fallback
+    if snapshot is not None and run.mode is ReportMode.DEFAULT:
+        return snapshot
+    return _result(run, "subscription", "not_configured", diagnostic=opt_in)
+
+
+def _antigravity(run: _Run) -> ProviderResult:
+    now = run.clock()
+    query = AccountQuery(run.account.id, "antigravity", "subscription")
+    snapshot: ProviderResult | None = None
+    cache_error: ProviderResult | None = None
+    try:
+        found = run.cache.latest_for(query, now=now, cache_seconds=run.config.usage_cache_seconds)
+        if found is not None:
+            snapshot = _with_account(run, found)
+    except CacheError as exc:
+        cache_error = _result(run, "subscription", "error", diagnostic=exc.diagnostic)
+    capture_result, capture_error = _antigravity_capture(run, now)
+    best = _newer_antigravity(snapshot, capture_result)
+    opt_in = Diagnostic(
+        "opt_in_required",
+        "Reading the Antigravity login needs rl config set usage.antigravity_auth agent.",
+    )
+    if run.mode is ReportMode.CACHED:
+        return _antigravity_cached(run, best, capture_error, cache_error, opt_in)
+    if run.config.usage_antigravity_auth != "agent":
+        return _antigravity_unconfigured(run, capture_result, capture_error, snapshot, opt_in)
+    if (
+        run.mode is ReportMode.DEFAULT
+        and run.config.usage_cache_seconds
+        and best is not None
+        and not best.stale
+    ):
+        return best
+    home = run.account.home
+    if home is None:
+        return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
+    try:
+        with accounts.home_lock(run.context, home):
+            accounts.find_account(run.context, run.account.id)
+            return _antigravity_fetch(run, home, best)
+    except AccountError as exc:
+        if exc.code != "busy":
+            return _result(
+                run, "subscription", "error", diagnostic=Diagnostic(exc.code, exc.message)
+            )
+        busy = Diagnostic("busy", "Another rl process is reading this Antigravity profile.")
+        return _stale(_result(run, "subscription", "error", diagnostic=busy), best)
 
 
 # Codex: one app-server per profile folder, under that folder's lock
@@ -520,6 +636,7 @@ def _usage_config() -> Config | None:
         config = load_config()
         usage_preference("usage.cache_seconds", config.usage_cache_seconds)
         usage_preference("usage.codex_auth", config.usage_codex_auth)
+        usage_preference("usage.antigravity_auth", config.usage_antigravity_auth)
     except (OSError, ValueError, AttributeError, TypeError, RecursionError):
         return None
     return config

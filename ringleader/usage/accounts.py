@@ -195,13 +195,24 @@ class Context:
     capture_path: Path
     antigravity_capture_path: Path
     default_codex_home: Path
+    default_antigravity_home: Path = field(default_factory=Path.home)
+    antigravity_homes: tuple[tuple[str, Path], ...] = ()
 
 
 def default_context(environment: Mapping[str, str] | None = None) -> Context:
-    from . import antigravity_limits, claude_limits  # noqa: PLC0415
+    from ..config import load_config  # noqa: PLC0415
+    from . import antigravity_limits, claude_limits, homes  # noqa: PLC0415
 
     env = dict(os.environ if environment is None else environment)
     root = state_dir() / "usage"
+    antigravity_homes: list[tuple[str, Path]] = []
+    try:
+        cfg = load_config()
+        configured, _problems = homes.parse_config_homes(cfg.usage_homes, homes.CONFIG_SOURCES)
+        antigravity_homes = [(h.label, h.path) for h in configured if h.source == "antigravity"]
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    default_home = Path(os.path.abspath(env.get("HOME") or Path.home()))
     return Context(
         store_path=root / "accounts.json",
         codex_homes=root / "codex-homes",
@@ -211,6 +222,8 @@ def default_context(environment: Mapping[str, str] | None = None) -> Context:
         capture_path=claude_limits.default_capture_path(),
         antigravity_capture_path=antigravity_limits.default_capture_path(),
         default_codex_home=Path(os.path.abspath(env.get("CODEX_HOME") or Path.home() / ".codex")),
+        default_antigravity_home=default_home,
+        antigravity_homes=tuple(antigravity_homes),
     )
 
 
@@ -417,7 +430,9 @@ def detect(context: Context) -> list[Account]:
                 signed_in=True,
             )
         )
-    if os.path.lexists(context.antigravity_capture_path):
+    if os.path.lexists(context.antigravity_capture_path) or os.path.isdir(
+        context.default_antigravity_home / ".gemini" / "antigravity-cli"
+    ):
         found.append(
             Account(
                 id=detected_id("antigravity", "statusline"),
@@ -425,7 +440,21 @@ def detect(context: Context) -> list[Account]:
                 provider="antigravity",
                 origin="detected",
                 credential="antigravity_capture",
+                home=str(context.default_antigravity_home),
                 capture=str(context.antigravity_capture_path),
+            )
+        )
+    for label, path in context.antigravity_homes:
+        resolved = os.path.abspath(path)
+        found.append(
+            Account(
+                id=detected_id("antigravity", f"home:{label}:{resolved}"),
+                label=f"Antigravity ({label})",
+                provider="antigravity",
+                origin="detected",
+                credential="antigravity_capture",
+                home=resolved,
+                capture=None,
             )
         )
     for provider, setup in SETUPS.items():

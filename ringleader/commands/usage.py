@@ -49,20 +49,30 @@ def _grouping(
     return _repo_keys(records, resolver) if by == "repo" else _KEYS[by]
 
 
-def _configured_homes() -> tuple[homes.UsageHome, ...]:
+def _all_configured_homes() -> tuple[homes.UsageHome, ...]:
     try:
         cfg = load_config()
     except (OSError, ValueError, TypeError, RecursionError):
         return ()
-    configured, _problems = homes.parse_config_homes(cfg.usage_homes, aggregate.READERS)
+    configured, _problems = homes.parse_config_homes(cfg.usage_homes, homes.CONFIG_SOURCES)
     return configured
 
 
+def _configured_homes() -> tuple[homes.UsageHome, ...]:
+    return tuple(h for h in _all_configured_homes() if h.source in aggregate.READERS)
+
+
 def _configured_entries(sources: Sequence[str]) -> tuple[homes.HomeEntry, ...] | None:
-    configured = _configured_homes()
+    all_configured = _all_configured_homes()
+    configured = tuple(h for h in all_configured if h.source in aggregate.READERS)
     if not configured:
         return None
-    entries, _active = homes.resolve_homes(sources, configured, valid_sources=aggregate.READERS)
+    entries, _active = homes.resolve_homes(
+        sources,
+        configured,
+        valid_sources=aggregate.READERS,
+        known_extra_labels={h.label for h in all_configured},
+    )
     return entries if any(e.path is not None for e in entries) else None
 
 
@@ -517,7 +527,7 @@ def _cmd_subscription(argv: list[str], prog: str) -> int:
 
     parser = argparse.ArgumentParser(
         prog=f"{prog} subscription",
-        description="Claude and Codex subscription quota windows.",
+        description="Claude, Codex and Antigravity subscription quota windows.",
     )
     parser.add_argument("--source", action="append", choices=SOURCES)
     parser.add_argument(
@@ -773,9 +783,15 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
     args = ap.parse_args(argv)
 
     sources = args.source or sorted(aggregate.READERS)
+    all_configured = _all_configured_homes()
+    configured_homes = tuple(h for h in all_configured if h.source in aggregate.READERS)
     try:
         home_entries, active_homes = homes.resolve_homes(
-            sources, _configured_homes(), args.home, valid_sources=aggregate.READERS
+            sources,
+            configured_homes,
+            args.home,
+            valid_sources=aggregate.READERS,
+            known_extra_labels={h.label for h in all_configured},
         )
     except homes.HomeError as exc:
         ap.error(str(exc))

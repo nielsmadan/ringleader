@@ -1,0 +1,374 @@
+import json
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from ringleader.cli import main
+from ringleader.config import Config, save_config
+from ringleader.paths import state_dir
+from ringleader.usage import accounts, antigravity_subscription
+from ringleader.usage.provider_environment import REPORT_CREDENTIALS
+
+NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+RESET_WEEKLY = "2030-01-07T10:00:00+00:00"
+RESET_5H = "2030-01-01T12:00:00+00:00"
+
+_FAKE_AGY = """\
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+mode_file = Path(os.environ["FAKE_AGY_MODE_FILE"])
+mode = mode_file.read_text().strip() if mode_file.exists() else "ok"
+log_file = os.environ.get("FAKE_AGY_LOG")
+if log_file:
+    with open(log_file, "a") as fh:
+        fh.write(json.dumps({"home": os.environ.get("HOME"), "argv": sys.argv[1:]}) + "\\n")
+
+if os.environ.get("FAKE_AGY_CHECK_ENV") == "1":
+    assert sys.stdin.read() == ""
+    for var in json.loads(os.environ["FAKE_AGY_FORBIDDEN_VARS"]):
+        assert var not in os.environ, f"leaked {var}"
+
+if mode == "sleep":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pid_file = Path(os.environ["FAKE_AGY_PID_FILE"])
+    pid_file.write_text(str(os.getpid()))
+    time.sleep(60)
+elif mode == "not_signed_in":
+    sys.stderr.write(
+        "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\\n"
+    )
+    raise SystemExit(1)
+elif mode == "old_version":
+    sys.stderr.write("error: unknown command 'usage'\\n")
+    raise SystemExit(2)
+elif mode == "broken_json":
+    sys.stdout.write("{not-valid-json")
+    raise SystemExit(0)
+elif mode == "untrusted":
+    print(json.dumps({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "description": "SECRET_PROVIDER_DESCRIPTION",
+                "groups": [
+                    {
+                        "name": "Group",
+                        "description": "SECRET_GROUP_DESCRIPTION",
+                        "buckets": [
+                            {"id": "bad-neg", "remaining_fraction": -0.1, "reset_time": "bad"},
+                            {"id": "bad-high", "remaining_fraction": 1.2},
+                            {"id": "bad-bool", "remaining_fraction": True},
+                            {"id": "disabled-bucket", "remaining_fraction": 0.2, "reset_time": "2030-01-07T10:00:00Z", "disabled": True},
+                            {"id": "custom-extra", "window": "12h", "remaining_fraction": 0.75},
+                        ],
+                    }
+                ],
+            },
+        },
+    }))
+    sys.stderr.write("SECRET_STDERR_LINE\\n")
+    raise SystemExit(0)
+else:
+    home = os.environ.get("HOME", "")
+    frac = 0.25 if home.endswith("work-home") else 0.62
+    print(json.dumps({
+        "conversation_id": "",
+        "status": "SUCCESS",
+        "response": "<text table>",
+        "duration_seconds": 0,
+        "num_turns": 0,
+        "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0},
+        "command": {
+            "name": "usage",
+            "data": {
+                "description": "SECRET_PROVIDER_DESCRIPTION",
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "description": "SECRET_GROUP_DESCRIPTION",
+                        "buckets": [
+                            {
+                                "id": "gemini-weekly",
+                                "name": "Weekly Limit Remaining",
+                                "description": "SECRET_BUCKET_DESCRIPTION",
+                                "window": "weekly",
+                                "remaining_fraction": frac,
+                                "reset_time": "2030-01-07T10:00:00Z",
+                            },
+                            {
+                                "id": "gemini-5h",
+                                "name": "Five Hour Limit Remaining",
+                                "window": "5h",
+                                "remaining_fraction": 0.9,
+                                "reset_time": "2030-01-01T12:00:00Z",
+                            },
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
+                            {"id": "3p-5h", "window": "5h", "remaining_fraction": 1},
+                        ],
+                    },
+                ],
+            },
+        },
+    }))
+"""
+
+
+@pytest.fixture
+def fake_agy(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    script = bin_dir / "agy"
+    script.write_text(f"#!{sys.executable}\n{_FAKE_AGY}", encoding="utf-8")
+    script.chmod(0o755)
+    mode_file = tmp_path / "agy-mode.txt"
+    mode_file.write_text("ok", encoding="utf-8")
+    log_file = tmp_path / "agy-calls.jsonl"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_AGY_MODE_FILE", str(mode_file))
+    monkeypatch.setenv("FAKE_AGY_LOG", str(log_file))
+    monkeypatch.setenv("FAKE_AGY_PID_FILE", str(tmp_path / "agy.pid"))
+    return type("FakeAgy", (), {"mode": mode_file, "log": log_file, "pid": tmp_path / "agy.pid"})
+
+
+def _write_capture(age: timedelta = timedelta(seconds=30), fraction: float = 0.5) -> Path:
+    path = state_dir() / "antigravity-limits.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    captured_at = int((datetime.now(UTC) - age).timestamp())
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "captured_at": captured_at,
+                "quota": {
+                    "gemini-weekly": {"remaining_fraction": fraction, "reset_time": RESET_WEEKLY}
+                },
+            }
+        )
+    )
+    return path
+
+
+def _make_antigravity_home(path: Path) -> Path:
+    (path / ".gemini" / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def test_subscription_source_antigravity_text_and_json(fake_agy, capsys, monkeypatch):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent"))
+    for var in REPORT_CREDENTIALS:
+        monkeypatch.setenv(var, f"secret-{var}")
+    monkeypatch.setenv("FAKE_AGY_CHECK_ENV", "1")
+    monkeypatch.setenv("FAKE_AGY_FORBIDDEN_VARS", json.dumps(sorted(REPORT_CREDENTIALS)))
+
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["version"], doc["kind"]) == (1, "subscription")
+    (result,) = doc["results"]
+    assert (result["provider"], result["status"], result["cached"]) == ("antigravity", "ok", False)
+    assert [(w["key"], w["used_percent"], w["resets_at"]) for w in result["data"]["windows"]] == [
+        ("gemini-weekly", 38.0, RESET_WEEKLY),
+        ("gemini-5h", 10.0, RESET_5H),
+        ("3p-weekly", 0.0, None),
+        ("3p-5h", 0.0, None),
+    ]
+
+    assert main(["usage", "subscription", "--source", "antigravity", "--refresh"]) == 0
+    text = capsys.readouterr().out
+    assert "Antigravity subscription" in text
+    assert f"Gemini weekly (10,080 min)   38% used   resets {RESET_WEEKLY}" in text
+    assert "Third-party weekly (10,080 min)   0% used   reset unknown" in text
+
+
+def test_subscription_source_antigravity_opt_in_required(fake_agy, capsys):
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
+    (result,) = json.loads(capsys.readouterr().out)["results"]
+    assert (result["status"], result["diagnostic"]["code"]) == ("not_configured", "not_configured")
+    assert "usage.antigravity_auth agent" in result["diagnostic"]["message"]
+    assert not fake_agy.log.exists()
+
+
+def test_plain_subscription_does_not_run_agy_without_opt_in(fake_agy, capsys):
+    main(["usage", "subscription", "--json"])
+    results = json.loads(capsys.readouterr().out)["results"]
+    assert [r["provider"] for r in results] == ["claude", "codex"]
+    assert not fake_agy.log.exists()
+
+
+def test_not_signed_in_old_version_broken_json_and_untrusted(fake_agy, capsys):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent", usage_cache_seconds=0))
+
+    fake_agy.mode.write_text("not_signed_in")
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
+    (res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (res["status"], res["diagnostic"]["code"]) == ("error", "not_signed_in")
+
+    fake_agy.mode.write_text("old_version")
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
+    (res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (res["status"], res["diagnostic"]["code"]) == ("error", "unsupported_version")
+    assert "1.6.2" in res["diagnostic"]["message"]
+
+    fake_agy.mode.write_text("broken_json")
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
+    (res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (res["status"], res["diagnostic"]["code"]) == ("error", "antigravity_protocol")
+
+    fake_agy.mode.write_text("untrusted")
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
+    raw = capsys.readouterr().out
+    assert "SECRET_PROVIDER_DESCRIPTION" not in raw
+    assert "SECRET_GROUP_DESCRIPTION" not in raw
+    assert "SECRET_STDERR_LINE" not in raw
+    (res,) = json.loads(raw)["results"]
+    assert [(w["key"], w["used_percent"], w["resets_at"]) for w in res["data"]["windows"]] == [
+        ("bad-neg", None, None),
+        ("bad-high", None, None),
+        ("bad-bool", None, None),
+        ("disabled-bucket", None, None),
+        ("custom-extra", 25.0, None),
+    ]
+
+
+def test_timeout_kills_child_and_leaves_no_process(fake_agy, monkeypatch, capsys):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent"))
+    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 0.25)
+    fake_agy.mode.write_text("sleep")
+
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
+    (res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (res["status"], res["diagnostic"]["code"]) == ("error", "antigravity_timeout")
+    pid = int(fake_agy.pid.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_limits_and_cached_stay_offline_and_pick_newer_figure(fake_agy, capsys):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent"))
+    account_id = accounts.detected_id("antigravity", "statusline")
+
+    # Fetch on demand -> saved for rl usage limits
+    assert main(["usage", "subscription", "--source", "antigravity", "--refresh", "--json"]) == 0
+    capsys.readouterr()
+    calls_after_fetch = len(fake_agy.log.read_text().splitlines())
+
+    # Older capture (5 min old) -> fetched figure (just now) is newer and wins
+    _write_capture(age=timedelta(minutes=5), fraction=0.1)
+    assert main(["usage", "limits", "--json"]) == 0
+    (lim,) = json.loads(capsys.readouterr().out)["results"]
+    assert lim["account"]["id"] == account_id
+    assert lim["data"]["windows"][0] == {
+        "key": "gemini-weekly",
+        "label": "Gemini weekly",
+        "used_percent": 38.0,
+        "duration_minutes": 10080,
+        "resets_at": RESET_WEEKLY,
+    }
+    assert lim["stale"] is False
+
+    # Newer capture (written with +1s) -> capture wins; old capture (>10 min) is stale
+    path = state_dir() / "antigravity-limits.json"
+    future_ish = int((datetime.now(UTC) + timedelta(seconds=2)).timestamp())
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "captured_at": future_ish,
+                "quota": {"gemini-weekly": {"remaining_fraction": 0.1, "reset_time": RESET_WEEKLY}},
+            }
+        )
+    )
+    assert main(["usage", "subscription", f"--account={account_id}", "--cached", "--json"]) == 0
+    (cached_res,) = json.loads(capsys.readouterr().out)["results"]
+    assert cached_res["data"]["windows"][0]["used_percent"] == 90.0
+    # Offline: no additional agy calls
+    assert len(fake_agy.log.read_text().splitlines()) == calls_after_fetch
+
+
+def test_failed_fetch_keeps_newer_capture_and_good_figure(fake_agy, capsys):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent", usage_cache_seconds=0))
+    account_id = accounts.detected_id("antigravity", "statusline")
+
+    # Initial successful fetch (38% used)
+    assert main(["usage", "subscription", f"--account={account_id}", "--refresh", "--json"]) == 0
+    capsys.readouterr()
+
+    # Failed fetch preserves good figure as stale
+    fake_agy.mode.write_text("broken_json")
+    assert main(["usage", "subscription", f"--account={account_id}", "--refresh", "--json"]) == 0
+    (err_res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (err_res["status"], err_res["cached"], err_res["stale"]) == ("error", True, True)
+    assert err_res["data"]["windows"][0]["used_percent"] == 38.0
+
+    # Newer capture is not hidden by older saved figure after a failed fetch
+    path = state_dir() / "antigravity-limits.json"
+    newer = int((datetime.now(UTC) + timedelta(seconds=2)).timestamp())
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "captured_at": newer,
+                "quota": {"gemini-weekly": {"remaining_fraction": 0.2, "reset_time": RESET_WEEKLY}},
+            }
+        )
+    )
+    assert main(["usage", "subscription", f"--account={account_id}", "--refresh", "--json"]) == 0
+    (err_res2,) = json.loads(capsys.readouterr().out)["results"]
+    assert (err_res2["status"], err_res2["cached"], err_res2["stale"]) == ("error", True, True)
+    assert err_res2["data"]["windows"][0]["used_percent"] == 80.0
+
+
+def test_configured_home_only_and_with_default_home(fake_agy, tmp_path, capsys):
+    work_home = _make_antigravity_home(tmp_path / "work-home")
+    save_config(
+        Config(
+            usage_antigravity_auth="agent",
+            usage_homes={"work": {"antigravity": str(work_home)}},
+        )
+    )
+    work_id = accounts.detected_id("antigravity", f"home:work:{work_home.resolve()}")
+
+    # Default HOME has no Antigravity; configured home works everywhere
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
+    (res,) = json.loads(capsys.readouterr().out)["results"]
+    assert (res["home"], res["data"]["windows"][0]["used_percent"]) == ("work", 75.0)
+
+    assert main(["usage", "limits", "--json"]) == 0
+    (lim,) = json.loads(capsys.readouterr().out)["results"]
+    assert (lim["account"]["id"], lim["data"]["windows"][0]["used_percent"]) == (work_id, 75.0)
+
+    # Local usage commands do not fail or warn with configured antigravity home
+    assert main(["usage", "--json"]) == 0
+    capsys.readouterr()
+    assert main(["usage", "windows", "--json"]) == 0
+    capsys.readouterr()
+    assert main(["usage", "--home", "work", "--json"]) == 0
+    capsys.readouterr()
+
+    # Now add default home + status-line capture: two logins stay separate and capture stays on default
+    _make_antigravity_home(Path.home())
+    _write_capture(age=timedelta(seconds=1), fraction=0.1)
+    default_id = accounts.detected_id("antigravity", "statusline")
+    assert main(["usage", "subscription", f"--account={default_id}", "--refresh", "--json"]) == 0
+    capsys.readouterr()
+    assert main(["usage", "limits", "--json"]) == 0
+    by_id = {r["account"]["id"]: r for r in json.loads(capsys.readouterr().out)["results"]}
+    assert by_id[default_id]["data"]["windows"][0]["used_percent"] == 38.0
+    assert by_id[work_id]["data"]["windows"][0]["used_percent"] == 75.0
