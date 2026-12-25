@@ -1831,6 +1831,78 @@ def test_last_look_catches_companion_or_switch_off_in_hide_from_picker(
     assert path2.exists() and _reg()["deleted"] == []
 
 
+@pytest.mark.parametrize(
+    ("row", "should_block"),
+    [
+        ({"type": "queue-operation", "operation": "enqueue", "content": "queued text"}, True),
+        ({"type": "queue-operation", "operation": "dequeue"}, False),
+        ({"type": "progress", "data": {"type": "bash_progress", "output": "cmd output"}}, True),
+        ({"type": "progress", "data": {"type": "hook_progress"}}, False),
+        ({"type": "last-prompt", "lastPrompt": "unshown prompt"}, True),
+        ({"type": "last-prompt", "lastPrompt": "hello"}, False),
+    ],
+)
+def test_claude_conditional_empty_rows(row, should_block, tmp_path, capsys):
+    sid = session_id("claude-code", "cond")
+    path = Path(os.environ["SESSION_TRACKER_PROJECTS_DIR"]) / "-work-app" / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "sessionId": sid,
+                        "cwd": "/work/app",
+                        "timestamp": "2026-09-01T10:00:00Z",
+                        "type": "user",
+                        "uuid": "u1",
+                        "message": {"role": "user", "content": "hello"},
+                    }
+                ),
+                json.dumps(row),
+            ]
+        )
+        + "\n"
+    )
+    world.age(path, 30)
+    listed = allow(tmp_path, ("claude-code", sid))
+    name = f"claude-code:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", name, "--sessions", listed)
+    assert code == 0
+    if should_block:
+        assert doc["leftOutItems"] == 1
+        code, err = rl_json(
+            capsys,
+            "cleanup",
+            "record",
+            name,
+            "--sessions",
+            listed,
+            "--outcome",
+            "worthless",
+            "--if-fingerprint",
+            doc["fingerprint"],
+        )
+        assert code == 1 and "unshown items" in err["message"]
+    else:
+        assert doc["leftOutItems"] == 0
+        assert (
+            rl_json(
+                capsys,
+                "cleanup",
+                "record",
+                name,
+                "--sessions",
+                listed,
+                "--outcome",
+                "worthless",
+                "--if-fingerprint",
+                doc["fingerprint"],
+            )[0]
+            == 0
+        )
+
+
 def test_symlinked_companion_folder_refuses_worthless_and_archives(tmp_path, capsys):
     world.set_config(cleanup_delete=True)
     target_dir = tmp_path / "external_runs"

@@ -45,6 +45,7 @@ from .sources.base import (
     StoredSource,
     stat_fingerprint,
 )
+from .transcript import text_blocks
 
 VERSION: Final = 1
 LIST_KIND: Final = "cleanup_sessions"
@@ -242,8 +243,6 @@ def _known_message_count(thread: Mapping[str, Any]) -> int | None:
 
 _CLAUDE_EMPTY_TYPES: Final = frozenset(
     {
-        "progress",
-        "last-prompt",
         "permission-mode",
         "mode",
         "ai-title",
@@ -253,18 +252,9 @@ _CLAUDE_EMPTY_TYPES: Final = frozenset(
         "cost-state",
         "file-history-snapshot",
         "file-history-delta",
-        "queue-operation",
     }
 )
-_CODEX_EMPTY_TYPES: Final = frozenset(
-    {
-        "session_meta",
-        "turn_context",
-        "world_state",
-        "inter_agent_communication_metadata",
-        "atis-latch",
-    }
-)
+_CODEX_EMPTY_TYPES: Final = frozenset({"session_meta", "turn_context"})
 _CODEX_EMPTY_EVENT_TYPES: Final = frozenset({"token_count"})
 _PI_EMPTY_TYPES: Final = frozenset(
     {"session", "model_change", "thinking_level_change", "session_info"}
@@ -306,13 +296,46 @@ def _classify_blocks(content: object) -> tuple[int, int, int]:
     return left_out, tools, thinking
 
 
-def _classify_claude_record(record: dict[str, Any]) -> tuple[int, int, int]:
+def _has_text_field(value: object) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return any(_has_text_field(item) for item in value)
+    if isinstance(value, dict):
+        return any(
+            _has_text_field(value.get(key))
+            for key in ("content", "text", "message", "messages", "output", "fullOutput")
+        )
+    return False
+
+
+def _classify_claude_record(
+    record: dict[str, Any], shown_user_texts: set[str]
+) -> tuple[int, int, int]:
     t = record.get("type")
     if t in ("user", "assistant"):
         msg = record.get("message")
         if not isinstance(msg, dict):
             return 1, 0, 0
+        if t == "user":
+            text = text_blocks(msg).strip()
+            if text:
+                shown_user_texts.add(text)
         return _classify_blocks(msg.get("content"))
+    if t == "queue-operation":
+        return (1, 0, 0) if _has_text_field(record.get("content")) else (0, 0, 0)
+    if t == "progress":
+        has_content = _has_text_field(record.get("content")) or _has_text_field(record.get("data"))
+        return (1, 0, 0) if has_content else (0, 0, 0)
+    if t == "last-prompt":
+        prompt = (
+            record.get("lastPrompt")
+            if isinstance(record.get("lastPrompt"), str)
+            else record.get("content")
+        )
+        if not isinstance(prompt, str) or not prompt.strip():
+            return 0, 0, 0
+        return (0, 0, 0) if prompt.strip() in shown_user_texts else (1, 0, 0)
     return (0, 0, 0) if t in _CLAUDE_EMPTY_TYPES else (1, 0, 0)
 
 
@@ -371,7 +394,6 @@ def _classify_pi_record(record: dict[str, Any]) -> tuple[int, int, int]:
 
 
 _CLASSIFIERS: Final[dict[str, Callable[[dict[str, Any]], tuple[int, int, int]]]] = {
-    "claude-code": _classify_claude_record,
     "codex": _classify_codex_record,
     "pi": _classify_pi_record,
 }
@@ -379,13 +401,19 @@ _CLASSIFIERS: Final[dict[str, Callable[[dict[str, Any]], tuple[int, int, int]]]]
 
 def _read_counts(thread: Mapping[str, Any]) -> tuple[int | None, int | None, int | None]:
     """Return (leftOutItems, omittedToolItems, omittedThinkingItems) for `thread`."""
-    classifier = _CLASSIFIERS.get(str(thread.get("source") or ""))
+    source = str(thread.get("source") or "")
+    classifier = _CLASSIFIERS.get(source)
     file_path = thread.get("file")
-    if classifier is None or not isinstance(file_path, str) or not file_path:
+    if (
+        (classifier is None and source != "claude-code")
+        or not isinstance(file_path, str)
+        or not file_path
+    ):
         return None, None, None
     from .compaction.render import is_injected_record  # noqa: PLC0415
 
     left_out = tools = thinking = 0
+    shown_user_texts: set[str] = set()
     try:
         with open_text(file_path, errors="replace") as fh:
             for raw in fh:
@@ -402,7 +430,11 @@ def _read_counts(thread: Mapping[str, Any]) -> tuple[int | None, int | None, int
                     continue
                 if is_injected_record(record):
                     continue
-                lo, tl, th = classifier(record)
+                if source == "claude-code":
+                    lo, tl, th = _classify_claude_record(record, shown_user_texts)
+                else:
+                    assert classifier is not None
+                    lo, tl, th = classifier(record)
                 left_out += lo
                 tools += tl
                 thinking += th
