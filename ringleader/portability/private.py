@@ -33,6 +33,13 @@ class CleanupFailed(PreservationError):
     pass
 
 
+class DiscardIncomplete(PreservationError):
+    pass
+
+
+UNREADABLE = (OSError, ValueError, RuntimeError, LookupError)
+
+
 @dataclass(frozen=True)
 class PrivatePublication:
     receipt: Receipt
@@ -57,15 +64,21 @@ def _load(store: OperationStore, operation_id: str) -> tuple[Operation, Receipt 
         raise OperationConflict("Operation ID has an incomplete journal") from exc
 
 
+def _not_deleted(store: OperationStore, operation_id: str, error: OSError) -> str:
+    reason = os.strerror(error.errno) if error.errno else type(error).__name__
+    return (
+        f"private copy in {store.directory(operation_id)} could not be deleted: {reason}. "
+        "Fix access to that folder, then repeat this command"
+    )
+
+
 def _delete_copy(store: OperationStore, receipt: Receipt) -> None:
     try:
         store.delete_copy(receipt.operation_id)
     except OSError as exc:
-        reason = os.strerror(exc.errno) if exc.errno else type(exc).__name__
         raise CleanupFailed(
-            f"Session {receipt.session_id} exists at {receipt.native_path}, but its private copy "
-            f"in {store.directory(receipt.operation_id)} could not be deleted: {reason}. Fix "
-            "access to that folder, then repeat this command or run "
+            f"Session {receipt.session_id} exists at {receipt.native_path}, but its "
+            f"{_not_deleted(store, receipt.operation_id, exc)} or run "
             "rl session fork-checkpoint-discard to delete the copy"
         ) from exc
 
@@ -209,11 +222,31 @@ def _begun(store: OperationStore, operation_id: str) -> tuple[Operation, Receipt
     return (operation, receipt) if receipt is not None else None
 
 
+def _left_behind(store: OperationStore, operation_id: str) -> tuple[str, ...]:
+    """What may belong to an operation whose journal cannot be read."""
+    try:
+        receipt = store.read_receipt(operation_id)
+    except UNREADABLE:
+        return (str(store.directory(operation_id) / "receipt.json"),)
+    targets = [Path(receipt.destination_home) / item.relative_path for item in receipt.files]
+    private = {
+        path
+        for target in targets
+        for path in target.parent.glob(f".ringleader-{operation_id}-*.pending")
+    }
+    published = {path for path in targets if path.exists() or path.is_symlink()}
+    return tuple(str(path) for path in sorted(private | published))
+
+
 def discard(store: OperationStore, operation_id: str) -> Discard | Receipt:
     with store.lock():
         if store.directory(operation_id).exists() and not store.is_private(operation_id):
             raise OperationConflict("Only a private checkpoint fork can be discarded")
-        begun = _begun(store, operation_id)
+        readable, begun = True, None
+        try:
+            begun = _begun(store, operation_id)
+        except UNREADABLE:
+            readable = False
         if begun is not None and begun[0].state == "complete":
             _delete_copy(store, begun[1])
             return begun[1]
@@ -222,7 +255,14 @@ def discard(store: OperationStore, operation_id: str) -> Discard | Receipt:
             store.record_discard(
                 DiscardRecord(OPERATION_VERSION, operation_id, datetime.now(UTC).isoformat())
             )
-        store.delete_copy(operation_id)
+        try:
+            store.delete_copy(operation_id)
+        except OSError as exc:
+            raise DiscardIncomplete(
+                f"The operation is blocked, but its {_not_deleted(store, operation_id, exc)}"
+            ) from exc
+        if not readable:
+            return Discard(repeated, unverified_files=_left_behind(store, operation_id))
         if begun is None:
             return Discard(repeated)
         operation, receipt = begun

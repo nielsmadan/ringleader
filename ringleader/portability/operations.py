@@ -321,7 +321,9 @@ class OperationStore:
             sorted(
                 path.name
                 for path in self.root.iterdir()
-                if OPERATION_ID.fullmatch(path.name) and (path / "journal.json").exists()
+                if OPERATION_ID.fullmatch(path.name)
+                and (path / "journal.json").exists()
+                and not (path / "discarded.json").exists()
             )
         )
 
@@ -508,14 +510,15 @@ class OperationStore:
     def has_copy(self, operation_id: str) -> bool:
         return self._path(operation_id, "artifacts.json").exists()
 
+    def read_receipt(self, operation_id: str) -> Receipt:
+        receipt = decode(self._path(operation_id, "receipt.json").read_bytes(), Receipt)
+        if receipt.version != RECEIPT_VERSION or receipt.operation_id != operation_id:
+            raise PreservationError("Unknown private receipt version or identity")
+        return receipt
+
     def receipt(self, operation: Operation) -> Receipt:
-        receipt = decode(self._path(operation.id, "receipt.json").read_bytes(), Receipt)
-        if (
-            receipt.version != RECEIPT_VERSION
-            or receipt.operation_id != operation.id
-            or receipt.source != operation.source
-            or receipt.session_id != operation.target.native_id
-        ):
+        receipt = self.read_receipt(operation.id)
+        if receipt.source != operation.source or receipt.session_id != operation.target.native_id:
             raise PreservationError("Private receipt disagrees with journal identity")
         return receipt
 

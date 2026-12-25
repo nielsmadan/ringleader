@@ -22,6 +22,7 @@ from .operations import (
 from .private import (
     CleanupFailed,
     Discard,
+    DiscardIncomplete,
     OperationDiscarded,
     PrivateConversionService,
     discard,
@@ -365,6 +366,8 @@ def discard_checkpoint(operations: Path, operation_id: str) -> DiscardResult | C
     ):
         try:
             result = discard(OperationStore(operations), operation_id)
+        except DiscardIncomplete as exc:
+            raise CheckpointRefusal("discard_failed", str(exc)) from None
         except CleanupFailed as exc:
             raise CheckpointRefusal("cleanup_failed", str(exc)) from None
         except OperationConflict as exc:

@@ -14,6 +14,7 @@ from ringleader.config import Config, save_config
 from ringleader.paths import error_log_path
 from ringleader.portability import checkpoint, claude_checkpoint, operations, pi_checkpoint
 from ringleader.portability.capabilities import RunRequest, RunResult
+from ringleader.portability.diagnostics import unfinished_rows
 from ringleader.portability.native import jsonl, records
 from ringleader.portability.operations import Operation, OperationStore, digest
 from ringleader.portability.private import PrivateConversionService
@@ -181,6 +182,15 @@ def discard(world: World, call: Call) -> Call:
         return call(_argv("fork-checkpoint-discard", flags), exit_code)
 
     return run
+
+
+def _service(world: World) -> PrivateConversionService:
+    return PrivateConversionService(
+        checkpoint.AdapterRegistry(),
+        pi_checkpoint.ProbeRunner(),
+        registry_path=world.destination / ".ringleader-checkpoints" / "registry.json",
+        operations_path=world.journal,
+    )
 
 
 def _rows() -> Rows:
@@ -746,10 +756,88 @@ def test_an_interrupted_discard_already_blocks_the_id_and_can_be_repeated(
             raise OSError("interrupted")
 
         patch.setattr(OperationStore, "delete_copy", fail)
-        assert discard(exit_code=1)["error"]["code"] == "discard_failed"
+        error = discard(exit_code=1)["error"]
+        assert error["code"] == "discard_failed"
+        assert str(world.journal / OPERATION) in error["message"]
     refuse("operation_discarded")
     assert discard()["status"] == "already_discarded"
     assert (world.copies(), world.private()) == ([], [])
+
+
+def _damage(path: Path, how: str) -> None:
+    if how == "broken":
+        path.write_text(f"{{{CONTENT}")
+    else:
+        path.write_text(json.dumps({**json.loads(path.read_text()), "version": 99}))
+
+
+@pytest.mark.parametrize("how", ["version", "broken"])
+def test_discard_deletes_the_copy_when_the_journal_cannot_be_read(
+    world: World, refuse: Call, discard: Call, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action", OSError)
+        refuse("publication_failed")
+    _damage(world.journal / OPERATION / "journal.json", how)
+    [private] = world.private()
+    result = discard()
+    assert result == {
+        "status": "discarded",
+        "operation_id": OPERATION,
+        "session_id": None,
+        "native_path": None,
+        "unverified_files": [str(private)],
+    }
+    assert (world.copies(), world.private()) == ([], [private])
+    assert discard() == {**result, "status": "already_discarded"}
+    refuse("operation_discarded")
+
+
+def test_discard_reports_a_session_it_cannot_prove_and_an_unreadable_receipt(
+    world: World, fork: Call, discard: Call
+) -> None:
+    session = fork()["native_path"]
+    folder = world.journal / OPERATION
+    _damage(folder / "journal.json", "version")
+    assert discard()["unverified_files"] == [session]
+    _damage(folder / "receipt.json", "broken")
+    assert discard()["unverified_files"] == [str(folder / "receipt.json")]
+    assert world.children() == [Path(session)]
+
+
+def test_doctor_lists_a_private_fork_until_it_is_finished_or_discarded(
+    world: World,
+    fork: Call,
+    refuse: Call,
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    service = _service(world)
+    command = f"fork-checkpoint-discard --operations {world.journal} --operation-id {OPERATION}"
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:cleanup", KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(_argv("fork-checkpoint", world.flags()))
+    [row] = unfinished_rows(service)
+    assert (row["state"], world.copies()) == ("complete", ["artifacts.json"])
+    assert row["error"].endswith(command)
+    assert fork()["status"] == "already_created"
+    assert (unfinished_rows(service), world.copies()) == ([], [])
+
+    second = "0000000000000000000000000000000b"
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action", OSError)
+        refuse("publication_failed", operation_id=second)
+    [row] = unfinished_rows(service)
+    assert (row["id"], row["state"]) == (second, "running")
+    assert row["error"].startswith("OSError; repeat the fork, or end it with: ")
+    discard(second)
+    assert unfinished_rows(service) == []
+    assert main(["data", "transaction", "list", "--operations", str(world.journal)]) == 0
+    listed = capsys.readouterr().out
+    assert OPERATION in listed
+    assert second not in listed
 
 
 def test_discard_never_removes_a_created_session(world: World, fork: Call, discard: Call) -> None:
@@ -762,12 +850,7 @@ def test_discard_and_transactions_keep_to_their_own_operations(
     world: World, fork: Call, discard: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fork()
-    service = PrivateConversionService(
-        checkpoint.AdapterRegistry(),
-        pi_checkpoint.ProbeRunner(),
-        registry_path=world.destination / ".ringleader-checkpoints" / "registry.json",
-        operations_path=world.journal,
-    )
+    service = _service(world)
     for action in (service.resume, service.rollback):
         with pytest.raises(checkpoint.PreservationError, match="fork-checkpoint-discard"):
             action(OPERATION)
