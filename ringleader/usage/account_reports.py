@@ -167,13 +167,15 @@ def _claude(run: _Run) -> ProviderResult:
     if run.account.capture is None:
         return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
     try:
-        capture = claude_limits.read_capture(Path(run.account.capture))
-    except claude_limits.CaptureError:
+        capture = claude_limits.read_capture_report(Path(run.account.capture), now)
+    except claude_limits.CaptureError as exc:
         return _result(
             run,
             "subscription",
             "error",
-            diagnostic=Diagnostic("capture_invalid", "The Claude status-line capture is invalid."),
+            diagnostic=Diagnostic(
+                "capture_invalid", f"Claude status-line capture is invalid: {exc}"
+            ),
         )
     if capture is None:
         return _result(
@@ -185,14 +187,13 @@ def _claude(run: _Run) -> ProviderResult:
                 "No Claude status-line capture yet; it appears after the next Claude Code reply.",
             ),
         )
-    captured_at, windows = capture
-    if datetime.fromisoformat(captured_at) > now:
-        captured_at = now.astimezone(UTC).isoformat()
+    captured_at, windows, issues = capture
     age = (now - datetime.fromisoformat(captured_at)).total_seconds()
     return replace(
         _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
         cached=True,
         stale=age > claude_limits.DEFAULT_TTL_SECONDS,
+        diagnostic=Diagnostic("capture_partial", " ".join(issues)) if issues else None,
     )
 
 
@@ -205,25 +206,26 @@ def _antigravity_capture(
     if run.account.capture is None:
         return None, None
     try:
-        capture = antigravity_limits.read_capture(Path(run.account.capture), now)
-    except antigravity_limits.CaptureError:
+        capture = antigravity_limits.read_capture_report(Path(run.account.capture), now)
+    except antigravity_limits.CaptureError as exc:
         return None, _result(
             run,
             "subscription",
             "error",
             diagnostic=Diagnostic(
-                "capture_invalid", "The Antigravity status-line capture is invalid."
+                "capture_invalid", f"Antigravity status-line capture is invalid: {exc}"
             ),
         )
     if capture is None:
         return None, None
-    captured_at, windows = capture
+    captured_at, windows, issues = capture
     age = (now - datetime.fromisoformat(captured_at)).total_seconds()
     return (
         replace(
             _ok(run, "subscription", SubscriptionData(None, None, windows), captured_at),
             cached=True,
             stale=age > antigravity_limits.DEFAULT_TTL_SECONDS,
+            diagnostic=Diagnostic("capture_partial", " ".join(issues)) if issues else None,
         ),
         None,
     )

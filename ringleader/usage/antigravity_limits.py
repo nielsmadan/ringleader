@@ -1,20 +1,35 @@
 from __future__ import annotations
 
-import json
-import os
 import re
-import stat
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from ..paths import state_dir
+from .capture import (
+    DEFAULT_TTL_SECONDS,
+    MAX_CAPTURE_BYTES,
+    CaptureError,
+    parse_captured_at,
+    read_capture_json,
+    window_issue,
+)
 from .remote_types import QuotaWindow, object_dict, timestamp
 
+__all__ = [
+    "BUCKET_PATTERN",
+    "CAPTURE_VERSION",
+    "DEFAULT_TTL_SECONDS",
+    "MAX_BUCKETS",
+    "MAX_CAPTURE_BYTES",
+    "WINDOW_LABELS",
+    "CaptureError",
+    "default_capture_path",
+    "read_capture",
+    "read_capture_report",
+]
+
 CAPTURE_VERSION = 1
-DEFAULT_TTL_SECONDS = 600
-MAX_CAPTURE_BYTES = 64 * 1024
 MAX_BUCKETS = 32
-_FUTURE_TOLERANCE = timedelta(seconds=60)
 BUCKET_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 WINDOW_LABELS = {
     "gemini-weekly": "Gemini weekly",
@@ -25,45 +40,8 @@ WINDOW_LABELS = {
 _WEEK_MINUTES = 7 * 24 * 60
 
 
-class CaptureError(Exception):
-    pass
-
-
 def default_capture_path() -> Path:
     return state_dir() / "antigravity-limits.json"
-
-
-def _read(path: Path) -> bytes | None:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise CaptureError from exc
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise CaptureError
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            encoded = handle.read(MAX_CAPTURE_BYTES + 1)
-    except OSError as exc:
-        raise CaptureError from exc
-    finally:
-        os.close(fd)
-    if len(encoded) > MAX_CAPTURE_BYTES:
-        raise CaptureError
-    return encoded
-
-
-def _captured_at(value: object, now: datetime) -> str:
-    if type(value) is not int or value <= 0:
-        raise CaptureError
-    try:
-        captured = datetime.fromtimestamp(value, UTC)
-    except (OverflowError, ValueError, OSError) as exc:
-        raise CaptureError from exc
-    if captured > now + _FUTURE_TOLERANCE:
-        raise CaptureError
-    return min(captured, now.astimezone(UTC)).isoformat()
 
 
 def _used_percent(remaining: object) -> float | None:
@@ -79,34 +57,56 @@ def _reset_time(value: object) -> str | None:
         return None
 
 
-def _window(name: str, value: object) -> QuotaWindow:
-    bucket = value if isinstance(value, dict) else {}
-    if bucket.get("disabled", False) is not False:
-        bucket = {}
-    return QuotaWindow(
-        name,
-        WINDOW_LABELS.get(name, name),
-        _used_percent(bucket.get("remaining_fraction")),
-        _WEEK_MINUTES if name.endswith("-weekly") else None,
-        _reset_time(bucket.get("reset_time")),
+def _window(name: str, value: object) -> tuple[QuotaWindow, str | None]:
+    label = WINDOW_LABELS.get(name, name)
+    duration = _WEEK_MINUTES if name.endswith("-weekly") else None
+    if value is None:
+        return QuotaWindow(name, label, None, duration, None), None
+    if not isinstance(value, dict):
+        return QuotaWindow(
+            name, label, None, duration, None
+        ), f"{label} window has an invalid format."
+    if value.get("disabled", False) is not False:
+        return QuotaWindow(name, label, None, duration, None), None
+    raw_pct = value.get("remaining_fraction")
+    raw_reset = value.get("reset_time")
+    pct = _used_percent(raw_pct)
+    reset = _reset_time(raw_reset)
+    issue = window_issue(
+        label, raw_pct=raw_pct, parsed_pct=pct, raw_reset=raw_reset, parsed_reset=reset
     )
+    return QuotaWindow(name, label, pct, duration, reset), issue
+
+
+def read_capture_report(
+    path: Path, now: datetime
+) -> tuple[str, tuple[QuotaWindow, ...], tuple[str, ...]] | None:
+    """The capture's time, windows, and any per-window issues; None when there is no capture file."""
+    body = read_capture_json(path, follow_symlinks=False)
+    if body is None:
+        return None
+    try:
+        quota = object_dict(body.get("quota"))
+    except ValueError as exc:
+        raise CaptureError("The Antigravity capture quota section is invalid.") from exc
+    version = body.get("version")
+    if type(version) is not int or version != CAPTURE_VERSION:
+        raise CaptureError("The Antigravity capture version is unsupported.")
+    if len(quota) > MAX_BUCKETS:
+        raise CaptureError("The Antigravity capture has too many quota buckets.")
+    captured = parse_captured_at(body.get("captured_at"), now, allow_float=False)
+    parsed = [
+        _window(name, quota[name]) for name in sorted(quota) if BUCKET_PATTERN.fullmatch(name)
+    ]
+    windows = tuple(window for window, _ in parsed)
+    issues = tuple(issue for _, issue in parsed if issue is not None)
+    return captured, windows, issues
 
 
 def read_capture(path: Path, now: datetime) -> tuple[str, tuple[QuotaWindow, ...]] | None:
     """The capture's time and windows, however old; None when there is no capture file."""
-    encoded = _read(path)
-    if encoded is None:
+    report = read_capture_report(path, now)
+    if report is None:
         return None
-    try:
-        body = object_dict(json.loads(encoded))
-        quota = object_dict(body.get("quota"))
-    except (ValueError, RecursionError) as exc:
-        raise CaptureError from exc
-    version = body.get("version")
-    if type(version) is not int or version != CAPTURE_VERSION or len(quota) > MAX_BUCKETS:
-        raise CaptureError
-    captured = _captured_at(body.get("captured_at"), now)
-    windows = tuple(
-        _window(name, quota[name]) for name in sorted(quota) if BUCKET_PATTERN.fullmatch(name)
-    )
+    captured, windows, _ = report
     return captured, windows
