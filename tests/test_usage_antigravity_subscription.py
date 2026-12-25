@@ -1,6 +1,9 @@
 import json
 import os
+import signal
+import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -540,3 +543,233 @@ def test_invalid_and_duplicate_bucket_ids_are_skipped():
         ("gemini-weekly", 40.0),
         ("custom-extra", 25.0),
     ]
+
+
+def test_stop_sigkills_grandchild_ignoring_sigterm_when_direct_child_exits(
+    tmp_path, monkeypatch, capsys
+):
+    _make_antigravity_home(Path.home())
+    save_config(Config(usage_antigravity_auth="agent", usage_cache_seconds=0))
+    bin_dir = tmp_path / "sh-bin"
+    bin_dir.mkdir()
+    agy = bin_dir / "agy"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    grand_pid_file = tmp_path / "grand.pid"
+    payload = json.dumps(
+        {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "buckets": [
+                                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.8}
+                            ]
+                        }
+                    ]
+                },
+            },
+        }
+    )
+    agy.write_text(
+        "#!/bin/sh\n"
+        f"{sys.executable} -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)' &\n"
+        f"echo $! > {grand_pid_file}\n"
+        f"printf '%s\\n' '{payload}'\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    agy.chmod(0o755)
+    assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
+    capsys.readouterr()
+    grand_pid = int(grand_pid_file.read_text().strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(grand_pid, 0)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+@pytest.mark.parametrize("target", ["process", "group"])
+def test_signal_to_rl_or_group_terminates_hanging_agy(tmp_path, sig, json_flag, target):
+    home = _make_antigravity_home(tmp_path / "home")
+    data_home = tmp_path / "data"
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["XDG_DATA_HOME"] = str(data_home)
+    rl_cfg = data_home / "ringleader" / "config.json"
+    rl_cfg.parent.mkdir(parents=True, exist_ok=True)
+    rl_cfg.write_text(json.dumps({"usage_antigravity_auth": "agent"}))
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    agy_pid_file = tmp_path / "agy.pid"
+    agy = bin_dir / "agy"
+    agy.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"open({str(agy_pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    agy.chmod(0o755)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "ringleader",
+            "usage",
+            "subscription",
+            "--source",
+            "antigravity",
+            *json_flag,
+        ],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 10.0
+            while not agy_pid_file.exists() or not agy_pid_file.read_text().strip():
+                assert time.monotonic() < deadline
+                assert proc.poll() is None
+                time.sleep(0.05)
+            agy_pid = int(agy_pid_file.read_text().strip())
+            if target == "group":
+                os.killpg(proc.pid, sig)
+            else:
+                os.kill(proc.pid, sig)
+            returncode = proc.wait(timeout=10)
+            assert returncode == -sig
+            with pytest.raises(ProcessLookupError):
+                os.kill(agy_pid, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+@pytest.mark.parametrize(
+    "signals",
+    [(signal.SIGINT, signal.SIGINT), (signal.SIGTERM, signal.SIGINT)],
+)
+def test_double_signal_does_not_interrupt_cleanup(tmp_path, signals):
+    home = _make_antigravity_home(tmp_path / "home")
+    data_home = tmp_path / "data"
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["XDG_DATA_HOME"] = str(data_home)
+    rl_cfg = data_home / "ringleader" / "config.json"
+    rl_cfg.parent.mkdir(parents=True, exist_ok=True)
+    rl_cfg.write_text(json.dumps({"usage_antigravity_auth": "agent"}))
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    agy_pid_file = tmp_path / "agy.pid"
+    agy = bin_dir / "agy"
+    agy.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"open({str(agy_pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    agy.chmod(0o755)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "ringleader",
+            "usage",
+            "subscription",
+            "--source",
+            "antigravity",
+        ],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 10.0
+            while not agy_pid_file.exists() or not agy_pid_file.read_text().strip():
+                assert time.monotonic() < deadline
+                assert proc.poll() is None
+                time.sleep(0.05)
+            agy_pid = int(agy_pid_file.read_text().strip())
+            first, second = signals
+            os.kill(proc.pid, first)
+            time.sleep(0.02)
+            os.kill(proc.pid, second)
+            proc.wait(timeout=10)
+            with pytest.raises(ProcessLookupError):
+                os.kill(agy_pid, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def test_old_signal_handler_that_returns_raises_antigravity_error(fake_agy, monkeypatch):
+    import threading
+
+    _make_antigravity_home(Path.home())
+    fake_agy.mode.write_text("sleep")
+    seen = []
+    previous = signal.signal(signal.SIGTERM, lambda s, _f: seen.append(s))
+
+    def send_sigterm():
+        deadline = time.monotonic() + 5.0
+        while not fake_agy.pid.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    sender = threading.Thread(target=send_sigterm)
+    sender.start()
+    try:
+        with pytest.raises(antigravity_subscription.AntigravityUsageError) as exc_info:
+            antigravity_subscription.read_usage()
+        assert exc_info.value.diagnostic.code == "antigravity_error"
+        assert seen == [signal.SIGTERM]
+    finally:
+        sender.join(timeout=5)
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_signal_during_popen_stops_child_and_raises_signal(fake_agy, monkeypatch):
+    _make_antigravity_home(Path.home())
+    fake_agy.mode.write_text("sleep")
+    orig_popen = subprocess.Popen
+    spawned = []
+
+    def popen_with_sigterm(*args, **kwargs):
+        proc = orig_popen(*args, **kwargs)
+        spawned.append(proc.pid)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", popen_with_sigterm)
+    seen = []
+    previous = signal.signal(signal.SIGTERM, lambda s, _f: seen.append(s))
+    try:
+        with pytest.raises(antigravity_subscription.AntigravityUsageError) as exc_info:
+            antigravity_subscription.read_usage()
+        assert exc_info.value.diagnostic.code == "antigravity_error"
+        assert seen == [signal.SIGTERM]
+        assert len(spawned) == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(spawned[0], 0)
+    finally:
+        signal.signal(signal.SIGTERM, previous)

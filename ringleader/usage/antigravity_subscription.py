@@ -69,37 +69,45 @@ def _signal_group(pid: int, sig: int) -> None:
 def _stop(child: subprocess.Popen[bytes]) -> None:
     _signal_group(child.pid, signal.SIGTERM)
     if child.poll() is None:
-        try:
+        with suppress(subprocess.TimeoutExpired):
             child.wait(timeout=QUIT_GRACE)
-        except subprocess.TimeoutExpired:
-            _signal_group(child.pid, signal.SIGKILL)
-            child.wait()
-    else:
-        _signal_group(child.pid, signal.SIGKILL)
+    _signal_group(child.pid, signal.SIGKILL)
+    if child.poll() is None:
+        child.wait()
     for pipe in (child.stdin, child.stdout, child.stderr):
         if pipe is not None:
             pipe.close()
+
+
+class _SignalExit(BaseException):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+        super().__init__(128 + signum)
 
 
 @contextmanager
 def _piped_session(
     argv: Sequence[str], *, environment: Mapping[str, str]
 ) -> Iterator[subprocess.Popen[bytes]]:
-    pending: int | None = None
+    received: int | None = None
+    ready = False
 
-    def defer(signum: int, frame: object) -> None:
-        nonlocal pending
-        if pending is None:
-            pending = signum
+    def handle(signum: int, frame: object) -> None:
+        nonlocal received
+        if received is not None:
+            return
+        received = signum
+        if ready:
+            raise _SignalExit(signum)
 
-    with ExitStack() as cleanup:
-        with ExitStack() as handlers:
-            if threading.current_thread() is threading.main_thread():
-                for signum in (signal.SIGINT, signal.SIGTERM):
-                    previous = signal.getsignal(signum)
-                    if previous != signal.SIG_IGN:
-                        handlers.callback(signal.signal, signum, previous)
-                        signal.signal(signum, defer)
+    with ExitStack() as handlers:
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                previous = signal.getsignal(signum)
+                if previous != signal.SIG_IGN:
+                    handlers.callback(signal.signal, signum, previous)
+                    signal.signal(signum, handle)
+        with suppress(_SignalExit), ExitStack() as cleanup:
             child = subprocess.Popen(
                 list(argv),
                 stdin=subprocess.PIPE,
@@ -109,9 +117,13 @@ def _piped_session(
                 start_new_session=True,
             )
             cleanup.callback(_stop, child)
-        if pending is not None:
-            signal.raise_signal(pending)
-        yield child
+            ready = True
+            if received is not None:
+                raise _SignalExit(received)
+            yield child
+    if received is not None:
+        signal.raise_signal(received)
+        raise AntigravityUsageError("antigravity_error")
 
 
 def _drain_pipe(pipe_fd: int, buf: bytearray, *, limit: int) -> bool:

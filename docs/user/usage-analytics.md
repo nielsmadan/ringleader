@@ -22,7 +22,7 @@ full report.
 
 An account is one place usage is read from. Some are detected: Claude Code (from the status-line
 capture), Antigravity (via `agy` or [its capture](#antigravity)), your default Codex login, and
-default Codex login, and `FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
+`FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
 `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
 more with `rl usage account add`: a Codex profile (`--provider codex`, which on a terminal signs in
 through `codex login` and prints the account's allowance; use `--device-auth` or
