@@ -87,7 +87,7 @@ With `rl config set cleanup.delete on`, a session is deleted only when all of th
 
 `record --outcome worthless` refuses if there was no `read` for that content, if `leftOutChars` was
 above `0`, if `leftOutItems` was above `0` or `null`, if the session has 12 messages or more (or an unknown `messageCount`), or if it has companion files with content.
-Because Codex writes `event_msg` rows (`user_message`, `agent_message`) in nearly every session, Codex sessions are not marked `worthless` and are archived instead. A Codex message that begins with injected instructions is treated as injected as a whole.
+Because Codex writes `event_msg` rows (`user_message`, `agent_message`) in nearly every session, Codex sessions are not marked `worthless` and are archived instead; a Codex message that begins with injected instructions is treated as injected as a whole. Likewise, a Claude Code session with a `last-prompt` or `queue-operation` row that holds text is archived, never deleted.
 Every condition is checked again at the moment of the action. A session in a `never_delete` folder,
 or one where companion files have appeared since, is archived instead; when `cleanup.delete` is off,
 it stays `would_delete`.
