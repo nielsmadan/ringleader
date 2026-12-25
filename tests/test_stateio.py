@@ -1,5 +1,7 @@
 import multiprocessing
 import os
+import signal
+import threading
 import time
 
 import pytest
@@ -65,3 +67,62 @@ def test_atomic_write_bytes_succeeds_through_symlinked_parent(tmp_path):
     target.write_bytes(b"previous")
     stateio.atomic_write_bytes(alias / target.name, b"new")
     assert target.read_bytes() == b"new"
+
+
+def test_sigterm_deferred_holds_signal_across_threads_until_section_closes():
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def worker():
+        with stateio.sigterm_deferred():
+            entered.set()
+            release.wait(timeout=5.0)
+            finished.set()
+
+    previous = signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
+    try:
+        with stateio.deferrable_signals():
+            thread = threading.Thread(target=worker)
+            thread.start()
+            assert entered.wait(timeout=2.0)
+            os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.05)
+            assert finished.is_set() is False
+            release.set()
+            with pytest.raises(SystemExit) as exited:
+                thread.join(timeout=2.0)
+                time.sleep(0.2)
+            assert exited.value.code == 143
+            assert finished.is_set()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_sigterm_deferred_bound_terminates_hung_section(monkeypatch):
+    monkeypatch.setattr(stateio._STATE, "bound_seconds", 0.05)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def worker():
+        with stateio.sigterm_deferred():
+            entered.set()
+            release.wait(timeout=2.0)
+
+    previous = signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
+    thread = threading.Thread(target=worker, daemon=True)
+    try:
+        with stateio.deferrable_signals():
+            thread.start()
+            assert entered.wait(timeout=2.0)
+            os.kill(os.getpid(), signal.SIGTERM)
+            with pytest.raises(SystemExit) as exited:
+                time.sleep(1.0)
+            assert exited.value.code == 143
+            assert stateio._STATE.defer_expired is True
+        assert stateio._STATE.defer_expired is False
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+        signal.signal(signal.SIGTERM, previous)

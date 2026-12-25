@@ -558,6 +558,8 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
         self.set_interval(SUBTITLE_REFRESH_SECONDS, self._update_subtitle)
 
     def on_unmount(self) -> None:
+        self.abort_background_work()
+        self.writer.stop(timeout=5.0)
         proc.kill_all_children()
         self.roundups.release_lock()
 

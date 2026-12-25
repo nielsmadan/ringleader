@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 from .. import guard_args, lifecycle, registry
 from ..paths import archive_root
-from ..stateio import publish_lock
+from ..stateio import publish_lock, sigterm_deferred
 from . import default_registry
 
 
@@ -30,30 +31,39 @@ def cmd_archive(argv: list[str]) -> int:
             ap, args, action="archive", verb="archive", rejected=("archive_root", "summary_file")
         )
 
-    with publish_lock():
-        reg = registry.load_registry(args.registry)
-        t = registry.find_session(reg, args.id)
-        if t is None:
-            print(f"rl-archive: unknown session {args.id}", file=sys.stderr)
-            return 1
+    warnings: tuple[str, ...] = ()
+    saved = False
+    try:
+        with publish_lock(), sigterm_deferred():
+            reg = registry.load_registry(args.registry)
+            t = registry.find_session(reg, args.id)
+            if t is None:
+                print(f"rl-archive: unknown session {args.id}", file=sys.stderr)
+                return 1
 
-        try:
-            result = lifecycle.archive_thread(
-                reg,
-                t,
-                archive_root_path=str(archive_root())
-                if args.archive_root is None
-                else args.archive_root,
-                now_iso=datetime.now(UTC).isoformat(),
-                summary_file=args.summary_file,
-            )
-        except RuntimeError as e:
-            print(f"rl-archive: {e}", file=sys.stderr)
-            return 1
+            try:
+                result = lifecycle.archive_thread(
+                    reg,
+                    t,
+                    archive_root_path=str(archive_root())
+                    if args.archive_root is None
+                    else args.archive_root,
+                    now_iso=datetime.now(UTC).isoformat(),
+                    summary_file=args.summary_file,
+                )
+            except RuntimeError as e:
+                print(f"rl-archive: {e}", file=sys.stderr)
+                return 1
 
-        for warning in result.warnings:
-            print(f"rl-archive: {warning}", file=sys.stderr)
-        registry.commit_registry(args.registry, reg)
+            warnings = result.warnings
+            registry.commit_registry(args.registry, reg)
+            saved = True
+    finally:
+        if warnings:
+            ctx = contextlib.nullcontext() if saved else contextlib.suppress(OSError)
+            with ctx:
+                for warning in warnings:
+                    print(f"rl-archive: {warning}", file=sys.stderr)
     dest = result.path
     summary_path = Path(dest).with_suffix(".md")
     extra = f" (+summary {summary_path.name})" if summary_path.exists() else ""
