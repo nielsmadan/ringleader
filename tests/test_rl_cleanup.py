@@ -1,0 +1,738 @@
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from ringleader import cleanup, decisions, exclusions, paths, registry, scanner, stateio
+from ringleader.sources.base import IndexUpdate
+
+import cleanup_world as world
+from cleanup_world import AGENTS, add, allow, canary, rl, rl_json, session_id
+
+PROVES = cleanup.PRESENCE_PROVES
+
+
+@pytest.fixture(autouse=True)
+def _presence(monkeypatch):
+    monkeypatch.setattr(cleanup, "PRESENCE_PROVES", cleanup.PRESENCE_PROVES | {"cursor"})
+    world.set_presence()
+
+
+def _ref(agent, name):
+    return agent, session_id(agent, name)
+
+
+def _name(agent, name):
+    return f"{agent}:{session_id(agent, name)}"
+
+
+def _reg():
+    return registry.load_registry(paths.default_registry())
+
+
+def _worklist(capsys, listed, *extra):
+    code, doc = rl_json(capsys, "cleanup", "list", "--sessions", listed, *extra)
+    assert code == 0, doc
+    return doc
+
+
+def _apply(capsys, listed, *extra):
+    code, doc = rl_json(capsys, "cleanup", "apply", "--sessions", listed, *extra)
+    assert code == 0, doc
+    return {row["id"]: row for row in doc["sessions"]}
+
+
+def _record(capsys, listed, who, outcome, notes=None):
+    code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    assert code == 0, doc
+    extra = ("--from-file", notes) if notes else ()
+    return rl_json(
+        capsys, "cleanup", "record", who, "--sessions", listed,
+        "--outcome", outcome, "--if-fingerprint", doc["fingerprint"], *extra,
+    )  # fmt: skip
+
+
+def _skips(doc):
+    return {row["id"]: row["reason"] for row in doc["skipped"]}
+
+
+def test_a_backlog_of_every_agent_and_kind(tmp_path, capsys):
+    kinds = {
+        "finished": {"turns": 30},
+        "unfinished": {"turns": 30},
+        "running": {},
+        "recent": {"days": 0.1},
+        "excluded": {},
+        "protected": {"cwd": "/work/keep"},
+        "empty": {},
+        "unlisted": {},
+    }
+    files = {(a, k): add(a, k, **opts) for a in AGENTS for k, opts in kinds.items()}
+    world.set_presence([_ref(a, "running") for a in AGENTS])
+    world.exclude(tmp_path, sessions=[_ref(a, "excluded") for a in AGENTS])
+    world.set_config(cleanup_delete=True, cleanup_never_delete=["/work/keep"])
+    listed = allow(tmp_path, *(_ref(a, k) for a in AGENTS for k in kinds if k != "unlisted"))
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Keep this\n")
+    before = world.snapshot(tmp_path)
+
+    doc = _worklist(capsys, listed, "--limit", "50")
+    judge = {"finished", "unfinished", "protected", "empty"}
+    assert {i["id"] for i in doc["items"]} == {_name(a, k) for a in AGENTS for k in judge}
+    assert _skips(doc) == {
+        _name(a, k): k for a in AGENTS for k in ("running", "recent", "excluded")
+    }
+    for agent in AGENTS:
+        assert _record(capsys, listed, _name(agent, "finished"), "harvested", str(notes))[0] == 0
+        assert _record(capsys, listed, _name(agent, "unfinished"), "unfinished")[0] == 0
+        assert _record(capsys, listed, _name(agent, "protected"), "nothing")[0] == 0
+        assert _record(capsys, listed, _name(agent, "empty"), "nothing")[0] == 0
+    report = _apply(capsys, listed, "--limit", "50")
+
+    results = {
+        "finished": "archived",
+        "unfinished": "skipped",
+        "running": "skipped",
+        "recent": "skipped",
+        "excluded": "skipped",
+        "protected": "archived",
+        "empty": "deleted",
+    }
+    assert {i: row["result"] for i, row in report.items()} == {
+        _name(a, k): result for a in AGENTS for k, result in results.items()
+    }
+    after = world.snapshot(tmp_path)
+    for (_agent, kind), path in files.items():
+        gone = kind in ("finished", "protected", "empty")
+        assert path.exists() != gone, (path, kind)
+        if not gone:
+            for owned in filter(os.path.exists, world.owned_files(path)):
+                key = str(owned.relative_to(tmp_path))
+                assert after[key] == before[key]
+    archived = {registry.qualified_id(row): row for row in _reg()["archived"]}
+    assert archived.keys() == {_name(a, k) for a in AGENTS for k in ("finished", "protected")}
+    assert all(os.path.exists(row["archivePath"]) for row in archived.values())
+    assert {registry.qualified_id(row) for row in _reg()["deleted"]} == {
+        _name(a, "empty") for a in AGENTS
+    }
+
+
+@pytest.fixture
+def listed_and_not(tmp_path):
+    """A listed session per agent, beside one that is not listed and one that is excluded."""
+    paths_ = {(a, k): add(a, k) for a in AGENTS for k in ("listed", "other", "excluded")}
+    world.exclude(tmp_path, sessions=[_ref(a, "excluded") for a in AGENTS])
+    listed = allow(tmp_path, *(_ref(a, k) for a in AGENTS for k in ("listed", "excluded")))
+    return paths_, listed
+
+
+def _whole_run(capsys, listed):
+    with world.opened_files() as opened:
+        _worklist(capsys, listed)
+        for agent in AGENTS:
+            _record(capsys, listed, _name(agent, "listed"), "nothing")
+        _apply(capsys, listed)
+    return opened
+
+
+def _touched(opened, files, kind):
+    return {
+        str(path)
+        for (_agent, k), transcript in files.items()
+        if k == kind
+        for path in world.owned_files(transcript)
+        if any(str(path) in name for name in opened)
+    }
+
+
+def test_only_listed_sessions_are_opened_or_changed(listed_and_not, tmp_path, capsys):
+    files, listed = listed_and_not
+    before = world.snapshot(tmp_path)
+
+    opened = _whole_run(capsys, listed)
+
+    assert len(_touched(opened, files, "listed")) >= len(AGENTS)
+    assert _touched(opened, files, "other") == set()
+    assert _touched(opened, files, "excluded") == set()
+    after = world.snapshot(tmp_path)
+    for (_agent, kind), transcript in files.items():
+        if kind != "listed":
+            for path in filter(os.path.exists, world.owned_files(transcript)):
+                key = str(path.relative_to(tmp_path))
+                assert after[key] == before[key]
+    known = {registry.qualified_id(row) for row in _reg()["threads"] + _reg()["archived"]}
+    assert known <= {_name(a, "listed") for a in AGENTS}
+
+
+def test_registry_rows_of_other_sessions_stay_as_they_are(listed_and_not, tmp_path, capsys):
+    _files, listed = listed_and_not
+    rl(capsys, "session", "refresh")
+    others = {_name(a, "other") for a in AGENTS}
+    for who in others:
+        named = ("--status", "finished", "--what", "x", "--name", "nightly")
+        assert rl(capsys, "session", "set", "--session", who, *named)[0] == 0
+    world.set_config(session_filters=["nightly"])
+    before = [row for row in _reg()["threads"] if registry.qualified_id(row) in others]
+
+    _whole_run(capsys, listed)
+
+    after = [row for row in _reg()["threads"] if registry.qualified_id(row) in others]
+    assert len(after) == len(AGENTS)
+    assert after == before
+    assert _worklist(capsys, listed)["notListed"] == len(AGENTS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "",
+        "[]",
+        "{",
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": []}',
+        '{"version": 2, "kind": "cleanup_sessions", "sessions": [{"agent": "codex", "id": "a"}]}',
+        '{"version": 1, "sessions": [{"agent": "codex", "id": "a"}]}',
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "codex", "id": "*"}]}',
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "codex", "id": "../a"}]}',
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "nope", "id": "a"}]}',
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": ["codex:a"]}',
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "pi", "agent": "codex", "id": "a"}]}',
+        '{"version": 1, "kind": "cleanup_sessions", "sessions": [{"agent": "pi", "id": "a", "x": 1}]}',
+    ],
+)
+@pytest.mark.parametrize("verb", ["list", "apply"])
+def test_a_missing_empty_or_malformed_list_does_nothing(text, verb, tmp_path, capsys):
+    transcript = add("codex", "a")
+    target = tmp_path / "allow.json"
+    if text is not None:
+        target.write_text(text)
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", verb, "--sessions", str(target))
+
+    assert code == 1
+    assert "nothing was done" in doc["message"]
+    assert str(transcript) not in opened
+    assert not paths.default_registry().exists()
+
+
+@pytest.mark.parametrize("text", ["", "{", "{}", '{"version": 1, "sessions": []}'])
+def test_an_unusable_exclusion_list_stops_the_run(text, tmp_path, capsys):
+    transcript = add("codex", "a")
+    world.exclude(tmp_path).write_text(text)
+    listed = allow(tmp_path, _ref("codex", "a"))
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", "apply", "--sessions", listed)
+
+    assert code == 1
+    assert "nothing was read or changed" in doc["message"]
+    assert str(transcript) not in opened
+
+
+def _judged(capsys, tmp_path, *, days=30.0, turns=2, cwd="/work/app", outcome="nothing"):
+    path = add("codex", "s", days=days, turns=turns, cwd=cwd)
+    listed = allow(tmp_path, _ref("codex", "s"))
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Notes\n")
+    code, doc = _record(
+        capsys, listed, _name("codex", "s"), outcome, str(notes) if outcome == "harvested" else None
+    )
+    assert code == 0, doc
+    return path, listed
+
+
+def _result(capsys, listed):
+    [row] = _apply(capsys, listed).values()
+    return row["result"], row["reason"]
+
+
+def test_deletes_when_every_condition_holds(tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    path, listed = _judged(capsys, tmp_path)
+
+    assert _result(capsys, listed) == ("deleted", None)
+    assert not path.exists()
+
+
+def test_with_the_switch_off_it_lists_what_it_would_delete(tmp_path, capsys):
+    path, listed = _judged(capsys, tmp_path)
+
+    assert _worklist(capsys, listed)["wouldDelete"] == [_name("codex", "s")]
+    assert _result(capsys, listed) == ("would_delete", None)
+    assert path.exists()
+
+
+@pytest.mark.parametrize("value", ["on", 1, "true", None])
+def test_only_a_real_true_turns_deleting_on(value, tmp_path, capsys):
+    path, listed = _judged(capsys, tmp_path)
+    world.set_config(cleanup_delete=value)
+
+    assert _result(capsys, listed) == ("would_delete", None)
+    assert path.exists()
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"turns": 30}, ("archived", None)),
+        ({"days": 3}, ("skipped", "too_young_to_delete")),
+        ({"outcome": "harvested"}, ("archived", None)),
+        ({"outcome": "unfinished"}, ("skipped", "unfinished")),
+        ({"cwd": "/work/keep/sub"}, ("archived", None)),
+    ],
+)
+def test_no_delete_when_one_condition_fails(changes, expected, tmp_path, capsys):
+    world.set_config(cleanup_delete=True, cleanup_never_delete=["/work/keep"])
+    _path, listed = _judged(capsys, tmp_path, **changes)
+
+    assert _result(capsys, listed) == expected
+    assert _reg()["deleted"] == []
+
+
+def test_no_delete_without_an_outcome(tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    path = add("codex", "s")
+
+    assert _result(capsys, allow(tmp_path, _ref("codex", "s"))) == ("waiting", "not_judged")
+    assert path.exists()
+
+
+def test_an_outcome_counts_only_for_the_content_it_was_given_for(tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    path, listed = _judged(capsys, tmp_path)
+    with path.open("a") as handle:
+        handle.write("{}\n")
+    world.age(path, 30)
+
+    assert _result(capsys, listed) == ("waiting", "not_judged")
+    assert path.exists()
+
+
+@pytest.mark.parametrize(
+    ("protect", "reason"),
+    [
+        (lambda _t: world.set_presence([_ref("codex", "s")]), "running"),
+        (lambda _t: world.set_presence(state="missing"), "presence_unknown"),
+        (lambda _t: world.set_presence(problems=["a store is unreadable"]), "presence_unknown"),
+        (lambda t: world.exclude(t, sessions=[_ref("codex", "s")]), "excluded"),
+        (lambda _t: world.set_config(cleanup_quiet_for="6w"), "recent"),
+    ],
+)
+def test_a_protected_session_is_neither_archived_nor_deleted(protect, reason, tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    path, listed = _judged(capsys, tmp_path)
+    protect(tmp_path)
+
+    assert _result(capsys, listed) == ("skipped", reason)
+    assert path.exists()
+
+
+@pytest.mark.parametrize(("verb", "reason"), [("keep", "kept"), ("snooze", "snoozed")])
+def test_a_kept_or_snoozed_session_is_left_alone(verb, reason, tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    path, listed = _judged(capsys, tmp_path)
+    assert rl(capsys, "session", verb, _name("codex", "s"))[0] == 0
+
+    assert _result(capsys, listed) == ("skipped", reason)
+    assert path.exists()
+
+
+def test_a_session_missing_from_todays_list_is_not_looked_at(tmp_path, capsys):
+    world.set_config(cleanup_delete=True)
+    path, _yesterday = _judged(capsys, tmp_path)
+    add("codex", "another")
+    today = allow(tmp_path, _ref("codex", "another"))
+
+    with world.opened_files() as opened:
+        report = _apply(capsys, today)
+
+    assert report.keys() == {_name("codex", "another")}
+    assert path.exists()
+    assert str(path) not in opened
+
+
+@pytest.mark.parametrize("delete", [True, False])
+def test_a_change_between_the_judgement_and_the_action_wins(delete, tmp_path, capsys, monkeypatch):
+    world.set_config(cleanup_delete=delete)
+    path, listed = _judged(capsys, tmp_path, turns=2 if delete else 30)
+    execute = decisions.execute
+
+    def write_first(op, ctx):
+        stamp = path.stat().st_mtime_ns
+        text = path.read_text()
+        path.write_text(text.replace("line 0", "LINE 0"))
+        os.utime(path, ns=(stamp, stamp))
+        return execute(op, ctx)
+
+    monkeypatch.setattr(decisions, "execute", write_first)
+
+    assert _result(capsys, listed) == ("skipped", "changed")
+    assert path.exists()
+
+
+def test_a_session_that_starts_running_before_the_action_is_left(tmp_path, capsys, monkeypatch):
+    path, listed = _judged(capsys, tmp_path, turns=30)
+    execute = decisions.execute
+
+    def start_first(op, ctx):
+        world.set_presence([_ref("codex", "s")])
+        return execute(op, ctx)
+
+    monkeypatch.setattr(decisions, "execute", start_first)
+
+    assert _result(capsys, listed) == ("skipped", "running")
+    assert path.exists()
+
+
+def test_the_judgement_must_name_the_current_content(tmp_path, capsys):
+    path = add("codex", "s")
+    listed, who = allow(tmp_path, _ref("codex", "s")), _name("codex", "s")
+    _code, doc = rl_json(capsys, "cleanup", "read", who, "--sessions", listed)
+    with path.open("a") as handle:
+        handle.write("{}\n")
+    world.age(path, 30)
+
+    code, answer = rl_json(
+        capsys, "cleanup", "record", who, "--sessions", listed,
+        "--outcome", "nothing", "--if-fingerprint", doc["fingerprint"],
+    )  # fmt: skip
+
+    assert code == 1
+    assert "changed since it was read" in answer["message"]
+
+
+def test_a_harvest_is_saved_once_for_the_same_content(tmp_path, capsys):
+    _path, listed = _judged(capsys, tmp_path, outcome="harvested")
+    row = next(iter(_reg()["threads"]))
+    notes = tmp_path / "again.md"
+    notes.write_text("# Again\n")
+
+    code, doc = rl_json(
+        capsys, "cleanup", "record", _name("codex", "s"), "--sessions", listed, "--outcome",
+        "harvested", "--if-fingerprint", row["fileFingerprint"], "--from-file", str(notes),
+    )  # fmt: skip
+
+    assert code == 1
+    assert "already harvested" in doc["message"]
+    assert len(next(iter(_reg()["threads"]))["harvestPath"]) == 1
+
+
+def test_a_stopped_run_continues_without_repeating_finished_work(tmp_path, capsys):
+    names = ["a", "b", "c", "d"]
+    for days, name in zip((40, 30, 20, 10), names, strict=True):
+        add("codex", name, days=days, turns=30)
+    listed = allow(tmp_path, *(_ref("codex", n) for n in names))
+    first = _worklist(capsys, listed, "--limit", "2")
+    assert [i["id"] for i in first["items"]] == [_name("codex", n) for n in "ab"]
+    assert first["remaining"] == 2
+    _record(capsys, listed, _name("codex", "a"), "nothing")
+    rl_json(capsys, "cleanup", "read", _name("codex", "b"), "--sessions", listed)
+
+    second = _worklist(capsys, listed, "--limit", "2")
+
+    assert [i["id"] for i in second["items"]] == [_name("codex", n) for n in "cd"]
+    assert second["ready"] == [_name("codex", "a")]
+    third = _worklist(capsys, listed)
+    assert [i["id"] for i in third["items"]] == [_name("codex", n) for n in "cdb"]
+
+
+def test_a_failing_session_is_reported_and_does_not_block_the_others(tmp_path, capsys):
+    for days, name in ((40, "bad"), (30, "good")):
+        add("codex", name, days=days, turns=30)
+    listed = allow(tmp_path, *(_ref("codex", n) for n in ("bad", "good")))
+    for name in ("bad", "good"):
+        _record(capsys, listed, _name("codex", name), "nothing")
+    clash = paths.archive_root() / "app"
+    clash.mkdir(parents=True)
+    transcript = next(r for r in _reg()["threads"] if r["sessionId"] == session_id("codex", "bad"))
+    (clash / os.path.basename(transcript["file"])).write_text("{}\n")
+
+    first = _apply(capsys, listed, "--limit", "1")
+    second = _apply(capsys, listed, "--limit", "1")
+
+    assert first[_name("codex", "bad")]["result"] == "failed"
+    assert second[_name("codex", "good")]["result"] == "archived"
+    assert os.path.exists(transcript["file"])
+
+
+def test_an_unreadable_session_is_reported_and_the_rest_goes_on(tmp_path, capsys):
+    path = add("codex", "bad")
+    add("codex", "good")
+    path.chmod(0)
+    listed = allow(tmp_path, *(_ref("codex", n) for n in ("bad", "good")))
+
+    doc = _worklist(capsys, listed)
+    path.chmod(0o600)
+
+    assert [i["id"] for i in doc["items"]] == [_name("codex", "good")]
+    assert _skips(doc).keys() == {_name("codex", "bad")}
+
+
+def test_a_second_run_at_the_same_time_is_turned_away(tmp_path, capsys):
+    path, listed = _judged(capsys, tmp_path, turns=30)
+
+    with stateio.cleanup_lock() as free:
+        assert free
+        busy = subprocess.run(
+            [sys.executable, "-P", "-m", "ringleader", "cleanup", "apply", "--sessions", listed, "--json"],
+            capture_output=True, text=True, timeout=60, check=False,
+        )  # fmt: skip
+
+    assert busy.returncode == 1
+    assert "another clean-up is running" in json.loads(busy.stdout)["message"]
+    assert path.exists()
+    assert _result(capsys, listed) == ("archived", None)
+
+
+def test_nothing_in_the_worklist_or_report_shows_session_text(tmp_path, capsys):
+    for agent in AGENTS:
+        for name in ("listed", "excluded", "other"):
+            add(agent, name)
+    rl(capsys, "session", "refresh")
+    world.exclude(tmp_path, sessions=[_ref(a, "excluded") for a in AGENTS])
+    listed = allow(tmp_path, *(_ref(a, k) for a in AGENTS for k in ("listed", "excluded")))
+    for verb in ("list", "apply"):
+        for flags in ((), ("--json",)):
+            code, out, err = rl(capsys, "cleanup", verb, "--sessions", listed, *flags)
+            assert code == 0
+            assert "canary" not in out + err
+            assert all(session_id(a, "other") not in out for a in AGENTS)
+
+
+def test_a_dry_run_changes_no_file(tmp_path, capsys):
+    path, listed = _judged(capsys, tmp_path, turns=30)
+
+    [row] = _apply(capsys, listed, "--dry-run").values()
+
+    assert row["result"] == "would_archive"
+    assert path.exists()
+
+
+def test_a_link_or_a_second_file_with_the_same_id_is_left_alone(tmp_path, capsys):
+    path = add("claude-code", "s")
+    other = add("claude-code", "target")
+    twin = path.parent.parent / "-elsewhere" / path.name
+    twin.parent.mkdir()
+    twin.write_text(path.read_text())
+    linked = path.with_name(f"{session_id('claude-code', 'link')}.jsonl")
+    linked.symlink_to(other)
+    listed = allow(tmp_path, _ref("claude-code", "s"), _ref("claude-code", "link"))
+
+    with world.opened_files() as opened:
+        doc = _worklist(capsys, listed)
+
+    assert set(_skips(doc).values()) == {"ambiguous"}
+    assert not {str(path), str(twin), str(linked), str(other)} & set(opened)
+
+
+def test_another_home_is_skipped(tmp_path, capsys):
+    path = add("codex", "s")
+    target = tmp_path / "allow.json"
+    entry = {"agent": "codex", "id": session_id("codex", "s"), "home": str(tmp_path / "other")}
+    target.write_text(json.dumps({"version": 1, "kind": "cleanup_sessions", "sessions": [entry]}))
+
+    with world.opened_files() as opened:
+        doc = _worklist(capsys, str(target))
+
+    assert _skips(doc) == {_name("codex", "s"): "other_home"}
+    assert str(path) not in opened
+
+
+def test_agents_without_transcript_files_are_reported_as_unsupported(tmp_path, capsys):
+    listed = allow(tmp_path, ("opencode", "ses_1"), ("devin", "calm-otter"))
+
+    assert _skips(_worklist(capsys, listed)) == {
+        "opencode:ses_1": "unsupported_agent",
+        "devin:calm-otter": "unsupported_agent",
+    }
+
+
+def test_cursor_sessions_are_left_because_presence_cannot_prove_them_idle(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setattr(cleanup, "PRESENCE_PROVES", PROVES)
+    for agent in ("cursor", "codex"):
+        add(agent, "s")
+
+    sessions = allow(tmp_path, _ref("cursor", "s"), _ref("codex", "s"))
+    _code, doc = rl_json(capsys, "cleanup", "list", "--sessions", sessions)
+
+    assert doc["skipped"] == [{"id": _name("cursor", "s"), "reason": "presence_unknown"}]
+    assert [item["id"] for item in doc["items"]] == [_name("codex", "s")]
+
+
+def test_the_session_it_runs_inside_counts_as_running(tmp_path, capsys, monkeypatch):
+    add("codex", "s")
+    monkeypatch.setenv("CODEX_THREAD_ID", session_id("codex", "s"))
+
+    doc = _worklist(capsys, allow(tmp_path, _ref("codex", "s")))
+
+    assert _skips(doc) == {_name("codex", "s"): "running"}
+
+
+def test_reading_shows_the_text_as_untrusted_and_shortens_it(tmp_path, capsys):
+    add("codex", "s", turns=40)
+    listed = allow(tmp_path, _ref("codex", "s"))
+
+    _code, doc = rl_json(
+        capsys, "cleanup", "read", session_id("codex", "s"), "--sessions", listed,
+        "--max-chars", "200",
+    )  # fmt: skip
+
+    assert canary("codex", "s") in doc["untrustedText"]
+    assert "characters left out" in doc["untrustedText"]
+    assert doc["leftOutChars"] > 0
+
+
+def test_exclusion_wins_over_the_callers_list(tmp_path, capsys):
+    path = add("codex", "s")
+    world.exclude(tmp_path, sessions=[_ref("codex", "s")])
+    listed = allow(tmp_path, _ref("codex", "s"))
+
+    with world.opened_files() as opened:
+        code, doc = rl_json(capsys, "cleanup", "read", _name("codex", "s"), "--sessions", listed)
+
+    assert code == 1
+    assert "excluded" in doc["message"]
+    assert str(path) not in opened
+    with pytest.raises(exclusions.SessionExcluded):
+        exclusions.check(path)
+
+
+def test_the_list_can_come_from_stdin(tmp_path, capsys, monkeypatch):
+    add("codex", "s")
+    text = Path(allow(tmp_path, _ref("codex", "s"))).read_text()
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+
+    code, doc = rl_json(capsys, "cleanup", "list", "--sessions", "-")
+
+    assert code == 0
+    assert [item["id"] for item in doc["items"]] == [_name("codex", "s")]
+
+
+def test_the_settings_can_be_set_shown_and_reset(tmp_path, capsys):
+    folders = f"{tmp_path / 'a'}{os.pathsep}{tmp_path / 'b'}"
+    for key, value in (("delete", "on"), ("quiet_for", "3d"), ("never_delete", folders)):
+        assert rl(capsys, "config", "set", f"cleanup.{key}", value)[0] == 0
+    shown = rl(capsys, "config", "show")[1]
+    assert "cleanup.delete: on\ncleanup.quiet_for: 3d\n" in shown
+    assert f"cleanup.never_delete: {folders}\n" in shown
+
+    for key, value in (("delete", "default"), ("quiet_for", "default"), ("never_delete", "none")):
+        assert rl(capsys, "config", "set", f"cleanup.{key}", value)[0] == 0
+    shown = rl(capsys, "config", "show")[1]
+    assert "cleanup.delete: off\ncleanup.quiet_for: 1d\ncleanup.never_delete: none\n" in shown
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("delete", "yes"), ("quiet_for", "0"), ("never_delete", "relative/folder")]
+)
+def test_a_wrong_setting_is_refused_and_not_saved(key, value, capsys):
+    before = rl(capsys, "config", "show")[1]
+
+    assert rl(capsys, "config", "set", f"cleanup.{key}", value)[0] != 0
+
+    assert rl(capsys, "config", "show")[1] == before
+
+
+def test_a_longer_quiet_time_leaves_a_session_unchanged_for_a_week(tmp_path, capsys):
+    add("codex", "week", days=7)
+    add("codex", "older", days=9)
+    listed = allow(tmp_path, _ref("codex", "week"), _ref("codex", "older"))
+    assert rl(capsys, "config", "set", "cleanup.quiet_for", "8d")[0] == 0
+
+    doc = _worklist(capsys, listed)
+
+    assert _skips(doc) == {_name("codex", "week"): "recent"}
+    assert [item["id"] for item in doc["items"]] == [_name("codex", "older")]
+
+
+@pytest.mark.parametrize("state", ["running", "kept"])
+@pytest.mark.parametrize("agent", AGENTS)
+def test_an_id_in_another_case_names_no_session(agent, state, tmp_path, capsys):
+    path = add(agent, "s")
+    rl(capsys, "session", "refresh")
+    if state == "running":
+        world.set_presence([(agent, session_id(agent, "s"))])
+    else:
+        assert rl(capsys, "session", "keep", _name(agent, "s"))[0] == 0
+    world.set_config(cleanup_delete=True)
+    assert _skips(_worklist(capsys, allow(tmp_path, _ref(agent, "s")))) == {
+        _name(agent, "s"): state
+    }
+    typed = session_id(agent, "s").upper()
+
+    doc = _worklist(capsys, allow(tmp_path, (agent, typed)))
+
+    assert _skips(doc) == {f"{agent}:{typed}": "not_found"}
+    assert path.exists()
+
+
+def _append(path):
+    with path.open("a") as fh:
+        fh.write('{"type": "user", "message": {"role": "user", "content": "new"}}\n')
+
+
+@pytest.mark.parametrize("query", [2, 3])
+@pytest.mark.parametrize("delete", [False, True])
+def test_a_line_written_while_presence_is_asked_for_wins(
+    delete, query, tmp_path, capsys, monkeypatch
+):
+    path, listed = _judged(capsys, tmp_path, turns=2 if delete else 30)
+    world.set_config(cleanup_delete=delete)
+    ask, asked = cleanup.read_presence, []
+
+    def write_then_answer(agents):
+        answer = ask(agents)
+        asked.append(answer)
+        # the first is for the survey, the other two come right before the action
+        if len(asked) == query:
+            _append(path)
+        return answer
+
+    monkeypatch.setattr(cleanup, "read_presence", write_then_answer)
+
+    assert _result(capsys, listed) == ("skipped", "changed")
+    assert len(asked) == 3
+    assert '"new"' in path.read_text()
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_a_line_written_while_the_picker_is_updated_wins(delete, tmp_path, capsys, monkeypatch):
+    path, listed = _judged(capsys, tmp_path, turns=2 if delete else 30)
+    world.set_config(cleanup_delete=delete)
+    shown = []
+
+    def write_and_hide(_thread):
+        _append(path)
+        return IndexUpdate.UPDATED
+
+    monkeypatch.setattr(scanner, "hide_from_picker", write_and_hide)
+    monkeypatch.setattr(scanner, "show_in_picker", lambda _thread, file: shown.append(file))
+
+    assert _result(capsys, listed) == ("skipped", "changed")
+    assert '"new"' in path.read_text()
+    assert shown == [str(path)]
+
+
+def test_a_last_look_that_fails_lists_the_session_again(tmp_path, capsys, monkeypatch):
+    path, listed = _judged(capsys, tmp_path, turns=30)
+    shown = []
+
+    def broken(*_args):
+        raise OSError("the disk is gone")
+
+    def hide(_thread):
+        monkeypatch.setattr(cleanup, "_quiet", broken)
+        return IndexUpdate.UPDATED
+
+    monkeypatch.setattr(scanner, "hide_from_picker", hide)
+    monkeypatch.setattr(scanner, "show_in_picker", lambda _thread, file: shown.append(file))
+
+    result, _reason = _result(capsys, listed)
+
+    assert (result, shown, path.exists()) == ("failed", [str(path)], True)

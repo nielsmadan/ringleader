@@ -12,6 +12,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, ClassVar
 
+from .. import exclusions
 from ..slug import droid_slug
 from .base import (
     FingerprintMemo,
@@ -23,6 +24,7 @@ from .base import (
     iso_timestamp,
     memo_by_fingerprint,
     stat_fingerprint,
+    truly_named,
     workspace_dirs,
 )
 
@@ -226,6 +228,8 @@ class DroidSource:
 
     def excludes_session(self, file: str) -> bool:
         path = Path(file)
+        if exclusions.current().covers(path):
+            return False
         try:
             fingerprint = stat_fingerprint(path.with_suffix(".settings.json").stat())
         except OSError:
@@ -241,6 +245,17 @@ class DroidSource:
             return iter(())
         globs = chain(self.sessions_dir.glob("*.jsonl"), self.sessions_dir.glob("*/*.jsonl"))
         return self._refs(sorted(globs), complete=True)
+
+    def files_named(self, session_id: str) -> list[Path]:
+        name = f"{session_id}.jsonl"
+        return truly_named(
+            p
+            for p in (self.sessions_dir / name, *self.sessions_dir.glob(f"*/{name}"))
+            if p.is_file() and p.parent.name != "btw"
+        )
+
+    def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
+        return self._refs(files, complete=False)
 
     def discover_scoped(
         self, cwd: str | None, *, recursive: bool, since: datetime, known: frozenset[str]
@@ -271,7 +286,7 @@ class DroidSource:
     def _refs(self, files: Iterable[Path], *, complete: bool) -> Iterator[RawRef]:
         seen: set[str] = set()
         headers: FingerprintMemo[tuple[bool, object]] = {}
-        for p in files:
+        for p in exclusions.current().visible(files):
             if p.parent.name == "btw":
                 continue  # a btw fork is its own layout, never re-filed under a slug dir
             try:

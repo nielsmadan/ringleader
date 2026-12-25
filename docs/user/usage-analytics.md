@@ -98,6 +98,9 @@ the transcripts `rl session archive` moved out of the agents' own stores.
 
 ## Daily export
 
+`rl usage daily` is off while the
+[exclusion list](unattended-cleanup.md#commands-that-are-off-while-the-list-has-entries) has entries.
+
 Use `rl usage daily` to retrieve native usage observations as versioned JSON, without the
 aggregation and pricing in `rl usage local`. For example, with verified synthetic stores:
 

@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from .. import scanner
+from .. import exclusions, scanner
 from ..agents import source_of
 from ..archive_paths import (
     archive_file,
@@ -151,10 +151,12 @@ def _recorded_refusal(record: dict[str, Any]) -> str | None:
 def compaction_candidates(
     reg: dict[str, Any], now: datetime, policy: RetentionPolicy, archive_root: Path
 ) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], str]]]:
+    excluded = exclusions.current()
     due = [
         row
         for row in reg.get("archived", [])
-        if not row.get("compactedAt")
+        if not excluded.covers_record(row)
+        and not row.get("compactedAt")
         and is_past(row.get("archivedAt"), now, policy.compact_after)
         and not is_past(row.get("archivedAt"), now, policy.delete_after)
     ]
@@ -166,10 +168,12 @@ def compaction_candidates(
 
 
 def grace_expired(reg: dict[str, Any], now: datetime, archive_root: Path) -> list[dict[str, Any]]:
+    excluded = exclusions.current()
     return [
         row
         for row in reg.get("archived", [])
-        if row.get("compactedAt")
+        if not excluded.covers_record(row)
+        and row.get("compactedAt")
         and not row.get("originalsRemovedAt")
         and is_past(row.get("compactedAt"), now, _GRACE)
     ]
@@ -285,6 +289,7 @@ def _original_transcript(record: dict[str, Any], archive_root: Path) -> Path | N
 def remove_originals(
     record: dict[str, Any], archive_root: Path, report: Callable[[str], None]
 ) -> int | None:
+    exclusions.check_record(record)
     session_id = record.get("sessionId")
     transcript = _original_transcript(record, archive_root)
     if transcript is None:

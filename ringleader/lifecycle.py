@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import registry, scanner
+from . import exclusions, registry, scanner
 from .agents import source_of
 from .archive_paths import archive_file
 from .compaction.apply import archived_digest, digest_path
@@ -45,7 +46,7 @@ def _summary_from_file(path: str | None) -> str | None:
     return None
 
 
-def archive_thread(
+def archive_thread(  # noqa: PLR0913 -- the summary, index and last look are optional
     reg: dict[str, Any],
     thread: dict[str, Any],
     *,
@@ -53,6 +54,7 @@ def archive_thread(
     now_iso: str,
     summary_file: str | None = None,
     index: registry.SessionIndex | None = None,
+    last_look: Callable[[dict[str, Any]], str | None] = lambda _thread: None,
 ) -> ArchiveResult:
     """Move the transcript (+ sidecar/summary) into archive_root and record the tombstone.
 
@@ -81,7 +83,7 @@ def archive_thread(
             raise RuntimeError(f"{summary_dest} already exists, aborting")
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    scanner.hide_from_picker(thread)
+    scanner.hide_for_good(thread, last_look)
 
     warnings: tuple[str, ...] = ()
     if src.exists():
@@ -123,6 +125,7 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
     "harmonise" the two.
 
     Returns (restored path, picker outcome). Raises RuntimeError if it can't move."""
+    exclusions.check_record(ts)
     session_id = ts["sessionId"]
     root = archive_root()
     if ts.get("compactedAt") and ts.get("originalsRemovedAt"):
@@ -194,8 +197,9 @@ def due(
     reg: dict[str, Any], now: float, *, grace_seconds: int = GRACE_SECONDS
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    excluded = exclusions.current()
     for t in reg.get("threads", []):
-        if not t.get("finishOnExit"):
+        if not t.get("finishOnExit") or excluded.covers_record(t):
             continue
         try:
             path = scanner.filesystem_path(t, "sweep")

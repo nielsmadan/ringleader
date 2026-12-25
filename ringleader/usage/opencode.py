@@ -8,7 +8,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from ..opencode_db import connect_read_only, default_opencode_db
+from .. import exclusions
+from ..opencode_db import connect_read_only, default_opencode_db, stored_ids
 from .base import (
     UsageRecord,
     as_dict,
@@ -80,7 +81,8 @@ class OpenCodeUsageReader:
     def records(
         self, since: date | None = None, session_prefix: str | None = None
     ) -> Iterator[UsageRecord]:
-        variant = json.dumps([since.isoformat() if since else None, session_prefix])
+        excluded = exclusions.current().native_ids("opencode")
+        variant = json.dumps([since.isoformat() if since else None, session_prefix, *excluded])
         try:
             target = self.db_path.resolve()
         except (OSError, RuntimeError):
@@ -97,8 +99,9 @@ class OpenCodeUsageReader:
     def _records(
         self, since: date | None, session_prefix: str | None, target: Path | None = None
     ) -> Iterator[UsageRecord]:
-        conditions: list[str] = []
-        params: list[object] = []
+        excluded = exclusions.current().native_ids("opencode")
+        conditions: list[str] = [_visible(excluded)] if excluded else []
+        params: list[object] = [*excluded]
         if since is not None:
             conditions.append("m.time_created >= ?")
             params.append(
@@ -113,7 +116,9 @@ class OpenCodeUsageReader:
                 yield record
 
     def _latest_records(self, target: Path) -> list[UsageRecord]:
-        for row in self._rows([], [], "DESC", target):
+        excluded = exclusions.current().native_ids("opencode")
+        conditions = [_visible(excluded)] if excluded else []
+        for row in self._rows(conditions, [*excluded], "DESC", target):
             record = _record(row)
             if record is not None:
                 return [record]
@@ -130,9 +135,13 @@ class OpenCodeUsageReader:
                     target,
                     lambda: self._latest_records(target),
                     companions=(_wal(target),),
+                    variant=json.dumps(exclusions.current().native_ids("opencode")),
                 )
             )
         return (record_day(records[0]) or None) if records else None
+
+    def excluded_sessions(self) -> set[str]:
+        return stored_ids(self.db_path, "session", exclusions.current().native_ids("opencode"))
 
     def _rows(
         self,
@@ -149,6 +158,10 @@ class OpenCodeUsageReader:
             yield from connection.execute(query, params)
         finally:
             connection.close()
+
+
+def _visible(excluded: tuple[str, ...]) -> str:
+    return f"m.session_id COLLATE NOCASE NOT IN ({', '.join('?' * len(excluded))})"
 
 
 def _wal(path: Path) -> Path:

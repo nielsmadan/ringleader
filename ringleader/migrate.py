@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from . import registry
+from . import exclusions, registry
 from .archive_paths import repair_archive_paths
 from .paths import archive_root, default_registry, ensure_state_dir
 from .stateio import publish_lock, registry_lock
@@ -25,6 +25,7 @@ def migrate(old_dir: Path) -> list[str]:
     if not to_move:
         return []
 
+    exclusions.check_tree(old_archive, old_registry)
     ensure_state_dir()
     moved: list[str] = []
     with publish_lock():

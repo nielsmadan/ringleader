@@ -7,6 +7,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from .. import exclusions
 from ..portability import claude_chain
 from ..portability.model import PreservationError
 from ..usage.base import as_dict
@@ -150,6 +151,7 @@ def _thread(path: Path) -> _Thread:
 
 
 def _records(path: Path) -> Iterator[tuple[int, Row]]:
+    exclusions.check(path)
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line, raw in enumerate(fh, 1):
             if PREFILTER not in raw:

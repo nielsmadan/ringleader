@@ -15,6 +15,7 @@ from . import (
     config,
     contract,
     errorlog,
+    exclusions,
     export,
     handoff,
     harvests,
@@ -105,6 +106,8 @@ def _tail_item(reg: dict[str, Any], qualified: str, max_chars: int) -> dict[str,
         thread = registry.find_session(reg, qualified)
     except registry.AmbiguousSession:
         return contract.tail_item(qualified, None, None, max_chars, "ambiguous session id")
+    except exclusions.SessionExcluded:
+        return contract.tail_item(qualified, None, None, max_chars, "excluded session")
     if thread is None:
         return contract.tail_item(qualified, None, None, max_chars, revalidate.GONE)
     try:

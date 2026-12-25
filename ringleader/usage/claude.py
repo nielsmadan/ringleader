@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .. import exclusions
 from ..sources.claude_code import default_projects_dir
 from .base import (
     TokenCounts,
@@ -97,12 +98,20 @@ class ClaudeUsageReader:
     def available(self) -> bool:
         return self.projects_dir.exists()
 
+    def _stored(self) -> Iterator[Path]:
+        patterns = (
+            "*/*.jsonl",
+            "*/*/subagents/agent-*.jsonl",
+            "*/*/subagents/workflows/*/agent-*.jsonl",
+        )
+        return (p for pattern in patterns for p in self.projects_dir.glob(pattern))
+
     def _files(self) -> list[Path]:
-        return [
-            *self.projects_dir.glob("*/*.jsonl"),
-            *self.projects_dir.glob("*/*/subagents/agent-*.jsonl"),
-            *self.projects_dir.glob("*/*/subagents/workflows/*/agent-*.jsonl"),
-        ]
+        return list(exclusions.current().visible(self._stored()))
+
+    def excluded_sessions(self) -> set[str]:
+        hidden = exclusions.current().hidden(self._stored())
+        return {session_of(f, self.projects_dir) for f in hidden}
 
     def records(
         self, since: date | None = None, session_prefix: str | None = None

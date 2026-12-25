@@ -23,6 +23,7 @@ from ..memory_types import (
     MemoryStoreStatus,
     NativeMemoryTransaction,
 )
+from ..sources.codex import check_thread, excluded_threads
 from . import codex_mutation
 from .base import NativePaths, check_config_depth, digest, file_identity, harness_status, memory_id
 from .codex_rows import Revision
@@ -397,9 +398,12 @@ class CodexMemorySource:
                 except (OSError, ValueError) as exc:
                     workspace = "unverified"
                     reason = reason or f"Codex artifact workspace unavailable: {exc}"
-                query = f"SELECT {','.join(Revision._fields)} FROM stage1_outputs"
-                query += " WHERE thread_id=?" if selected else " ORDER BY thread_id"
-                for row in db.execute(query, (selected.source_ref,) if selected else ()):
+                hidden = excluded_threads().native_ids(self.name)
+                keys = (selected.source_ref,) if selected else hidden
+                others = f" COLLATE NOCASE NOT IN ({','.join('?' * len(keys))}) ORDER BY thread_id"
+                query = f"SELECT {','.join(Revision._fields)} FROM stage1_outputs WHERE thread_id"
+                query += "=?" if selected else others
+                for row in db.execute(query, keys):
                     try:
                         record = _record(Revision.decode(row), path, ident, workspace, reason)
                         records.append(record if selected else record.observation())
@@ -429,6 +433,7 @@ class CodexMemorySource:
             )
 
     def read_selected(self, ref: MemoryRef) -> MemoryRecord:
+        check_thread(ref.source_ref)
         if self.sqlite_home is not None:
             for version, filename in FILES.items():
                 path = self.sqlite_home / filename
@@ -443,6 +448,7 @@ class CodexMemorySource:
         raise ValueError("Native memory disappeared or changed since review. Run `rl mem refresh`.")
 
     def mutation(self, ref: MemoryRef) -> AbstractContextManager[NativeMemoryTransaction]:
+        check_thread(ref.source_ref)
         return codex_mutation.mutation(self, ref)
 
     def cleanup_status(

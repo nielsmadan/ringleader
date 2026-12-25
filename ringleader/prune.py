@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import overview, registry, revalidate, scanner
+from . import exclusions, overview, registry, revalidate, scanner
 from .archive_paths import archive_file, lifecycle_thread
 from .batch import Txn, apply_batch, no_presence, run_batch
 from .compaction.apply import (
@@ -40,8 +40,9 @@ def prune_candidates(
     max_turns: int = DEFAULT_MAX_TURNS,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    excluded = exclusions.current()
     for t in reg["threads"]:
-        if t.get("decision") in ("keep", "harvested"):
+        if t.get("decision") in ("keep", "harvested") or excluded.covers_record(t):
             continue
         if overview.age_days(t["mtime"], now_iso) < older_than_days:
             continue
@@ -183,8 +184,11 @@ def archive_purge_candidates(
     if delete_after.never:
         return []
     now = overview.parse_instant(now_iso)
+    excluded = exclusions.current()
     return [
-        ts for ts in reg.get("archived", []) if is_past(ts.get("archivedAt"), now, delete_after)
+        ts
+        for ts in reg.get("archived", [])
+        if is_past(ts.get("archivedAt"), now, delete_after) and not excluded.covers_record(ts)
     ]
 
 
@@ -204,6 +208,7 @@ def purge_archived(
         if archive_path:
             thread = lifecycle_thread(ts)
             try:
+                exclusions.check_record(ts)
                 scanner.filesystem_path(thread, "purge")
             except RuntimeError as error:
                 report(f"skipped archived {ts['sessionId']}: {error}")
@@ -243,6 +248,8 @@ def _expired_handoff(
 ) -> bool:
     limit = cutoff(datetime.fromtimestamp(now_epoch, UTC), delete_after)
     if limit is None or path.parent != directory or path.suffix != ".md":
+        return False
+    if exclusions.current().covers(path):
         return False
     try:
         st = path.lstat()

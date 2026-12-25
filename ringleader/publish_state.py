@@ -641,6 +641,13 @@ def _is_claimed_by_id(
     )
 
 
+def _refuse_excluded(
+    items: Sequence[harvests.Harvest | ReceiptItem], registry_path: str | Path
+) -> None:
+    if hidden := harvests.of_excluded_sessions(items, registry_path):
+        raise PublishStateError(f"harvest of an excluded session: {min(hidden)}")
+
+
 def begin_publish(  # noqa: PLR0913
     *,
     repo_key: str,
@@ -666,6 +673,7 @@ def begin_publish(  # noqa: PLR0913
         if missing:
             raise PublishStateError(f"unknown or changed item: {missing[0]}")
         selected = [by_token[token] for token in tokens]
+        _refuse_excluded(selected, registry_path)
         if (
             not repo_key
             or not selected
@@ -746,6 +754,7 @@ def prepare_publish(
         retry = receipt.worktree is not None and receipt.state == "prepared"
         if receipt.state != "begun" and not retry:
             raise PublishStateError("only begun receipts can be prepared")
+        _refuse_excluded(receipt.items, receipt.registry_path)
         paths = tuple(changed_paths)
         if outcome == "changed":
             if not _is_oid(expected_tree) or not paths:
@@ -1078,6 +1087,7 @@ def assign_memory_harvest(token: str, *, project: Path, registry_path: Path) -> 
         if len(items) != 1 or not isinstance(items[0].origin, MemoryOrigin):
             raise PublishStateError("unknown or changed memory harvest")
         item = items[0]
+        _refuse_excluded(items, registry_path)
         _require_unpublished_memory(registry.load_registry(registry_path), items)
         try:
             require_unclaimed_memory(item.harvest_id)

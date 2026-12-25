@@ -26,6 +26,11 @@ go deeper, per subsystem.
   [calibration](analysis.md#calibration) record for its thresholds.
 - [compaction.md](compaction.md) — `compaction/`, `durations.py`, `commands/retention.py`: the archive
   clocks, rendering and redaction, the digest pipeline through camlock, grace and removal.
+- `cleanup.py` / `commands/cleanup.py` — `rl cleanup`: the caller's list, the narrow scan by file
+  name, outcomes bound to a fingerprint, and guarded actions
+  ([ADR 0021](../decisions/0021-unattended-cleanup-by-named-session.md)).
+- `exclusions.py` / `stored_text.py` / `commands/exclusions.py` — the list of sessions no command
+  may open, and the removal of text stored about them.
 - [models.md](models.md) — `models/`: the `Model` seam and `active_model()` resolution.
 - [memory.md](memory.md) — native discovery, approval, transactional removal and recovery.
 - [publish.md](publish.md) — `harvests.py`, `publish_*.py`: the harvest

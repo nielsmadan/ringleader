@@ -5,7 +5,7 @@ import json
 import sys
 from datetime import UTC, datetime
 
-from .. import jsonout, overview, projects, refresh, registry
+from .. import exclusions, jsonout, overview, projects, refresh, registry
 from ..agents import source_of
 from . import default_registry
 
@@ -70,7 +70,7 @@ def cmd_triage(argv: list[str]) -> int:
         reg, note = refresh.auto_refresh(args.registry, now)
         if note:
             print(note + "\n", file=sys.stderr if args.json else sys.stdout)
-    threads = projects.filter_by_projects(reg["threads"], args.project)
+    threads = projects.filter_by_projects(exclusions.shown(reg)["threads"], args.project)
     if args.source:
         wanted = set(args.source)
         threads = [t for t in threads if (source_of(t)) in wanted]

@@ -13,7 +13,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Literal
 
-from .. import errorlog, paths
+from .. import errorlog, exclusions, paths
 from ..compressed import open_text, prefer_plain
 from ..sources.base import stat_fingerprint
 from ..sources.claude_code import default_projects_dir
@@ -86,7 +86,8 @@ def _fingerprint(path: Path) -> str | None:
 
 
 def _globbed(root: Path, patterns: Iterable[str]) -> list[Path]:
-    return prefer_plain(p for pattern in patterns for p in root.glob(pattern) if p.is_file())
+    found = (p for pattern in patterns for p in root.glob(pattern) if p.is_file())
+    return prefer_plain(exclusions.current().visible(found))
 
 
 type Known = Mapping[str, tuple[Agent, str]]
@@ -444,6 +445,49 @@ class _Build:
         return replace(stats, rederived=rederived, seconds=time.monotonic() - start)
 
 
+def excluded_transcripts(
+    conn: sqlite3.Connection, excluded: exclusions.Exclusions
+) -> tuple[str, ...]:
+    known = conn.execute("SELECT path, agent, session_id FROM transcripts").fetchall()
+    failed = conn.execute("SELECT path FROM failures").fetchall()
+    return (
+        *(r[0] for r in known if excluded.covers(r[0]) or excluded.covers_session(r[1], r[2])),
+        *(r[0] for r in failed if excluded.covers(r[0])),
+    )
+
+
+def drop_excluded(path: Path, excluded: exclusions.Exclusions) -> None:
+    with closing(store.connect(path)) as conn:
+        conn.execute("PRAGMA secure_delete = ON")
+        with store.transaction(conn):
+            store.drop_transcripts(conn, excluded_transcripts(conn, excluded))
+        # secure_delete leaves copies behind in pages that were rebalanced
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def _leave_out_excluded(index_dir: Path, path: Path) -> None:
+    """An index built before a session was excluded still holds its text. Whatever reads
+    the index next, with or without a refresh, must not find it."""
+    excluded = exclusions.current()
+    if not excluded or not path.is_file() or not path.stat().st_size:
+        return
+    try:
+        with closing(store.connect(path, read_only=True)) as conn:
+            if not excluded_transcripts(conn, excluded):
+                return
+    except sqlite3.Error as error:
+        raise _unreadable(path, error) from error
+    try:
+        with store.index_write_lock(paths.analysis_lock_path(index_dir), wait=True):
+            drop_excluded(path, excluded)
+    except (OSError, sqlite3.Error) as error:
+        raise store.IndexUnavailable(
+            f"the analysis index at {path} holds excluded sessions and cannot be changed: {error}",
+            reason="unwritable",
+        ) from error
+
+
 def prepare_index(  # noqa: PLR0913 -- injection points the suite drives
     index_dir: Path,
     *,
@@ -456,6 +500,7 @@ def prepare_index(  # noqa: PLR0913 -- injection points the suite drives
     progress: Callable[[int, int], None] | None = None,
 ) -> IngestStats:
     path = paths.analysis_index_path(store.FACTS_VERSION, index_dir)
+    _leave_out_excluded(index_dir, path)
     if not refresh:
         return _read_without_refresh(path, paths.analysis_lock_path(index_dir), notice)
     build = _Build(index_dir, rebuild, roots, now.isoformat(), notice, extractor, progress)

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import exclusions
 from .sources.base import iso_timestamp
 
 
@@ -37,6 +38,7 @@ def text_blocks(message: dict[str, Any]) -> str:
 
 def parse_transcript(path: str | Path, tail_turns: int = 30) -> TranscriptInfo:
     path = Path(path)
+    exclusions.check(path)
     info = TranscriptInfo(session_id=path.stem)
     turns: deque[tuple[str, str]] = deque(maxlen=tail_turns if tail_turns > 0 else None)
     last_user: str | None = None
@@ -88,6 +90,7 @@ def parse_transcript(path: str | Path, tail_turns: int = 30) -> TranscriptInfo:
 
 
 def first_cwd(path: str | Path) -> str | None:
+    exclusions.check(path)
     with Path(path).open(encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:
             try:

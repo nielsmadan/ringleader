@@ -9,8 +9,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from . import memory_catalog, namefilter, overview
-from .agents import canonical_agent, source_of
+from . import exclusions, memory_catalog, namefilter, overview
+from .agents import canonical_agent, session_lineage, source_of
 from .memory_types import MemoryScan
 from .slug import is_beneath
 from .sources.base import NormalizedSession, RawRef
@@ -558,12 +558,18 @@ class SessionIndex:
     def find(
         self, selector: str, *, bucket: str = "threads", source: str | None = None
     ) -> dict[str, Any] | None:
+        record = self._lookup(selector, bucket, source)
+        if record is not None:
+            exclusions.check_record(record)
+        return record
+
+    def _lookup(self, selector: str, bucket: str, source: str | None) -> dict[str, Any] | None:
         native, source = _parse_selector(selector, source)
         return _pick(self._rows.get(native, []), native, bucket, source)
 
     def session_identity(self, selector: str) -> tuple[str, str]:
         for bucket in _SESSION_BUCKETS:
-            record = self.find(selector, bucket=bucket)
+            record = self._lookup(selector, bucket, None)
             if record is not None:
                 return identity(record)
         return _fallback_identity(selector)
@@ -696,15 +702,6 @@ def session_lifecycle(
     return "missing", None
 
 
-def session_lineage(record: dict[str, Any]) -> dict[str, Any] | None:
-    while record:
-        if record.get("lineage"):
-            lineage: dict[str, Any] = record["lineage"]
-            return lineage
-        record = record.get("thread") or {}
-    return None
-
-
 def conversion_lineage(
     reg: dict[str, Any], session_id: str, *, source: str
 ) -> tuple[dict[str, Any], ...]:
@@ -799,6 +796,7 @@ def reconcile(  # noqa: PLR0912, PLR0913
     so an unseen thread is kept unless explicitly excluded, and no clock moves. Otherwise
     each available source in `scanned_sources` gets `now_iso` in `sourcesScannedAt`, the
     baseline a later partial scan trusts, so `now_iso` must be read before discovery."""
+    user_excluded = exclusions.current()
     reg = deepcopy(reg)
     scanned_dicts = [_as_dict(m) for m in scanned]
     by_id = {_key(t): t for t in reg["threads"]}
@@ -844,7 +842,11 @@ def reconcile(  # noqa: PLR0912, PLR0913
         key = _key(t)
         if key in seen or key in gone:
             continue
-        if (partial and key not in excluded_sessions) or key[0] in unavailable_sources:
+        if (
+            (partial and key not in excluded_sessions)
+            or key[0] in unavailable_sources
+            or user_excluded.covers_record(t)
+        ):
             threads.append(dict(t))
             continue
         deleted.append(
@@ -883,14 +885,22 @@ def needs_classification(thread: dict[str, Any]) -> bool:
 
 
 def sessions_needing_classification(reg: dict[str, Any]) -> list[dict[str, Any]]:
-    return [t for t in reg["threads"] if not t.get("filteredBy") and needs_classification(t)]
+    excluded = exclusions.current()
+    return [
+        t
+        for t in reg["threads"]
+        if not t.get("filteredBy") and needs_classification(t) and not excluded.covers_record(t)
+    ]
 
 
 def apply_name_filters(reg: dict[str, Any], patterns: Iterable[str] | None) -> dict[str, Any]:
     """Stamp every live thread with the config pattern that matches its name, or None.
     Recomputed on each scan, so editing the filters takes effect without a re-parse."""
     patterns = list(patterns or ())
+    excluded = exclusions.current()
     for t in reg["threads"]:
+        if excluded.covers_record(t):
+            continue
         t["filteredBy"] = namefilter.thread_match(t, patterns)
     return reg
 

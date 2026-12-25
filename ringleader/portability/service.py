@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .. import registry
+from .. import exclusions, registry
+from ..agents import session_lineage
 from ..paths import conversion_operations_dir, default_registry
 from .capabilities import (
     AdapterRegistry,
@@ -210,6 +211,7 @@ class ConversionService:
     def prepare(
         self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
     ) -> PreparedConversion:
+        exclusions.check_session(request.source.identity.agent, request.source.identity.native_id)
         source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
         if snapshot is None:
             snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
@@ -430,6 +432,7 @@ class ConversionService:
     def reusable(
         self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
     ) -> ConversionResult | None:
+        exclusions.check_session(request.source.identity.agent, request.source.identity.native_id)
         source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
         if snapshot is None:
             snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
@@ -519,6 +522,14 @@ class ConversionService:
                 f"Conversion belongs to registry {artifacts.registry_path}; repeat with --registry {artifacts.registry_path}"
             )
 
+    def _check_excluded(self, operation: Operation) -> None:
+        reg = registry.load_registry(self.registry_path)
+        for end in (operation.source, operation.target):
+            exclusions.check_session(end.agent, end.native_id, self.registry_path)
+            _, record = registry.session_lifecycle(reg, end.native_id, source=end.agent)
+            if record is not None:
+                exclusions.check_record(record, self.registry_path)
+
     def resume(self, operation_id: str) -> ConversionResult:
         with self._lock():
             self._refuse_private(operation_id)
@@ -526,6 +537,7 @@ class ConversionService:
             self._check_registry(operation)
             if operation.state == "rolled_back":
                 raise PreservationError("Conversion was rolled back; start a new conversion")
+            self._check_excluded(operation)
             return self._run(operation, self.store.artifacts(operation), reused=True)
 
     def transactions(self) -> tuple[Operation, ...]:
@@ -599,7 +611,7 @@ class ConversionService:
         )
         if record is not None and not operation.steps:
             raise PreservationError("Registry target identity collision before publication")
-        existing_lineage = registry.session_lineage(record) if record is not None else None
+        existing_lineage = session_lineage(record) if record is not None else None
         if existing_lineage is not None and existing_lineage.get("operationId") != operation.id:
             raise PreservationError("Registry target identity collision")
         if operation.state == "complete":
@@ -635,7 +647,7 @@ class ConversionService:
         stage = artifacts.stage.native()
         if not operation.terminal_lifecycle:
             owned = (
-                (registry.session_lineage(record) or {}).get("operationId") == operation.id
+                (session_lineage(record) or {}).get("operationId") == operation.id
                 if record
                 else False
             )

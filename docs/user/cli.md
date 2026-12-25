@@ -17,6 +17,7 @@ rl
 ├── triage                      sessions awaiting a decision
 ├── prune                       delete tiny + stale sessions (preview by default)
 ├── retention                   delete and compact old archived sessions (preview unless --apply)
+├── cleanup <sub>               unattended clean-up of the sessions you name: list | read | record | apply
 ├── usage                       token usage across claude/codex/devin/droid/opencode/pi
 │   ├── local [session|windows|export] explicit local accounting and nested aliases
 │   ├── subscription            Claude and Codex quota windows
@@ -37,7 +38,7 @@ rl
 ├── config                      show | set <key> <value> | connect
 ├── session <sub>               session plumbing (see below)
 ├── mem <sub>                   native memory review and recovery (see below)
-├── data <sub>                  export | tokens | migrate | presence
+├── data <sub>                  export | tokens | migrate | presence | exclusions
 └── workspace <sub>             move | retarget
 ```
 
@@ -199,6 +200,9 @@ export) plus registry-only parking decisions. File lifecycle verbs (`finish`, `c
 | `rl session search --content <query>` | Search what was said in each session instead: the bundled slimetrail reads every agent's transcripts and the live and archived stores. One row per session, newest first, with up to three snippets. A subagent's hit folds into the session that spawned it (`also matched in N subagents`); a session the registry does not hold shows `[not in registry]`. See [Transcript search](#transcript-search). | `--regex`, `--source AGENT` (repeatable), `--days N`, `--cwd`, `--no-scan`, `--live`, `--archived`, `--limit`, `--json` |
 
 #### Transcript search
+
+Off while the [exclusion list](unattended-cleanup.md#commands-that-are-off-while-the-list-has-entries)
+has entries.
 
 - **The query** is a case-insensitive literal, or a Rust regex with `--regex`. A query starting
   with `-` goes after `--`.
@@ -511,6 +515,18 @@ The default compaction model is `anthropic/claude-haiku-5.5` at `low` effort, pi
 [compaction benchmark](../tests/compaction/README.md): it kept the most facts at about 10% of the
 readable transcript for roughly a cent per session.
 
+## `rl cleanup`
+
+Works only on the sessions named in `--sessions FILE` (`-` for stdin). See
+[Unattended clean-up](unattended-cleanup.md) for the list format and the rules.
+
+| Command | Does |
+|---|---|
+| `rl cleanup list` | The listed sessions to judge now, oldest first, and why the others are skipped. `--limit` (default 20), `--json` |
+| `rl cleanup read <id>` | One session's conversation and fingerprint. `--max-chars` (default 40000), `--json` |
+| `rl cleanup record <id>` | Save the outcome for exactly the content that was read. `--outcome harvested\|nothing\|unfinished`, `--if-fingerprint`, `--from-file` for the notes of `harvested`, `--json` |
+| `rl cleanup apply` | Archive what has an outcome and report on every listed session. Deletes only with `cleanup.delete on`. `--limit`, `--dry-run`, `--json` |
+
 ## `rl data`
 
 | Command | Does |
@@ -518,6 +534,7 @@ readable transcript for roughly a cent per session.
 | `rl data export <id>…` | Render a session to markdown. `--out`. With `--json`, print the end of up to 16 transcripts as one JSON document; `--max-chars` sets the cap per transcript. |
 | `rl data tokens` | Run the local usage summary with `--source claude` preselected. Accepts the local summary flags, including additional `--source` values. |
 | `rl data migrate [<old_dir>]` | One-time move of legacy repo-root state into `~/.local/share/ringleader/`. Safe to re-run. |
+| `rl data exclusions` | Show the [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) in use and the text still stored about its sessions, without opening them. `--forget` removes that text. `--json` |
 | `rl data presence install` | Register Ringleader with Hooklinesinker and install status hooks. Shows the binary it will use, why, and each agent's action, then confirms; `--dry-run` stops after that, and with `--json` prints the plan as one document. `--agent` is repeatable and defaults to detected agents. Hooks another Hooklinesinker installed, and config files loadout generates, are left alone. `--yes`, `--dry-run`, `--json` |
 | `rl data presence status` | Report the binary in use and why, the bundled binary, consumer registration, hooks, running-session count, and problems. `--json` |
 | `rl data presence uninstall` | Remove Ringleader's consumer registration. Hooks and the shared binary remain while other consumers are registered; when Ringleader is the last, it says so and names hook files loadout generates. Confirms first. `--yes`, `--json` |
@@ -570,6 +587,10 @@ and a `launchers:` line naming the saved launchers and any invalid entry.
 | `memory.recovery_retention_days` | nonnegative integer, default `30`. `0` expires the payload immediately after completed removal. |
 | `memory.codex_sqlite_home` | absolute path to the effective Codex SQLite home. `default` uses native configuration. |
 | `memory.claude_trust_file` | absolute path to the native trust document for a custom Claude configuration. `default` uses the native default when applicable. |
+| `session.exclude_file` | path of the [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened); `none` excludes nothing. The file is checked before it is saved. |
+| `cleanup.delete` | `on` \| `off` (default) \| `default`. Lets `rl cleanup apply` delete; when off it lists what it would delete. |
+| `cleanup.quiet_for` | duration, default `1d`: how long a session must be unchanged before `rl cleanup` handles it |
+| `cleanup.never_delete` | absolute folders separated by `:`, whose sessions `rl cleanup` may archive but not delete; `none` clears it |
 | `inbox.keys` | `vim` (default) \| `circus` — the `rl inbox` triage keys; `circus` matches the circus app's Inbox |
 | `debug` | `on` \| `off` (default) \| `default`. When on, every error rl catches and carries on from, and every crash, is appended with its full traceback to `<state dir>/errors.log`, which `rl config show` names. The file is owner-only, rotates to `errors.log.1` at 1 MB and keeps the command line of each entry. Secrets are masked best-effort, but entries can include session paths and transcript excerpts, so read a log before sharing it. |
 | `usage.claude_auth` | `env` (default) for an environment OAuth token, or `agent` to reuse the selected Claude Code profile. `default` resets to `env`. |

@@ -11,6 +11,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
+from .. import exclusions
 from ..memory import INDEX_NAME, detect_obsolete, parse_frontmatter, repo_doc_path
 from ..memory_types import (
     MemoryObservation,
@@ -263,7 +264,7 @@ class ClaudeMemorySource:
             transcripts = [directory / name for name in names if name.endswith(".jsonl")]
             if len(names) > _PROJECT_ENTRY_LIMIT or len(transcripts) > _TRANSCRIPT_LIMIT:
                 return None
-            for transcript in transcripts:
+            for transcript in exclusions.current().visible(transcripts):
                 with self.paths.open_file(transcript) as stream:
                     lines = stream.read(_TRANSCRIPT_PREFIX).splitlines()
                 for line in lines:
@@ -456,7 +457,7 @@ class ClaudeMemorySource:
             if is_instruction_area(root, self.roots.config, self.paths):
                 raise ValueError(f"unsafe Claude memory store: {root}")
             context = None
-            for path in sorted(root.iterdir()):
+            for path in exclusions.current().visible(sorted(root.iterdir())):
                 if (
                     (
                         path.suffix != ".md"
@@ -492,6 +493,7 @@ class ClaudeMemorySource:
         )
 
     def selected_store(self, ref: MemoryRef) -> _Store:
+        exclusions.check(ref.source_ref)
         path, root = Path(ref.source_ref), Path(ref.store_id)
         self.paths.check(path)
         store = self._discover().stores.get(root)

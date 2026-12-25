@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .. import jsonout, overview, projects, refresh, registry
+from .. import exclusions, jsonout, overview, projects, refresh, registry
 from ..agents import source_of
 from . import default_registry
 
@@ -220,6 +220,7 @@ def cmd_overview(argv: list[str]) -> int:
         if note:
             print(note + "\n", file=sys.stderr if args.json else sys.stdout)
 
+    reg = exclusions.shown(reg)
     if args.cwd:
         reg = _scope_to_cwd(reg, now, args)
     reg = _scope_filtered(reg, args)

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+from .. import exclusions
 from . import claude_attachments, claude_chain, native
 from .capabilities import (
     Compatibility,
@@ -1287,6 +1288,8 @@ def _load(path: Path) -> object:
 
 def _rows(path: Path | None) -> list[object]:
     try:
+        if path:
+            exclusions.check(path)
         lines = path.read_text().splitlines() if path else []
     except OSError:
         return []

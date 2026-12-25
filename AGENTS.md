@@ -18,6 +18,19 @@ pruning them before the GC clock deletes them.
   a human can move the files back by hand (docs/user/archives-and-retention.md → "Restoring an archived session by hand"), at the cost
   of the thread's registry record. Once the delete cutoff passes,
   `rl prune`/`rl roundup`/`rl retention` purges the archived files for good.
+- **`rl cleanup` touches only the sessions in the caller's list, and must not open any other.** It
+  never runs the normal scan: `cleanup.py` finds files by name through `NamedDiscoverySource`.
+  `tests/test_rl_cleanup.py` records opened files to prove it. An outcome is bound to the file's
+  fingerprint, and deleting needs `cleanup.delete on`. See `docs/user/unattended-cleanup.md` and
+  ADR 0021.
+- **Excluded sessions are never opened, by any command.** `exclusions.py` matches paths against the
+  file in `session.exclude_file`. A new reader of transcripts must filter discovery with
+  `exclusions.current().visible(paths)` or go through `compressed.open_text`, and belongs in the
+  command list of `tests/test_exclusions.py`, which fails for a command it does not know. Compare
+  a session's identity with `covers_session` or `covers_record` only, since stored names differ
+  (`codex:<id>`, `claude-code:<id>`, a bare ID), and print stored rows from `exclusions.shown(reg)`.
+  Tests make their data with the real commands and exclude the session afterwards. An unusable
+  list raises; it is never "nothing excluded".
 - **`rl retention` previews by default; `--apply` sends transcripts to OpenRouter and deletes.** It
   renders old archived sessions, redacts them and has a model write a digest through camlock
   (`rl config connect`; the key lives in the environment or the OS keychain and rl never reads
@@ -270,6 +283,7 @@ rl overview [<selector>] [--json]   # the view; project rollup by default
 rl triage [--json]                  # sessions awaiting a decision
 rl prune [--delete]                 # delete tiny + stale sessions
 rl retention [--apply]              # delete + compact old archived sessions; preview unless --apply
+rl cleanup list|read|record|apply --sessions FILE # unattended clean-up of named sessions only
 rl usage [--breakdown] [--by X]     # token usage across claude/codex/devin/droid/opencode/pi
 rl usage session <id>               # where one session's tokens went
 rl usage windows                    # 5h/weekly limits: codex from disk, claude if captured
@@ -290,7 +304,7 @@ rl session enrich                   # classify pending sessions via an LLM (vs. 
 rl session harvest <id> [--dry-run] # distill a finished session into a harvest via an LLM
 rl session complete <id>            # harvest, then archive (no-op archive if harvest didn't run)
 rl mem <sub>                        # native memory review, guarded removal and recovery
-rl data <sub>                       # export, tokens, migrate, presence
+rl data <sub>                       # export, tokens, migrate, presence, exclusions
 rl data presence status [--json]    # is live-session presence wired up (install/uninstall too)
 rl config                           # select the inference engine (ai=claude/codex/llm/camlock); `connect` configures OpenRouter
 rl config filter add '<glob>'       # hide sessions whose name matches (list/remove too)

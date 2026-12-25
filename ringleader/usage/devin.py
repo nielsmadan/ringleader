@@ -8,8 +8,9 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from .. import exclusions
 from ..devin_db import default_devin_db
-from ..opencode_db import connect_read_only
+from ..opencode_db import connect_read_only, stored_ids
 from ..sources.base import iso_timestamp
 from .base import UsageRecord, as_dict, as_int, record_day, total_of
 from .checkpoint import Checkpoint
@@ -29,7 +30,8 @@ SELECT
     json_extract(m.chat_message, '$.metadata.created_at') AS stamp
 FROM message_nodes AS m
 JOIN sessions AS s ON s.id = m.session_id
-WHERE json_valid(m.chat_message) AND json_extract(m.chat_message, '$.role') = 'assistant'
+WHERE m.session_id COLLATE NOCASE NOT IN ({excluded})
+  AND json_valid(m.chat_message) AND json_extract(m.chat_message, '$.role') = 'assistant'
 ORDER BY s.created_at, s.id, m.node_id
 """
 
@@ -116,7 +118,7 @@ class DevinUsageReader:
                 return False
             connection = connect_read_only(self.db_path)
             try:
-                connection.execute(_ASSISTANT_SELECT + " LIMIT 0").fetchall()
+                connection.execute(_ASSISTANT_SELECT.format(excluded="") + " LIMIT 0").fetchall()
             finally:
                 connection.close()
         except (OSError, sqlite3.Error):
@@ -132,7 +134,10 @@ class DevinUsageReader:
             return
         with Checkpoint(self.name, self.db_path, [target]) as checkpoint:
             every = checkpoint.records(
-                target, lambda: list(self._records(target)), companions=(_wal(target),)
+                target,
+                lambda: list(self._records(target)),
+                companions=(_wal(target),),
+                variant=json.dumps(exclusions.current().native_ids("devin")),
             )
             yield from (
                 record
@@ -145,9 +150,14 @@ class DevinUsageReader:
         connection = connect_read_only(target)
         connection.row_factory = sqlite3.Row
         try:
-            yield from first_requests(connection.execute(_ASSISTANT_SELECT))
+            excluded = exclusions.current().native_ids("devin")
+            query = _ASSISTANT_SELECT.format(excluded=", ".join("?" * len(excluded)))
+            yield from first_requests(connection.execute(query, excluded))
         finally:
             connection.close()
+
+    def excluded_sessions(self) -> set[str]:
+        return stored_ids(self.db_path, "sessions", exclusions.current().native_ids("devin"))
 
     def latest_day(self) -> str | None:
         days = [record_day(record) for record in self.records()]

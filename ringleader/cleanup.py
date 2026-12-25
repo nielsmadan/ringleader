@@ -1,0 +1,694 @@
+"""Unattended clean-up of the sessions a caller names, and of no others.
+
+A session that is not on the caller's list is never opened or changed: the store is
+searched by file name, and only a file that carries a listed ID is read.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final, Literal, cast
+
+from . import (
+    decisions,
+    errorlog,
+    exclusions,
+    export,
+    harvesting,
+    overview,
+    prune,
+    registry,
+    resume,
+    revalidate,
+    scanner,
+    session_env,
+    stateio,
+)
+from .agents import SESSION_AGENTS, canonical_agent
+from .config import load_config, never_delete, quiet_for
+from .durations import Duration, cutoff
+from .presence import PresenceClient, PresenceUnavailable
+from .progress import never_cancelled
+from .revalidate import Identity
+from .sources.base import (
+    NamedDiscoverySource,
+    NormalizedSession,
+    StoredSource,
+    stat_fingerprint,
+)
+
+VERSION: Final = 1
+LIST_KIND: Final = "cleanup_sessions"
+LIST_BYTES: Final = 16 * 1024 * 1024
+DEFAULT_LIMIT: Final = 20
+DEFAULT_MAX_CHARS: Final = 40_000
+# cursor's hooks do not report every session it has open, so silence proves nothing
+PRESENCE_PROVES: Final = frozenset({"claude", "codex", "droid", "pi"})
+_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}")
+_HEAD_SHARE: Final = 4
+
+type Outcome = Literal["harvested", "nothing", "unfinished"]
+type Action = Literal["archive", "delete"]
+type Step = Literal["judge", "archive", "delete", "would_delete"]
+type Skip = Literal[
+    "already_archived",
+    "already_deleted",
+    "ambiguous",
+    "changed",
+    "excluded",
+    "kept",
+    "not_a_session",
+    "not_found",
+    "other_home",
+    "presence_unknown",
+    "recent",
+    "running",
+    "snoozed",
+    "too_young_to_delete",
+    "unfinished",
+    "unreadable",
+    "unsupported_agent",
+]
+OUTCOMES: Final[tuple[Outcome, ...]] = ("harvested", "nothing", "unfinished")
+
+
+class SessionListError(ValueError):
+    """The caller's list is missing, empty or malformed. Never read this as "all"."""
+
+
+class NotDue(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Listed:
+    agent: str
+    native_id: str
+    home: Path | None = None
+
+    @property
+    def identity(self) -> Identity:
+        return self.agent, self.native_id
+
+    @property
+    def qualified(self) -> str:
+        return f"{self.agent}:{self.native_id}"
+
+
+def _listed(raw: object) -> Listed:
+    if not isinstance(raw, dict) or not {"agent", "id"} <= raw.keys() <= {"agent", "id", "home"}:
+        raise SessionListError('each session needs "agent" and "id", and may have "home"')
+    agent, native, home = raw["agent"], raw["id"], raw.get("home")
+    if not isinstance(agent, str) or canonical_agent(agent) not in SESSION_AGENTS:
+        raise SessionListError(f"unknown agent {agent!r}")
+    if not isinstance(native, str) or _ID.fullmatch(native) is None:
+        raise SessionListError(f"{native!r} is not a full session ID")
+    if home is not None and (not isinstance(home, str) or not Path(home).is_absolute()):
+        raise SessionListError('"home" must be an absolute path')
+    return Listed(canonical_agent(agent), native, Path(home) if home else None)
+
+
+def parse_list(text: str) -> tuple[Listed, ...]:
+    try:
+        data = stateio.loads_strict(text)
+    except (ValueError, RecursionError) as error:
+        raise SessionListError(f"not valid JSON: {error}") from error
+    if not isinstance(data, dict) or data.keys() != {"version", "kind", "sessions"}:
+        raise SessionListError('expected an object with "version", "kind" and "sessions"')
+    if type(data["version"]) is not int or data["version"] != VERSION:
+        raise SessionListError(f'"version" must be {VERSION}')
+    if data["kind"] != LIST_KIND:
+        raise SessionListError(f'"kind" must be "{LIST_KIND}"')
+    if not isinstance(data["sessions"], list) or not data["sessions"]:
+        raise SessionListError("it names no session")
+    entries = tuple(dict.fromkeys(map(_listed, data["sessions"])))
+    if len({entry.identity for entry in entries}) != len(entries):
+        raise SessionListError("it names a session twice with different homes")
+    return entries
+
+
+@dataclass(frozen=True)
+class Presence:
+    """`live` is None when hooklinesinker gave no complete answer."""
+
+    live: frozenset[Identity] | None
+    proven: frozenset[str]
+
+    def reason(self, agent: str, native_id: str) -> Skip | None:
+        name = resume.agent_name(agent)
+        if self.live is not None and (name, native_id) in self.live:
+            return "running"
+        if (agent, native_id) in session_env.known_sessions():
+            return "running"
+        return "presence_unknown" if self.live is None or name not in self.proven else None
+
+
+def read_presence(agents: Iterable[str]) -> Presence:
+    client = PresenceClient()
+    try:
+        live = client.require_complete_running_session_ids()
+    except (PresenceUnavailable, OSError):
+        return Presence(None, frozenset())
+    names = {resume.agent_name(agent) for agent in agents} & PRESENCE_PROVES
+    return Presence(
+        live, frozenset(name for name in names if client.hook_state(name) == "installed")
+    )
+
+
+@dataclass(frozen=True)
+class Policy:
+    delete: bool
+    quiet: Duration
+    never_delete: tuple[str, ...]
+
+
+def load_policy() -> Policy:
+    cfg = load_config()
+    return Policy(cfg.cleanup_delete is True, quiet_for(cfg), never_delete(cfg))
+
+
+def _protected(thread: Mapping[str, Any], folders: tuple[str, ...]) -> bool:
+    if not folders:
+        return False
+    kept = exclusions.Exclusions(paths=tuple(map(Path, folders)))
+    places = (thread.get("project"), thread.get("gitRoot"), thread.get("file"))
+    return any(kept.covers(place) for place in places if isinstance(place, str) and place)
+
+
+def _outcome(thread: Mapping[str, Any]) -> Outcome | None:
+    """What was recorded for exactly this content; a later write makes it void."""
+    record = thread.get("cleanup")
+    if not isinstance(record, dict) or record.get("outcome") not in OUTCOMES:
+        return None
+    seen = record.get("fingerprint")
+    return record["outcome"] if seen and seen == thread.get("fileFingerprint") else None
+
+
+def _attempts(thread: Mapping[str, Any]) -> int:
+    record = thread.get("cleanup")
+    value = record.get("attempts") if isinstance(record, dict) else None
+    return value if type(value) is int else 0
+
+
+def _prunable(thread: dict[str, Any], now_iso: str, *, days: int) -> bool:
+    return bool(prune.prune_candidates({"threads": [thread]}, now_iso, older_than_days=days))
+
+
+def next_step(thread: dict[str, Any], policy: Policy, now_iso: str) -> Step | Skip:
+    if thread.get("decision") == "keep" or thread.get("keptAt"):
+        return "kept"
+    if overview.snooze_active(thread, now_iso):
+        return "snoozed"
+    outcome = _outcome(thread)
+    if outcome is None:
+        return "judge"
+    if outcome == "unfinished":
+        return "unfinished"
+    if (
+        outcome == "harvested"
+        or _protected(thread, policy.never_delete)
+        or not _prunable(thread, now_iso, days=0)
+    ):
+        return "archive"
+    if not _prunable(thread, now_iso, days=prune.DEFAULT_OLDER_THAN_DAYS):
+        return "too_young_to_delete"
+    return "delete" if policy.delete else "would_delete"
+
+
+def _newest_write(source: StoredSource, path: Path) -> float:
+    def stamps() -> Iterator[float]:
+        yield path.stat().st_mtime
+        for companion in scanner.companion_paths(source.name, path):
+            if not os.path.lexists(companion):
+                continue
+            yield companion.lstat().st_mtime
+            for parent, _, names in os.walk(companion):
+                yield from ((Path(parent) / name).lstat().st_mtime for name in names)
+
+    return max(stamps())
+
+
+def _quiet(source: StoredSource, path: Path, policy: Policy, now: datetime) -> bool:
+    limit = cutoff(now, policy.quiet)
+    return limit is not None and _newest_write(source, path) <= limit.timestamp()
+
+
+def _plain(path: Path, root: Path) -> bool:
+    """No link between the store and the file, so its name says which session it is."""
+    return path.resolve() == root.resolve() / path.relative_to(root)
+
+
+def _locate(entry: Listed) -> tuple[StoredSource, Path] | Skip:
+    if exclusions.current().covers_session(*entry.identity):
+        return "excluded"
+    source = scanner.source_by_name(entry.agent)
+    if not isinstance(source, NamedDiscoverySource):
+        return "unsupported_agent"
+    stored = cast(StoredSource, source)
+    home = stored.root if entry.agent == "cursor" else stored.root.parent
+    if entry.home is not None and entry.home.resolve() != home.resolve():
+        return "other_home"
+    found = source.files_named(entry.native_id)
+    if any(map(exclusions.current().covers, found)):
+        return "excluded"
+    if len(found) != 1:
+        return "ambiguous" if found else "not_found"
+    return (stored, found[0]) if _plain(found[0], stored.root) else "ambiguous"
+
+
+def _parsed(
+    entry: Listed, source: StoredSource, path: Path, row: dict[str, Any] | None, now: datetime
+) -> NormalizedSession | Skip:
+    refs = list(cast(NamedDiscoverySource, source).discover_files([path]))
+    if [(ref.identity, ref.file) for ref in refs] != [(entry.native_id, str(path))]:
+        return "not_a_session"
+    sessions = scanner.scan(
+        sources=[source],
+        cached_threads=[row] if row else [],
+        refs_of=lambda _source: refs,
+        resolve_cached_git=False,
+        now=now,
+    )
+    if [session.session_id for session in sessions] != [entry.native_id]:
+        return "not_a_session"
+    return sessions[0]
+
+
+@dataclass(frozen=True)
+class Item:
+    entry: Listed
+    step: Step | Skip
+    thread: dict[str, Any] | None = None
+
+    @property
+    def order(self) -> tuple[int, str, str]:
+        thread = self.thread or {}
+        return _attempts(thread), thread.get("mtime") or "", self.entry.qualified
+
+
+def _absent(reg: dict[str, Any], entry: Listed, reason: Skip) -> Skip:
+    if reason != "not_found":
+        return reason
+    for bucket, skip in (("archived", "already_archived"), ("deleted", "already_deleted")):
+        if any(registry.identity(row) == entry.identity for row in reg.get(bucket, [])):
+            return cast(Skip, skip)
+    return reason
+
+
+@dataclass(frozen=True)
+class Survey:
+    items: tuple[Item, ...]
+    not_listed: int
+    policy: Policy
+
+    def steps(self, *wanted: Step) -> list[Item]:
+        return sorted((i for i in self.items if i.step in wanted), key=lambda i: i.order)
+
+
+def _scan_one(
+    entry: Listed, reg: dict[str, Any], presence: Presence, policy: Policy, now: datetime
+) -> NormalizedSession | Skip:
+    found = _locate(entry)
+    if isinstance(found, str):
+        return _absent(reg, entry, found)
+    source, path = found
+    if any(registry.identity(row) == entry.identity for row in reg["archived"]):
+        return "already_archived"
+    if reason := presence.reason(*entry.identity):
+        return reason
+    if not _quiet(source, path, policy, now):
+        return "recent"
+    row = next((row for row in reg["threads"] if registry.identity(row) == entry.identity), None)
+    return _parsed(entry, source, path, row, now)
+
+
+def _scan_safely(
+    entry: Listed, reg: dict[str, Any], presence: Presence, policy: Policy, now: datetime
+) -> NormalizedSession | Skip:
+    try:
+        return _scan_one(entry, reg, presence, policy, now)
+    except exclusions.ExclusionError:
+        raise
+    except exclusions.SessionExcluded:
+        return "excluded"
+    except Exception as error:  # noqa: BLE001 -- one bad transcript must not stop the run
+        errorlog.record(f"cleanup: {entry.qualified}", error)
+        return "unreadable"
+
+
+def survey(
+    entries: Iterable[Listed], registry_path: str, presence: Presence, now: datetime
+) -> Survey:
+    """Read the listed sessions that may be read, and say what is next for each entry."""
+    policy = load_policy()
+    entries = tuple(entries)
+    reg = registry.load_registry(registry_path)
+    scanned = {entry.identity: _scan_safely(entry, reg, presence, policy, now) for entry in entries}
+    sessions = [found for found in scanned.values() if isinstance(found, NormalizedSession)]
+    if sessions:
+        reg = registry.reconcile(reg, sessions, now.isoformat(), partial=True)
+        listed = [
+            row
+            for row in reg["threads"]
+            if isinstance(scanned.get(registry.identity(row)), NormalizedSession)
+        ]
+        registry.apply_name_filters({"threads": listed}, load_config().session_filters)
+        registry.commit_registry(registry_path, reg)
+    rows = {registry.identity(row): row for row in reg["threads"]}
+
+    def item(entry: Listed) -> Item:
+        found = scanned[entry.identity]
+        if isinstance(found, str):
+            return Item(entry, found)
+        thread = rows[entry.identity]
+        return Item(entry, next_step(thread, policy, now.isoformat()), thread)
+
+    named = {entry.identity for entry in entries}
+    return Survey(tuple(map(item, entries)), sum(key not in named for key in rows), policy)
+
+
+def _skipped(items: Iterable[Item]) -> list[dict[str, str]]:
+    return [
+        {"id": item.entry.qualified, "reason": item.step}
+        for item in items
+        if item.step not in ("judge", "archive", "delete", "would_delete")
+    ]
+
+
+def _ids(items: Iterable[Item]) -> list[str]:
+    return [item.entry.qualified for item in items]
+
+
+def worklist(found: Survey, *, limit: int, now: datetime) -> dict[str, Any]:
+    due = found.steps("judge")
+    return {
+        "version": VERSION,
+        "kind": "cleanup_worklist",
+        "createdAt": now.isoformat(),
+        "deleteEnabled": found.policy.delete,
+        "limit": limit,
+        "items": [
+            {
+                "id": item.entry.qualified,
+                "mtime": thread["mtime"],
+                "fingerprint": thread["fileFingerprint"],
+                "messageCount": thread.get("messageCount") or 0,
+                "attempts": _attempts(thread),
+            }
+            for item in due[:limit]
+            if (thread := item.thread) is not None
+        ],
+        "remaining": max(0, len(due) - limit),
+        "ready": _ids(found.steps("archive", "delete")),
+        "wouldDelete": _ids(found.steps("would_delete")),
+        "skipped": _skipped(found.items),
+        "notListed": found.not_listed,
+    }
+
+
+def _due(entry: Listed, registry_path: str, now: datetime) -> dict[str, Any]:
+    [item] = survey([entry], registry_path, read_presence([entry.agent]), now).items
+    if item.thread is None or item.step in ("kept", "snoozed"):
+        raise NotDue(f"{entry.qualified} is left alone: {item.step}")
+    return item.thread
+
+
+def _on_disk(thread: Mapping[str, Any]) -> str | None:
+    try:
+        return stat_fingerprint(Path(thread["file"]).stat())
+    except OSError:
+        return None
+
+
+def _add_attempt(thread: dict[str, Any]) -> None:
+    record = thread.get("cleanup")
+    kept = record if isinstance(record, dict) else {}
+    thread["cleanup"] = {**kept, "attempts": _attempts(thread) + 1}
+
+
+def _count_attempt(registry_path: str, entry: Listed) -> None:
+    def attempt(reg: dict[str, Any]) -> None:
+        thread = registry.find_session(reg, entry.qualified)
+        if thread is not None:
+            _add_attempt(thread)
+
+    registry.mutate_registry(registry_path, attempt)
+
+
+def _shortened(text: str, max_chars: int) -> tuple[str, int]:
+    left_out = len(text) - max_chars
+    if left_out <= 0:
+        return text, 0
+    head = max_chars // _HEAD_SHARE
+    tail = text[len(text) - (max_chars - head) :]
+    return f"{text[:head]}\n\n[{left_out} characters left out]\n\n{tail}", left_out
+
+
+def read(entry: Listed, registry_path: str, *, max_chars: int, now: datetime) -> dict[str, Any]:
+    """The conversation, and the fingerprint its judgement must name. Counts as an
+    attempt until an outcome is recorded, so one that cannot be judged moves to the back."""
+    thread = _due(entry, registry_path, now)
+    if _outcome(thread) is not None:
+        raise NotDue(f"{entry.qualified} already has an outcome for this content")
+    _count_attempt(registry_path, entry)
+    text, left_out = _shortened(export.render_conversation(thread), max_chars)
+    if _on_disk(thread) != thread["fileFingerprint"]:
+        raise NotDue(f"{entry.qualified} changed while it was read")
+    return {
+        "version": VERSION,
+        "kind": "cleanup_session",
+        "id": entry.qualified,
+        "mtime": thread["mtime"],
+        "fingerprint": thread["fileFingerprint"],
+        "project": thread.get("project"),
+        "messageCount": thread.get("messageCount") or 0,
+        "leftOutChars": left_out,
+        "untrustedText": text,
+    }
+
+
+def record(
+    entry: Listed,
+    registry_path: str,
+    outcome: Outcome,
+    *,
+    fingerprint: str,
+    notes: str | None,
+    now: datetime,
+) -> dict[str, Any]:
+    if (outcome == "harvested") != (notes is not None and bool(notes.strip())):
+        raise ValueError("`harvested` needs notes, and no other outcome takes them")
+    _due(entry, registry_path, now)
+
+    def mark(thread: dict[str, Any]) -> None:
+        if not (fingerprint == thread.get("fileFingerprint") == _on_disk(thread)):
+            raise NotDue(f"{entry.qualified} changed since it was read")
+        if _outcome(thread) == "harvested":
+            raise NotDue(f"{entry.qualified} is already harvested for this content")
+        thread["cleanup"] = {
+            "outcome": outcome,
+            "fingerprint": fingerprint,
+            "recordedAt": now.isoformat(),
+            "attempts": 0,
+        }
+
+    def check(reg: dict[str, Any]) -> dict[str, Any]:
+        thread = registry.find_session(reg, entry.qualified)
+        if thread is None:
+            raise NotDue(f"{entry.qualified} is no longer in the registry")
+        return thread
+
+    path: Path | None = None
+    with stateio.publish_lock(), stateio.sigterm_deferred():
+        if notes is None:
+            registry.mutate_registry(registry_path, lambda reg: mark(check(reg)))
+        else:
+            mark(dict(check(registry.load_registry(registry_path))))
+            _, path = harvesting.save_harvest_unlocked(
+                entry.qualified, registry_path, notes, now_iso=now.isoformat(), mark=mark
+            )
+    return {
+        "version": VERSION,
+        "kind": "cleanup_outcome",
+        "id": entry.qualified,
+        "outcome": outcome,
+        "harvestPath": None if path is None else str(path),
+    }
+
+
+class Busy(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class _Acted:
+    item: Item
+    result: Literal["archived", "deleted", "would_archive", "would_delete", "skipped", "failed"]
+    reason: str | None = None
+
+
+def _act(
+    item: Item, registry_path: str, archive_root: str, clock: Callable[[], datetime]
+) -> _Acted:
+    thread = item.thread
+    assert thread is not None
+    entry = item.entry
+    refusals: list[str] = []
+
+    def untouched(current: dict[str, Any]) -> str | None:
+        source = scanner.source_for_thread(current)
+        assert source is not None
+        if _on_disk(current) != thread["fileFingerprint"]:
+            refusals.append("changed")
+        elif not _quiet(source, Path(current["file"]), load_policy(), clock()):
+            refusals.append("recent")
+        return refusals[-1] if refusals else None
+
+    def guard(current: dict[str, Any]) -> str | None:
+        step = next_step(current, load_policy(), clock().isoformat())
+        reason = read_presence([entry.agent]).reason(*entry.identity) or (
+            None if step == item.step else "changed" if step == "judge" else step
+        )
+        if reason is not None:
+            refusals.append(reason)
+        # last, because asking for presence takes long enough for a line to be written
+        return reason or untouched(current)
+
+    seen = replace(revalidate.seen(thread), label=entry.qualified)
+    ctx = decisions.OpContext(
+        registry_path=registry_path,
+        archive_root_path=archive_root,
+        now_iso=lambda: clock().isoformat(),
+        now_epoch=lambda: clock().timestamp(),
+        presence=lambda: read_presence([entry.agent]).live,
+        unknown="refuse",
+        cancelled=never_cancelled,
+        progress=lambda _progress: None,
+        guard=guard,
+        last_look=untouched,
+    )
+    op = decisions.ArchiveOp(seen) if item.step == "archive" else decisions.DeleteOp(seen)
+    outcome = decisions.execute(op, ctx)
+    if outcome.ok:
+        return _Acted(item, "archived" if item.step == "archive" else "deleted")
+    reason = refusals[0] if refusals else outcome.code
+    if reason in ("changed", "running", "presence_unknown", "recent", "kept", "snoozed"):
+        return _Acted(item, "skipped", reason)
+    errorlog.record(f"cleanup: {entry.qualified}", RuntimeError(outcome.message))
+    return _Acted(item, "failed", reason if reason and reason != "other" else "not_applied")
+
+
+def _act_safely(
+    item: Item, registry_path: str, archive_root: str, clock: Callable[[], datetime]
+) -> _Acted:
+    try:
+        acted = _act(item, registry_path, archive_root, clock)
+    except exclusions.SessionExcluded:
+        return _Acted(item, "skipped", "excluded")
+    except Exception as error:  # noqa: BLE001 -- the other sessions still get their turn
+        errorlog.record(f"cleanup: {item.entry.qualified}", error)
+        acted = _Acted(item, "failed", "not_applied")
+    if acted.result == "failed":
+        try:
+            _count_attempt(registry_path, item.entry)
+        except (RuntimeError, OSError) as error:
+            errorlog.record(f"cleanup: {item.entry.qualified}", error)
+    return acted
+
+
+def _row(item: Item, acted: _Acted | None) -> dict[str, Any]:
+    outcome = _outcome(item.thread) if item.thread else None
+    result: str
+    reason: str | None
+    if acted is not None:
+        result, reason = acted.result, acted.reason
+    elif item.step == "would_delete":
+        result, reason = "would_delete", None
+    elif item.step in ("archive", "delete"):
+        result, reason = "waiting", "limit"
+    elif item.step == "judge":
+        failed = item.thread is not None and _attempts(item.thread) > 0
+        result, reason = ("failed", "no_outcome") if failed else ("waiting", "not_judged")
+    elif item.step == "unreadable":
+        result, reason = "failed", item.step
+    else:
+        result, reason = "skipped", item.step
+    return {"id": item.entry.qualified, "outcome": outcome, "result": result, "reason": reason}
+
+
+def apply(
+    entries: Iterable[Listed],
+    registry_path: str,
+    archive_root: str,
+    *,
+    limit: int,
+    dry_run: bool,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> dict[str, Any]:
+    entries = tuple(entries)
+    with stateio.cleanup_lock() as free:
+        if not free:
+            raise Busy("another clean-up is running")
+        started = clock()
+        found = survey(
+            entries, registry_path, read_presence({entry.agent for entry in entries}), started
+        )
+        ready = found.steps("archive", "delete")[:limit]
+        done = [
+            _Acted(item, "would_archive" if item.step == "archive" else "would_delete")
+            if dry_run
+            else _act_safely(item, registry_path, archive_root, clock)
+            for item in ready
+        ]
+    by_id = {acted.item.entry.identity: acted for acted in done}
+    rows = [_row(item, by_id.get(item.entry.identity)) for item in found.items]
+    results = [row["result"] for row in rows]
+    outcomes = [row["outcome"] for row in rows]
+    return {
+        "version": VERSION,
+        "kind": "cleanup_report",
+        "startedAt": started.isoformat(),
+        "finishedAt": clock().isoformat(),
+        "dryRun": dry_run,
+        "deleteEnabled": found.policy.delete,
+        "limit": limit,
+        "counts": {name: results.count(name) for name in sorted(set(results))},
+        "outcomes": {name: outcomes.count(name) for name in OUTCOMES if name in outcomes},
+        "sessions": rows,
+        "notListed": found.not_listed,
+    }
+
+
+def _untouched(doc: dict[str, Any]) -> str:
+    return f"{doc['notListed']} known sessions not listed and not touched"
+
+
+def render_worklist(doc: dict[str, Any]) -> str:
+    more = f"{doc['remaining']} more after the limit of {doc['limit']}"
+    lines = [
+        *(
+            f"judge   {item['id']}  {item['mtime'][:16]}  {item['messageCount']} messages"
+            for item in doc["items"]
+        ),
+        *(f"ready   {name}" for name in doc["ready"]),
+        *(f"would delete  {name}" for name in doc["wouldDelete"]),
+        *(f"skipped {row['id']}  {row['reason']}" for row in doc["skipped"]),
+        f"{len(doc['items'])} to judge, {more}, {_untouched(doc)}",
+    ]
+    return "\n".join(lines)
+
+
+def render_report(doc: dict[str, Any]) -> str:
+    lines = [
+        "  ".join(filter(None, (row["result"], row["id"], row["outcome"], row["reason"])))
+        for row in doc["sessions"]
+    ]
+    counts = ", ".join(f"{count} {name}" for name, count in doc["counts"].items())
+    switch = "on" if doc["deleteEnabled"] else "off"
+    prefix = "preview: " if doc["dryRun"] else ""
+    return "\n".join([*lines, f"{prefix}{counts}; deleting is {switch}; {_untouched(doc)}"])

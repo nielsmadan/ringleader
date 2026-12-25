@@ -11,6 +11,7 @@ from uuid import uuid4
 from . import memory_catalog, memory_journal, publish_state, registry
 from .memory_sources.base import digest, file_identity, memory_id
 from .memory_types import MemoryOrigin, MemoryRef
+from .sources.codex import excluded_threads
 from .stateio import publish_lock
 
 type Decision = Literal["harvest", "discard"]
@@ -518,11 +519,14 @@ def recovery_listing(path: Path, now: datetime) -> RecoveryListing:
     updates = publish_state.memory_queue_updates(reg, operation_ids=terminal)
     rows: list[dict[str, Any]] = []
     retry: set[str] = set()
+    excluded = excluded_threads(path)
     for op in sorted(
         local,
         key=lambda item: (datetime.fromisoformat(item.created), item.sequence, item.id),
         reverse=True,
     ):
+        if excluded.covers_memory({"source": op.ref.source, "sourceRef": op.ref.source_ref}):
+            continue
         try:
             newest = lineages.latest(op)
             successor = newest.id if newest.id != op.id else None

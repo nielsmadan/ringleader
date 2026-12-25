@@ -5,11 +5,14 @@
 
 ## Overview
 
-Two independent deletion paths:
+Independent deletion paths:
 
 - **`rl prune`** — remove live sessions that are both **tiny** and **stale**.
 - **Archive purge** — permanently delete archived sessions and handoff exports once `archive.delete_after` elapses (default `12mo`).
 - **Archive compaction** — replace archived sessions past `archive.compact_after` (default `4mo`) with an LLM-written digest (`rl retention`).
+- **`rl cleanup apply`** — unattended, only for sessions the caller names, and only with
+  `cleanup.delete on`. It never purges archives. See
+  [the guide](../user/unattended-cleanup.md) and [ADR 0021](../decisions/0021-unattended-cleanup-by-named-session.md).
 
 ```sh
 rl prune                       # preview only

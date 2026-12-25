@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from . import registry
+from . import exclusions, registry
 from .agents import source_of
 from .compressed import moved_form
 from .gitinfo import GitIdentity, GitResolver, git_identities, lookup_git_project
@@ -219,6 +219,10 @@ def filesystem_path(thread: dict[str, Any], operation: Operation) -> Path:
             "the source has no filesystem transcript lifecycle"
         )
     path = Path(file_path)
+    exclusions.check_record(thread)
+    if operation not in ("revalidate", "sweep"):
+        for companion in companion_paths(source_name, path):
+            exclusions.check_tree(companion)
     if operation in _CONFINED_OPERATIONS and (stray := _outside_store(source, path)) is not None:
         raise RuntimeError(
             f"cannot {operation} {source_name} session {thread.get('sessionId')}: "
@@ -276,6 +280,22 @@ def hide_from_picker(thread: dict[str, Any]) -> IndexUpdate:
     if not supports(src, "hides_from_picker", PickerHidingSource):
         return IndexUpdate.NO_INDEX
     return cast(PickerHidingSource, src).hide_from_picker(thread["sessionId"], thread["file"])
+
+
+def hide_for_good(
+    thread: dict[str, Any], last_look: Callable[[dict[str, Any]], str | None]
+) -> None:
+    """Hide the thread, then ask once more whether its transcript may go. On a refusal it
+    is listed again and this raises, so nothing may come between this and the move."""
+    hidden = hide_from_picker(thread)
+    reason: str | None = "the last check did not finish"
+    try:
+        reason = last_look(thread)
+    finally:
+        if reason is not None and hidden is IndexUpdate.UPDATED:
+            show_in_picker(thread, thread["file"])
+    if reason is not None:
+        raise RuntimeError(reason)
 
 
 def show_in_picker(thread: dict[str, Any], original_path: str) -> IndexUpdate:

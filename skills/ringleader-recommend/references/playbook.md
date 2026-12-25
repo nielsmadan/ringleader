@@ -130,7 +130,21 @@ Native memory curation (see the bundled `ringleader-memory-triage` workflow):
   `rl mem prune` is retired. Use triage for live entries and recovery prune for backups.
 
 Data subcommands (`rl data <sub>`): `rl data export ID [--out PATH]`, `rl data tokens
-[--days N] [--archived] [--json]`, `rl data migrate [old_dir]`.
+[--days N] [--archived] [--json]`, `rl data migrate [old_dir]`, `rl data exclusions
+[--forget] [--json]`. The last shows the user's list of sessions no command may open
+(`session.exclude_file`), and with `--forget` removes the text stored about them. If a command
+says that a session is excluded, leave that session alone and do not look for another way to it.
+
+Unattended clean-up (`rl cleanup <sub>`), for the `cleanup` skill's unattended mode only. Each
+takes `--sessions FILE|-`, a list of exact session IDs from the caller, and touches no other:
+
+- `rl cleanup list [--limit N] [--json]` — which listed sessions to judge now, and why the others
+  are skipped.
+- `rl cleanup read ID [--max-chars N] [--json]` — one session's text and fingerprint.
+- `rl cleanup record ID --outcome harvested|nothing|unfinished --if-fingerprint FP
+  [--from-file FILE|-] [--json]` — save the outcome for exactly that content.
+- `rl cleanup apply [--limit N] [--dry-run] [--json]` — archive what has an outcome, and report.
+  Deletes only if the user has set `cleanup.delete on`.
 
 Usage subcommands (`rl usage`) cover local token accounting, subscription quotas and
 OpenRouter reports. The `usage` skill uses them to inspect usage:

@@ -16,6 +16,7 @@ KEY_PRESETS: Final[tuple[KeyPreset, ...]] = get_args(KeyPreset.__value__)
 MAX_USAGE_CACHE_SECONDS = 3600
 DEFAULT_COMPACT_AFTER: Final = "4mo"
 DEFAULT_DELETE_AFTER: Final = "12mo"
+DEFAULT_CLEANUP_QUIET: Final = "1d"
 DEFAULT_COMPACT_MODEL: Final = "anthropic/claude-haiku-5.5"
 DEFAULT_COMPACT_EFFORT: Final = "low"
 DELETE_NOTICE_KEY: Final = "archive_delete_default_notice_shown"
@@ -46,6 +47,10 @@ class Config:
     usage_codex_auth: str = "disabled"
     usage_cache_seconds: int = 60
     usage_homes: object = field(default_factory=dict)
+    exclude_file: str | None = None
+    cleanup_delete: bool = False
+    cleanup_quiet_for: str = DEFAULT_CLEANUP_QUIET
+    cleanup_never_delete: list[str] = field(default_factory=list)
     debug: bool = False
 
 
@@ -77,6 +82,13 @@ def key_preset(value: object) -> KeyPreset:
     if preset is None:
         raise ValueError(f"inbox.keys is {value!r}; it must be one of {', '.join(KEY_PRESETS)}")
     return preset
+
+
+def cleanup_switch(value: str) -> bool:
+    choices = {"on": True, "off": False, "default": Config.cleanup_delete}
+    if value not in choices:
+        raise ValueError(f"cleanup.delete is {value!r}; it must be on, off or default")
+    return choices[value]
 
 
 def debug_setting(value: str) -> bool:
@@ -170,6 +182,10 @@ def load_config(path: Path | None = None) -> Config:
         usage_codex_auth=data.get("usage_codex_auth", Config.usage_codex_auth),
         usage_cache_seconds=data.get("usage_cache_seconds", Config.usage_cache_seconds),
         usage_homes=data.get("usage_homes", {}),
+        exclude_file=data.get("exclude_file"),
+        cleanup_delete=data.get("cleanup_delete", False),
+        cleanup_quiet_for=data.get("cleanup_quiet_for", DEFAULT_CLEANUP_QUIET),
+        cleanup_never_delete=data.get("cleanup_never_delete", []),
         debug=debug_flag(data),
     )
 
@@ -247,6 +263,22 @@ def retention_policy(cfg: Config) -> RetentionPolicy:
     delete_after = _duration_setting("archive.delete_after", cfg.archive_delete_after)
     check_order(compact_after, delete_after)
     return RetentionPolicy(compact_after, delete_after)
+
+
+def quiet_for(cfg: Config) -> Duration:
+    found = _duration_setting("cleanup.quiet_for", cfg.cleanup_quiet_for)
+    if found.never:
+        raise ValueError("cleanup.quiet_for must be longer than zero")
+    return found
+
+
+def never_delete(cfg: Config) -> tuple[str, ...]:
+    folders: object = cfg.cleanup_never_delete
+    if not isinstance(folders, list) or not all(
+        isinstance(folder, str) and Path(folder).is_absolute() for folder in folders
+    ):
+        raise ValueError("cleanup.never_delete must list absolute folders")
+    return tuple(folders)
 
 
 def delete_after_or_never(cfg: Config, report: Callable[[str], None]) -> Duration:

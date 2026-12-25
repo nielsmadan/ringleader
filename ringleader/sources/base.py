@@ -8,6 +8,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from .. import exclusions
+
+
+def truly_named(paths: Iterable[Path]) -> list[Path]:
+    """Those whose folder lists them under exactly this name. A disk that ignores case
+    also finds a file under a name that no session has."""
+    return sorted(p for p in paths if p.parent.is_dir() and p.name in os.listdir(p.parent))
+
 
 class IndexUpdate(Enum):
     """Outcome of writing to an agent's own session index. A bare bool cannot
@@ -102,6 +110,7 @@ class RawRef:
         return self.source_ref or self.file
 
     def file_path(self) -> Path:
+        exclusions.check(self.file or "")
         if self.file is None:
             raise ValueError(f"{self.source} reference has no filesystem path")
         return Path(self.file)
@@ -266,6 +275,15 @@ class WorkspaceRelocatingSource(Source, Protocol):
     def stored_transcripts(self, storage: Path) -> list[Path]: ...
     def relocate_storage(self, old_cwd: str, new_cwd: str) -> dict[str, str]: ...
     def relocate_session(self, file_path: str, new_cwd: str) -> str: ...
+
+
+@runtime_checkable
+class NamedDiscoverySource(Protocol):
+    """Finds one session by file name, so nothing else in the store has to be opened."""
+
+    def files_named(self, session_id: str) -> list[Path]: ...
+
+    def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]: ...
 
 
 @runtime_checkable

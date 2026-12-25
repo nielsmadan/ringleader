@@ -8,12 +8,13 @@ import stat
 import sys
 import tempfile
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, ClassVar
 
+from .. import exclusions
 from ..slug import pi_slug
 from ..stateio import sync_directory
 from .base import (
@@ -294,8 +295,15 @@ class PiSource:
     def discover(self) -> Iterator[RawRef]:
         if not self.sessions_dir.exists():
             return
-        for p in sorted(self.sessions_dir.glob("*/*.jsonl")):
-            # One directory level includes sessions but excludes nested subagent runs.
+        # One directory level includes sessions but excludes nested subagent runs.
+        yield from self.discover_files(sorted(self.sessions_dir.glob("*/*.jsonl")))
+
+    def files_named(self, session_id: str) -> list[Path]:
+        found = self.sessions_dir.glob(f"*/*_{session_id}.jsonl")
+        return sorted(p for p in found if _session_id(p) == session_id)
+
+    def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
+        for p in exclusions.current().visible(files):
             try:
                 st = p.stat()
             except OSError as e:

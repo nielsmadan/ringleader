@@ -10,6 +10,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
+from .. import exclusions
 from ..sources.base import iso_mtime
 from ..sources.droid import default_sessions_dir, session_start
 from .base import UsageRecord, as_dict, as_int, record_day, total_of
@@ -121,14 +122,19 @@ class DroidUsageReader:
     def latest_day(self) -> str | None:
         return max((record_day(r) for r in self.records()), default=None) or None
 
+    def _stored(self) -> Iterator[Path]:
+        return chain(self.sessions_dir.glob("*.jsonl"), self.sessions_dir.glob("*/*.jsonl"))
+
+    def excluded_sessions(self) -> set[str]:
+        return {f.stem for f in exclusions.current().hidden(self._stored())}
+
     @cached_property
     def _threads(self) -> list[_Thread]:
         if not self.available():
             return []
         out: list[_Thread] = []
         seen: set[str] = set()
-        globs = chain(self.sessions_dir.glob("*.jsonl"), self.sessions_dir.glob("*/*.jsonl"))
-        files = sorted(globs)
+        files = sorted(exclusions.current().visible(self._stored()))
         with Checkpoint(self.name, self.sessions_dir, files) as checkpoint:
             for f in files:
                 if f.parent.name == "btw":

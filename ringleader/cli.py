@@ -6,7 +6,10 @@ import threading
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from pathlib import Path
     from typing import Any, TextIO
+
+    from . import exclusions
 
 _FLAT = (
     "overview",
@@ -26,8 +29,17 @@ _FLAT = (
     "update",
     "uninstall",
 )
-_GROUPS = ("session", "mem", "data", "workspace", "shell", "handoff")
+_GROUPS = ("cleanup", "session", "mem", "data", "workspace", "shell", "handoff")
 _RESERVED: set[str] = set()
+# these repair or report the setup, so an unreadable exclusion list must not stop them
+_WITHOUT_EXCLUSIONS = {
+    ("data", "exclusions"),
+    ("doctor",),
+    ("config",),
+    ("install",),
+    ("update",),
+    ("uninstall",),
+}
 
 
 def _table() -> dict[str, Any]:
@@ -94,8 +106,18 @@ def _quiet_stdout() -> None:
         os.close(devnull)
 
 
+def _refuse_exclusions(error: exclusions.ExclusionError, argv: list[str]) -> int:
+    if "--json" in argv:
+        from . import contract, contract_io  # noqa: PLC0415 -- keeps importing cli light
+
+        contract_io.emit(contract.error_payload(str(error)))
+    else:
+        print(f"rl: {error}", file=sys.stderr)
+    return 1
+
+
 def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
-    from . import registry  # noqa: PLC0415
+    from . import exclusions, registry  # noqa: PLC0415
     from .config import ConfigError  # noqa: PLC0415
 
     while rest:
@@ -128,8 +150,20 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
         if not callable(entry):
             raise TypeError("invalid command table")
         try:
-            return entry(rest) or 0
-        except (registry.RegistryConflict, registry.AmbiguousSession, ConfigError) as error:
+            with exclusions.consulting(_named_registry(rest)):
+                if tuple(crumbs[:2]) not in _WITHOUT_EXCLUSIONS and not {"-h", "--help"} & set(
+                    rest
+                ):
+                    exclusions.current()
+                return entry(rest) or 0
+        except exclusions.ExclusionError as error:
+            return _refuse_exclusions(error, rest)
+        except (
+            registry.RegistryConflict,
+            registry.AmbiguousSession,
+            ConfigError,
+            exclusions.SessionExcluded,
+        ) as error:
             print(f"rl: {error}", file=sys.stderr)
             return 1
         except BrokenPipeError:
@@ -137,6 +171,19 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
             return 1
     _group_usage(crumbs, node, sys.stdout)
     return 0
+
+
+def _named_registry(argv: list[str]) -> Path | None:
+    import argparse  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    parser.add_argument("--registry", type=Path)
+    try:
+        named: Path | None = parser.parse_known_args(argv)[0].registry
+    except argparse.ArgumentError:
+        return None
+    return named
 
 
 def main(argv: list[str] | None = None) -> int:

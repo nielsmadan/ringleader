@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
+from .. import exclusions
 from ..naming import title_line
 from ..slug import normalize, slugify
 from ..transcript import parse_transcript
@@ -20,6 +21,7 @@ from .base import (
     existing_files,
     iso_mtime,
     stat_fingerprint,
+    truly_named,
     workspace_dirs,
 )
 
@@ -137,6 +139,12 @@ class ClaudeCodeSource:
     def discover(self) -> Iterator[RawRef]:
         return self._refs(_iter_session_files(self.projects_dir))
 
+    def files_named(self, session_id: str) -> list[Path]:
+        return truly_named(self.projects_dir.glob(f"*/{session_id}.jsonl"))
+
+    def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
+        return self._refs(files)
+
     def discover_scoped(
         self, cwd: str | None, *, recursive: bool, since: datetime, known: frozenset[str]
     ) -> Iterator[RawRef]:
@@ -146,7 +154,7 @@ class ClaudeCodeSource:
         return self._refs(sorted(p for p in files if changed_since(p, since)))
 
     def _refs(self, files: Iterable[Path]) -> Iterator[RawRef]:
-        for p in files:
+        for p in exclusions.current().visible(files):
             try:
                 st = p.stat()
             except OSError as e:
