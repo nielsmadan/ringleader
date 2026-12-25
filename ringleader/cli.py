@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 import threading
-from pathlib import Path
-from typing import Any, TextIO
 
-from . import errorlog, exclusions, registry, session_env
-from .config import ConfigError
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from pathlib import Path
+    from typing import Any, TextIO
+
+    from . import exclusions
 
 _FLAT = (
     "overview",
@@ -67,6 +68,8 @@ def _is_tty(stream: TextIO) -> bool:
 
 
 def _opens_inbox() -> bool:
+    from . import session_env  # noqa: PLC0415
+
     return (
         _is_tty(sys.stdin)
         and _is_tty(sys.stdout)
@@ -114,6 +117,9 @@ def _refuse_exclusions(error: exclusions.ExclusionError, argv: list[str]) -> int
 
 
 def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
+    from . import exclusions, registry  # noqa: PLC0415
+    from .config import ConfigError  # noqa: PLC0415
+
     while rest:
         tok, rest = rest[0], rest[1:]
         if crumbs and crumbs[0] == "mem" and tok in ("-h", "--help") and not rest:
@@ -168,6 +174,9 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
 
 
 def _named_registry(argv: list[str]) -> Path | None:
+    import argparse  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     parser.add_argument("--registry", type=Path)
     try:
@@ -179,6 +188,13 @@ def _named_registry(argv: list[str]) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:3] == ["usage", "capture", "antigravity"]:
+        # runs on every status-line redraw, so it skips the imports below
+        from .usage.antigravity_capture import main as capture  # noqa: PLC0415
+
+        return capture(argv[3:])
+    from . import errorlog  # noqa: PLC0415
+
     previous = threading.excepthook
     threading.excepthook = errorlog.ThreadCrashLog(previous)
     try:

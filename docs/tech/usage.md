@@ -227,6 +227,8 @@ twice. `rl usage --merge <dir>` is the consumer.
 - `usage/pricing.py` — `PRICES`, `estimate()`.
 - `usage/claude_limits.py` — `read_windows()`, `default_capture_path()`.
 - `usage/antigravity_limits.py` — `read_capture()`, `default_capture_path()`.
+- `usage/antigravity_capture.py` — `rl usage capture antigravity`, the capture's writer. `cli.main`
+  dispatches it before the other imports, because it runs on every status-line redraw.
 - `commands/usage.py` — local accounting and remote command routing.
 
 ### Remote reporting foundations

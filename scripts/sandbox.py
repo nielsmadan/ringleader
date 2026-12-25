@@ -207,6 +207,7 @@ def sandbox_variables(sandbox_root: Path) -> dict[str, str]:
         "XDG_DATA_HOME": str(sandbox_root / "data"),
         **agent_store_env(sandbox_root, prefix="", names=STORE_NAMES),
         "RINGLEADER_CLAUDE_SETTINGS": str(sandbox_root / "claude-settings.json"),
+        "RINGLEADER_ANTIGRAVITY_SETTINGS": str(sandbox_root / "antigravity-cli/settings.json"),
     }
 
 

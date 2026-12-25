@@ -59,7 +59,7 @@ Use `--status all` when you want every matching live session instead.
 Then wire the skills into your agent so it can drive all of this for you:
 
 ```sh
-rl install             # skills, session-end hook, statusline capture
+rl install             # skills, session-end hook, usage capture from the status line
 ```
 
 → [Agent setup](docs/user/agent-setup.md)
