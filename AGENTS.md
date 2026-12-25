@@ -131,6 +131,10 @@ pruning them before the GC clock deletes them.
   skills dir, not the shared one); `rl update`/`rl uninstall` round out the surface,
   and `rl doctor` reports what's wired. The old Claude-only plugin manifest and installer
   are gone. See `skills/SMOKE.md` for the manual smoke checklist.
+- **A worktree publication is consumed when it lands, not when it commits.** `rl harvests worktree
+  commit` leaves the harvests claimed by a `committed` receipt; `settle` consumes them once the
+  target branch has the text, and `release` returns them. Test it with synthetic repositories and
+  `GIT_CONFIG_GLOBAL=/dev/null`. See `docs/tech/publish.md` and ADR 0020.
 - **`rl workspace move` changes three things at once.** The directory on disk, the
   agent's session storage — which takes one of two shapes: Claude Code keys it by the
   cwd a session was *launched* in, so the slug dir is renamed, while Codex files rollouts
@@ -277,6 +281,7 @@ rl analyze session <id>             # one session in detail
 rl analyze issues                   # error signatures recurring across sessions
 rl analyze reports [save ...]       # saved findings and recommendations
 rl harvests [--json]                # shared queue for session and memory harvests
+rl harvests worktree <sub>          # publish unattended on a branch: begin, commit, settle, release
 rl session <sub>                    # session plumbing: refresh, set, archive, delete, ...
 rl session search <query>           # find sessions by name; id prefix and cached blurbs too
 rl session search --content <query> # search transcript text through the bundled slimetrail

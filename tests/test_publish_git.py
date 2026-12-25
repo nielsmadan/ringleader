@@ -195,7 +195,11 @@ def test_require_clean_base_rejects_dirty_submodule(repo, tmp_path):
         require_clean_base(repo.path)
 
 
-def test_validate_prepared_changes_rejects_a_staged_documentation_gitlink(repo, receipt, tmp_path):
+@pytest.mark.parametrize("ignored", ("none", "all"))
+def test_validate_prepared_changes_rejects_a_staged_documentation_gitlink(
+    repo, receipt, tmp_path, ignored
+):
+    run_git(repo.path, "config", "diff.ignoreSubmodules", ignored)
     child = tmp_path / "child"
     child.mkdir()
     run_git(child, "init", "--initial-branch=main")

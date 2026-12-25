@@ -44,6 +44,31 @@ adapter, verified receipt and explicit accepted no-change path. Only session ori
 are archived during consumption. A memory recovery copy can expire or be restored
 independently of publishing. See [memory curation](memory-curation.md).
 
+### Without anyone watching
+
+The same skill can publish on a new branch in a linked Git worktree, for a scheduled agent or a
+machine where nobody may edit the shared checkout. The caller names a worktree or a base to make
+one from, and gets back one commit, ready to push and open as a pull request. Ringleader does
+neither.
+
+```sh
+rl harvests worktree settle                       # finish earlier publications
+rl harvests worktree begin --create ../docs-run --repo . --base origin/main --bundle /tmp/x/bundle.md
+rl harvests worktree commit <receipt> --report /tmp/x/report.txt
+rl harvests worktree release <receipt>            # rejected: back to the queue
+```
+
+- The main checkout's branch, index and files stay as they are.
+- A harvest counts as published when its commit reaches the target branch. Until then it stays in
+  the queue, marked as waiting ([0020](../decisions/0020-count-a-harvest-as-published-when-it-lands.md)).
+- Nothing is asked. A harvest without a clear destination, a dirty worktree or a refused check
+  keeps the harvest and is reported with a code.
+- Added text passes a secret check before the commit, plus any command given with `--check`.
+- No session is opened, scanned or archived. A harvest whose session is not archived yet waits.
+- Only session harvests take this route. A memory harvest is published from its assigned checkout.
+
+The flags are in the [CLI reference](../user/cli.md#publishing-without-anyone-watching).
+
 ## `harvestPath` holds two kinds of path
 
 The field is an array and may contain both at once:
@@ -59,6 +84,7 @@ Living-document paths survive as a permanent record of where the knowledge went.
 - `commands/harvest.py` — `cmd_harvest()`, including `--current` and `--from-file`.
 - `harvests.py` — the queue: `write_harvest()`, `snapshot_harvests()`.
 - `publish_state.py` / `publish_git.py` — receipts and git guards.
+- `publish_worktree.py` / `publish_checks.py` — unattended publications and their text checks.
 
 ## Gotchas
 

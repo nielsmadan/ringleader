@@ -31,6 +31,7 @@ rl
 │   ├── issues                  recurring error signatures across sessions
 │   └── reports [save]          saved findings and recommendations
 ├── harvests                    inbox of knowledge harvested out of sessions
+│   └── worktree <begin|commit|settle|release>  publish on a branch, unattended
 ├── doctor                      what's linked, registered, how retention is set
 ├── install | update | uninstall  <skills|statusline|hooks|all>
 ├── config                      show | set <key> <value> | connect
@@ -74,6 +75,7 @@ rl
 | `rl analyze reports` | List saved reports, newest first. `--json` prints `{"schema", "reports": [...]}`. | `--kind findings\|recommendations`, `--limit`, `--json` |
 | `rl analyze reports save <kind> <file\|->` | Store a report under the state dir. Exits 2 on an unreadable file, an empty body or an unknown `--based-on` id. `--json` prints `{"schema", "report_id", "path"}`. | `--title`, `--window`, `--based-on` (repeatable), `--json` |
 | `rl harvests` | The pending harvest queue. | `--json` |
+| `rl harvests worktree <sub>` | Publish session harvests on a branch in a Git worktree, without questions. See [below](#publishing-without-anyone-watching). | see below |
 | `rl doctor` | Per-agent report: skills, hooks, statusline, retention, and a `search` section with the bundled slimetrail's version and its index size. `--verify-conversion [AGENT]` runs the offline self-verification harness for installed conversion targets (or one named agent) and records a pass. | `--settings`, `--verify-conversion [AGENT]`, `--verified` |
 
 Session views exclude Codex exec runs and Droid runs explicitly tagged `exec` in their
@@ -365,6 +367,61 @@ For direct integration into living documentation, leave the edits uncommitted an
 run `rl mem mark harvested` with the exact approved text, the existing destination
 files and both review guards. Then run `rl mem complete`. Completion rechecks the
 destination evidence before removal.
+
+### Publishing without anyone watching
+
+`rl harvests worktree` turns a repository's pending session harvests into one commit on a new
+branch in a linked worktree. The `ringleader-publish` skill drives it; an agent writes the docs
+between `begin` and `commit`. Your main checkout is not touched, and nothing is pushed.
+
+```sh
+git fetch
+rl harvests worktree settle
+rl harvests worktree begin --create ../docs-run --repo . --base origin/main \
+  --branch docs/session-notes --subject "docs: add session notes" --bundle "$private/bundle.md"
+# edit the docs in ../docs-run and list the changed paths in the report
+rl harvests worktree commit "$receipt" --report "$private/report.txt"
+```
+
+| Command | Does |
+|---|---|
+| `begin` | Claims the harvests that belong to the repository, oldest first, up to 100 items or 128 KiB, and writes them to `--bundle`. Opens the branch in a new worktree (`--create PATH --repo PATH --base REF`) or in a clean one you name (`--worktree PATH`). |
+| `commit RECEIPT --report FILE` | Checks that exactly the reported files changed and that they are documentation, checks the added text, and commits with the repository's hooks on. |
+| `settle [RECEIPT]` | Resumes interrupted publications and consumes the harvests of those that have landed. |
+| `release RECEIPT` | Gives the harvests of a rejected or abandoned branch back to the queue. Leaves the branch and worktree alone. Refuses when the text has landed. Refuses too when Git cannot tell, for example because the target changed one of the files since; state `--not-landed` if you know that the text is not there. |
+
+- **Branch and subject** are yours: `--branch NAME` (default `harvest-docs-<id>`) and
+  `--subject TEXT` (default `chore: update docs`). With `--worktree`, `--branch` can also name the
+  fresh branch that is checked out there.
+- **Published means landed.** A harvest stays in the queue, and out of other publications, until
+  its commit reaches `--target`. The default target is `--base` when that is a branch, else
+  origin's default branch. Use `origin/main` as the base when your local `main` can be old.
+- **Fetch before `settle` and before `release`.** They compare against local refs, and with an old
+  one a merged branch looks open. `settle` names the ref and commit in `target` and
+  `targetCommit`. It recognises a merge, and a rebase or squash with the same patch or the same
+  files. It misses a squash or rebase when review changed the text or when the target changed a
+  nearby line. Then name the merged commit: `settle RECEIPT --merged-as COMMIT`, with the full ID. `rl` cannot see
+  whether that commit carries the knowledge, so you vouch for it. After the target branch was
+  renamed, name the new one: `settle RECEIPT --target BRANCH`.
+- **Documentation only:** Markdown, reStructuredText and AsciiDoc files under `docs`, `doc` or
+  `documentation`, and `README`, `CHANGELOG`, `CONTRIBUTING`, `SECURITY` and `SUPPORT` files in the
+  root. Not `AGENTS.md` and its kind, dot files, symlinks, files that are not UTF-8, or files
+  behind a Git filter such as LFS. A commit adds at most 256 KiB.
+- **Extra checks.** `--check COMMAND` (repeatable) gets each text on stdin and accepts it with
+  exit 0; use absolute paths in its arguments. It inherits your whole environment, tokens
+  included. It runs at `begin` on the subject, the branch name and every harvest, and at `commit`
+  on the added text, next to the built-in secret patterns. A command that is missing, crashes or
+  takes more than two minutes blocks too. Only added lines are checked, so a secret split over a
+  new and an existing line can be missed.
+- **Settle before you move the repository.** Afterwards a landed branch cannot be compared. Move
+  the folder back, settle, and move it again.
+- **Do not build an unreviewed branch with secrets in the environment.** Some documentation
+  builders run code from Markdown.
+- **Archive the sessions yourself.** `settle` reports a publication as `blocked` while a session
+  behind it is still live, and does not archive it.
+
+The output is always [JSON](../tech/json-contract.md#harvest-worktree-json-version-1). A refusal
+is a document with a `code` and exit 0.
 
 ### Pending operations and recovery
 

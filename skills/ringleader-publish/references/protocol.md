@@ -37,6 +37,9 @@ tree, paths, and commit.
   argument. Do not require the checkout's later branch, HEAD, or clean state; report and stop
   on an item-integrity, archive, registry, or receipt-removal failure.
 
+A receipt with a `worktree` field belongs to an unattended publication. Leave it alone and
+report it; `rl harvests worktree settle` and `release` handle it.
+
 Never run the adapter again for a receipt whose commit or accepted no-change result is
 verifiable. Archive only session origins and use the receipt's recorded registry path:
 `rl session archive "$session_id" --registry "$registry"`.

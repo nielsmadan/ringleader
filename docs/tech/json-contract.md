@@ -583,6 +583,61 @@ cannot parse those variants.
 An external consumer pinned to a session-only contract needs its own compatible
 update to display memory.
 
+## Harvest worktree JSON (version 1)
+
+`rl harvests worktree` always prints one document on stdout. It **exits 0 whenever the document
+describes an outcome**, refusals included, exits 1 with the `error` document above for an
+unexpected failure or an unknown receipt, and exits 2 without a document for a usage error. It is
+a contract for scripts and agents, not for the circus app, and has no golden files;
+`tests/test_publish_worktree_recovery.py` pins the keys. A new key or code can appear within version 1.
+
+```text
+rl harvests worktree begin   (--worktree PATH | --create PATH --repo PATH --base REF) --bundle FILE
+                             [--branch NAME] [--subject TEXT] [--target REF] [--item TOKEN]...
+                             [--check COMMAND]... [--registry PATH]
+rl harvests worktree commit  RECEIPT --report FILE
+rl harvests worktree settle  [RECEIPT [--merged-as COMMIT] [--target REF]] [--registry PATH]
+rl harvests worktree release RECEIPT [--not-landed]
+```
+
+| `kind` | Other keys |
+|---|---|
+| `harvest-worktree-begin` | `status` (`begun`, `empty`), `publication`, `bundle`, `retained`, `problems` |
+| `harvest-worktree-commit` | `status` (`committed`), `publication` |
+| `harvest-worktree-settle` | `results`, `problems` |
+| `harvest-worktree-release` | `status` (`released`), `publication` |
+
+A refusal has `status: "refused"`, `code`, `message`, `paths` and `publication` (null for `begin`)
+instead. `publication` is null when `begin` was `empty`.
+
+- **`publication`**: `receiptId`, `state`, `outcome`, `createdAt`, `repository` (`key`, `path` of
+  the main checkout, `gitDir`), `worktree`, `worktreeExists`, `branch` (short name),
+  `branchExists`, `base`, `target` (full ref), `subject`, `commit`, `changedPaths`, and
+  `harvests` with a `harvestId`, `sessionId` and `token` each.
+- **`retained`**: `harvestId`, `sessionId`, `code` and `message` for each harvest that stays in the
+  queue. Codes: `unknown-item`, `other-repository`, `memory-harvest`, `unclear-destination`,
+  `claimed`, `too-large`, `over-limit`, `secret-found`, `check-refused`, `check-failed`.
+- **`problems`**: `path` and `message` of queue files (`begin`) or receipts (`settle`) that cannot
+  be read.
+- **`results`**: `status` (`published`, `open`, `unfinished`, `blocked`), `message`,
+  `targetCommit` (what `publication.target` named at the comparison), `landedAs` (`commit`,
+  `equivalent`, `content`, `stated` or null), `liveSessions`, `changedHarvests` (IDs that changed
+  since `begin` and went back to the queue instead of being consumed) and `publication`.
+- **Refusal codes of `begin`**: `not-a-worktree`, `main-checkout`, `dirty-worktree`,
+  `operation-in-progress`, `worktree-busy`, `path-exists`, `path-in-checkout`, `bad-branch`,
+  `branch-exists`, `unknown-base`, `unknown-target`, `base-not-in-target`, `bundle-in-checkout`,
+  `bundle-exists`, `recovery-required`, `state-changed`, `git-failed`, and `secret-found`,
+  `check-refused` or `check-failed` for the subject and branch name.
+- **Refusal codes of `commit`**: `worktree-missing`, `worktree-changed`, `bad-report`,
+  `not-text`, `filtered-path`, `too-large`, `secret-found`, `check-refused`, `check-failed`,
+  `git-failed`, `commit-failed`, `commit-altered`.
+- **Refusal codes of `settle` with `--target`**: `unknown-target`.
+- **Refusal codes of `release`**: `landed`, and `landing-unknown` when Git cannot tell and
+  `--not-landed` was not given.
+
+A document never contains harvest text, matched text, or the arguments of a check.
+`rl harvests recover --json` lists worktree receipts too, with a `worktree` object.
+
 ## Usage JSON (version 1)
 
 The usage commands for the circus Usage tab. Each prints one JSON document on stdout with

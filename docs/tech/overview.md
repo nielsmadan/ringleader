@@ -28,7 +28,7 @@ go deeper, per subsystem.
   clocks, rendering and redaction, the digest pipeline through camlock, grace and removal.
 - [models.md](models.md) — `models/`: the `Model` seam and `active_model()` resolution.
 - [memory.md](memory.md) — native discovery, approval, transactional removal and recovery.
-- [publish.md](publish.md) — `harvests.py`, `publish_state.py`, `publish_git.py`: the harvest
+- [publish.md](publish.md) — `harvests.py`, `publish_*.py`: the harvest
   queue and the guarded write path into a repository.
 - [integration.md](integration.md) — `commands/skills.py`, `hooks.py`, `statusline.py`,
   `session_env.py`, `safe_write.py`: editing five other programs' configs, removably.
