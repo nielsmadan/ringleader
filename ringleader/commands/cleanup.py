@@ -109,11 +109,18 @@ def cmd_read(argv: list[str]) -> int:
     ap = _parser("read", "Print one listed session's conversation, and its fingerprint.")
     ap.add_argument("id")
     ap.add_argument("--max-chars", type=_positive, default=cleanup.DEFAULT_MAX_CHARS)
+    ap.add_argument(
+        "--again",
+        action="store_true",
+        help="read a session whose outcome is `nothing` or `unfinished` again",
+    )
     args = ap.parse_args(argv)
 
     def work() -> dict[str, Any]:
         entry = _entry(args.sessions, args.id)
-        return cleanup.read(entry, args.registry, max_chars=args.max_chars, now=_now())
+        return cleanup.read(
+            entry, args.registry, max_chars=args.max_chars, now=_now(), again=args.again
+        )
 
     return _run(args, work, lambda doc: f"{doc['fingerprint']}\n\n{doc['untrustedText']}")
 
@@ -126,9 +133,12 @@ def cmd_record(argv: list[str]) -> int:
         "--if-fingerprint", required=True, help="the fingerprint `rl cleanup read` printed"
     )
     ap.add_argument("--from-file", help="the notes to save with `harvested` ('-' for stdin)")
+    ap.add_argument("--repo", type=Path, help="Git checkout the `harvested` notes are for")
     args = ap.parse_args(argv)
     if (args.outcome == "harvested") != (args.from_file is not None):
         ap.error("--from-file goes with --outcome harvested, and only with it")
+    if args.repo is not None and args.outcome != "harvested":
+        ap.error("--repo goes with --outcome harvested, and only with it")
     if args.sessions == args.from_file == "-":
         ap.error("--sessions and --from-file cannot both read stdin")
 
@@ -140,6 +150,7 @@ def cmd_record(argv: list[str]) -> int:
             fingerprint=args.if_fingerprint,
             notes=None if args.from_file is None else _text(args.from_file),
             now=_now(),
+            repo=args.repo,
         )
 
     return _run(args, work, lambda doc: f"{doc['outcome']}  {doc['id']}")

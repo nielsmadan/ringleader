@@ -10,6 +10,7 @@ from .compaction.redact import redact
 from .memory_types import MemoryRecord
 
 if TYPE_CHECKING:
+    from .gitinfo import GitProject
     from .models.base import Model
 
 HARVEST_SCHEMA = {
@@ -67,17 +68,25 @@ def save_harvest_unlocked(
     *,
     now_iso: str,
     mark: Callable[[dict[str, Any]], None] = _unmarked,
+    destination: GitProject | None = None,
 ) -> tuple[dict[str, Any], Path]:
     reg = registry.load_registry(registry_path)
     thread = registry.find_session(reg, session_id)
     if thread is None:
         raise KeyError(session_id)
+    folder_path = (
+        destination.root
+        if destination is not None
+        else (thread.get("gitRoot") or thread.get("project"))
+    )
+    repo_url = destination.remote if destination is not None else thread.get("gitRemote")
+    clone_url = destination.clone_url if destination is not None else thread.get("gitCloneUrl")
     path = harvests.write_harvest_unlocked(
         session_id=registry.qualified_id(thread),
         name=thread.get("title") or thread.get("suggestedName") or "",
-        folder_path=thread.get("gitRoot") or thread.get("project"),
-        repo_url=thread.get("gitRemote"),
-        clone_url=thread.get("gitCloneUrl"),
+        folder_path=folder_path,
+        repo_url=repo_url,
+        clone_url=clone_url,
         harvested_at=now_iso,
         content=markdown,
     )

@@ -11,6 +11,7 @@ from itertools import pairwise
 from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
+from .gitinfo import normalize_remote, public_remote
 from .instruction_targets import InstructionTargets, instruction_targets
 from .memory_types import MemoryOrigin
 from .paths import (
@@ -432,6 +433,34 @@ def common_dir(directory: str | Path) -> Path | None:
         return None
     found = optional_git_text(directory, "rev-parse", "--git-common-dir")
     return (Path(directory) / found).resolve() if found else None
+
+
+def remote_key(directory: str | Path) -> str | None:
+    url = public_remote(optional_git_text(directory, "config", "--get", "remote.origin.url"))
+    return normalize_remote(url) if url else None
+
+
+def destination_is_clear(folder_path: str | None, repo_url: str | None) -> bool:
+    folder = common_dir(folder_path) if folder_path else None
+    if repo_url:
+        key = normalize_remote(repo_url)
+        return folder is None or remote_key(folder) == key
+    return folder is not None
+
+
+def destination_matches(
+    folder_path: str | None,
+    repo_url: str | None,
+    target_root: str | Path,
+    target_remote: str | None,
+) -> bool:
+    if not destination_is_clear(folder_path, repo_url):
+        return False
+    target_key = normalize_remote(target_remote) if target_remote else None
+    if repo_url:
+        return normalize_remote(repo_url) == target_key
+    folder = common_dir(folder_path) if folder_path else None
+    return folder is not None and not target_key and folder == common_dir(target_root)
 
 
 def validate_report(receipt: PublishReceipt, report_paths: Sequence[str], status: bytes) -> None:

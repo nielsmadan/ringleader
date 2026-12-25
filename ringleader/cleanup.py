@@ -19,9 +19,11 @@ from . import (
     errorlog,
     exclusions,
     export,
+    gitinfo,
     harvesting,
     overview,
     prune,
+    publish_git,
     registry,
     resume,
     revalidate,
@@ -449,14 +451,28 @@ def _shortened(text: str, max_chars: int) -> tuple[str, int]:
     return f"{text[:head]}\n\n[{left_out} characters left out]\n\n{tail}", left_out
 
 
-def read(entry: Listed, registry_path: str, *, max_chars: int, now: datetime) -> dict[str, Any]:
+def read(
+    entry: Listed,
+    registry_path: str,
+    *,
+    max_chars: int,
+    now: datetime,
+    again: bool = False,
+) -> dict[str, Any]:
     """The conversation, and the fingerprint its judgement must name. Counts as an
     attempt until an outcome is recorded, so one that cannot be judged moves to the back."""
     thread = _due(entry, registry_path, now)
-    if _outcome(thread) is not None:
+    outcome = _outcome(thread)
+    if outcome == "harvested":
+        raise NotDue(f"{entry.qualified} is already harvested for this content")
+    if outcome is not None and not again:
         raise NotDue(f"{entry.qualified} already has an outcome for this content")
     _count_attempt(registry_path, entry)
-    text, left_out = _shortened(export.render_conversation(thread), max_chars)
+    rendered, injected_chars = export.render_conversation_for_cleanup(thread)
+    text, left_out = _shortened(rendered, max_chars)
+    if injected_chars:
+        note = f"[{injected_chars} characters of injected instructions left out]"
+        text = f"{note}\n\n{text}" if text else note
     if _on_disk(thread) != thread["fileFingerprint"]:
         raise NotDue(f"{entry.qualified} changed while it was read")
     return {
@@ -468,11 +484,12 @@ def read(entry: Listed, registry_path: str, *, max_chars: int, now: datetime) ->
         "project": thread.get("project"),
         "messageCount": thread.get("messageCount") or 0,
         "leftOutChars": left_out,
+        "leftOutInjectedChars": injected_chars,
         "untrustedText": text,
     }
 
 
-def record(
+def record(  # noqa: PLR0913
     entry: Listed,
     registry_path: str,
     outcome: Outcome,
@@ -480,9 +497,17 @@ def record(
     fingerprint: str,
     notes: str | None,
     now: datetime,
+    repo: Path | None = None,
 ) -> dict[str, Any]:
     if (outcome == "harvested") != (notes is not None and bool(notes.strip())):
         raise ValueError("`harvested` needs notes, and no other outcome takes them")
+    destination: gitinfo.GitProject | None = None
+    if repo is not None:
+        if outcome != "harvested":
+            raise ValueError("--repo goes with --outcome harvested")
+        destination = gitinfo.resolve_git_project(str(repo.resolve()))
+        if destination is None or destination.root is None:
+            raise ValueError(f"not a Git checkout: {repo}")
     _due(entry, registry_path, now)
 
     def mark(thread: dict[str, Any]) -> None:
@@ -490,6 +515,17 @@ def record(
             raise NotDue(f"{entry.qualified} changed since it was read")
         if _outcome(thread) == "harvested":
             raise NotDue(f"{entry.qualified} is already harvested for this content")
+        if destination is not None and destination.root is not None:
+            existing_folder = thread.get("gitRoot") or thread.get("project")
+            existing_remote = thread.get("gitRemote")
+            if publish_git.destination_is_clear(
+                existing_folder, existing_remote
+            ) and not publish_git.destination_matches(
+                existing_folder, existing_remote, destination.root, destination.remote
+            ):
+                raise ValueError(
+                    f"{entry.qualified} already has a clear destination for another repository"
+                )
         thread["cleanup"] = {
             "outcome": outcome,
             "fingerprint": fingerprint,
@@ -510,7 +546,12 @@ def record(
         else:
             mark(dict(check(registry.load_registry(registry_path))))
             _, path = harvesting.save_harvest_unlocked(
-                entry.qualified, registry_path, notes, now_iso=now.isoformat(), mark=mark
+                entry.qualified,
+                registry_path,
+                notes,
+                now_iso=now.isoformat(),
+                mark=mark,
+                destination=destination,
             )
     return {
         "version": VERSION,

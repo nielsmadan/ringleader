@@ -111,6 +111,23 @@ def _render_jsonl(path: str | Path) -> str:
         return "\n".join(_chunks(fh))
 
 
+def _render_jsonl_for_cleanup(path: str | Path) -> tuple[str, int]:
+    from .compaction.render import is_injected_record  # noqa: PLC0415
+
+    kept: list[str] = []
+    injected_chars = 0
+    with open_text(path, errors="replace") as fh:
+        for line in fh:
+            if (record := _parse_line(line)) is None:
+                continue
+            chunks = record_chunks(record)
+            if chunks and is_injected_record(record):
+                injected_chars += sum(len(chunk) for chunk in chunks)
+            else:
+                kept.extend(chunks)
+    return "\n".join(kept), injected_chars
+
+
 def _last(text: str, max_chars: int) -> str:
     return text[-max_chars:] if max_chars > 0 else ""
 
@@ -190,6 +207,21 @@ def render_conversation(
         return src.render_conversation(source_ref)
 
     return _render_jsonl(_jsonl_file(subject, source_name))
+
+
+def render_conversation_for_cleanup(
+    subject: dict[str, Any] | str | Path, *, source: Source | None = None
+) -> tuple[str, int]:
+    if not isinstance(subject, dict):
+        return _render_jsonl_for_cleanup(subject)
+    exclusions.check_record(subject)
+
+    source_name = source_of(subject)
+    src = _native_renderer(subject, source)
+    if src is not None:
+        return render_conversation(subject, source=src), 0
+
+    return _render_jsonl_for_cleanup(_jsonl_file(subject, source_name))
 
 
 def render_tail(
