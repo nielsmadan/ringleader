@@ -948,7 +948,7 @@ def test_codex_add_double_ctrl_c_under_parent_stops_codex_and_frees_lock(tmp_pat
     # process group on a PTY, and sends two Ctrl-C characters while codex ignores SIGINT.
     driver = tmp_path / "parent.py"
     driver.write_text(
-        "import os, pty, select, subprocess, sys, termios, time, fcntl\n"
+        "import os, pty, select, signal, subprocess, sys, termios, time, fcntl\n"
         "master, slave = pty.openpty()\n"
         "fcntl.ioctl(slave, termios.TIOCSCTTY, 0)\n"
         "proc = subprocess.Popen(\n"
@@ -978,6 +978,7 @@ def test_codex_add_double_ctrl_c_under_parent_stops_codex_and_frees_lock(tmp_pat
         "    if proc.poll() is not None:\n"
         "        break\n"
         "code = proc.wait()\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
         "os.close(master)\n"
         "sys.stdout.buffer.write(buf)\n"
         "sys.exit(code)\n"
