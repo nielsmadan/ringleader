@@ -6,6 +6,7 @@ searched by file name, and only a file that carries a listed ID is read.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -32,6 +33,7 @@ from . import (
     stateio,
 )
 from .agents import SESSION_AGENTS, canonical_agent
+from .compressed import open_text
 from .config import load_config, never_delete, quiet_for
 from .durations import Duration, cutoff
 from .presence import PresenceClient, PresenceUnavailable
@@ -54,7 +56,7 @@ PRESENCE_PROVES: Final = frozenset({"claude", "codex", "droid", "pi"})
 _ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}")
 _HEAD_SHARE: Final = 4
 
-type Outcome = Literal["harvested", "nothing", "unfinished"]
+type Outcome = Literal["harvested", "nothing", "unfinished", "worthless"]
 type Action = Literal["archive", "delete"]
 type Step = Literal["judge", "archive", "delete", "would_delete"]
 type Skip = Literal[
@@ -76,7 +78,7 @@ type Skip = Literal[
     "unreadable",
     "unsupported_agent",
 ]
-OUTCOMES: Final[tuple[Outcome, ...]] = ("harvested", "nothing", "unfinished")
+OUTCOMES: Final[tuple[Outcome, ...]] = ("harvested", "nothing", "unfinished", "worthless")
 
 
 class SessionListError(ValueError):
@@ -201,6 +203,117 @@ def _prunable(thread: dict[str, Any], now_iso: str, *, days: int) -> bool:
     return bool(prune.prune_candidates({"threads": [thread]}, now_iso, older_than_days=days))
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _companion_files_with_content(source_name: str | None, file_path: str | Path) -> int:
+    count = 0
+    for companion in scanner.companion_paths(source_name, file_path):
+        if not os.path.lexists(companion):
+            continue
+        if companion.is_symlink():
+            count += 1
+        elif companion.is_dir():
+            for parent, dirnames, filenames in os.walk(companion, onerror=_raise_walk_error):
+                for dirname in dirnames:
+                    if (Path(parent) / dirname).is_symlink():
+                        count += 1
+                for filename in filenames:
+                    path = Path(parent) / filename
+                    if path.is_symlink() or path.stat().st_size > 0:
+                        count += 1
+        elif companion.stat().st_size > 0:
+            count += 1
+    return count
+
+
+def _companions_clear(thread: Mapping[str, Any]) -> bool:
+    try:
+        return _companion_files_with_content(thread.get("source"), thread["file"]) == 0
+    except OSError:
+        return False
+
+
+def _known_message_count(thread: Mapping[str, Any]) -> int | None:
+    count = thread.get("messageCount")
+    return count if type(count) is int else None
+
+
+def _omitted_tool_items(thread: Mapping[str, Any]) -> int | None:
+    file_path = thread.get("file")
+    if not isinstance(file_path, str) or not file_path:
+        return None
+    count = 0
+    try:
+        with open_text(file_path, errors="replace") as fh:
+            for raw in fh:
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                try:
+                    record = json.loads(stripped)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                t = record.get("type")
+                if t in ("user", "assistant") or (
+                    t is None and record.get("role") in ("user", "assistant")
+                ):
+                    msg = record.get("message")
+                    content = msg.get("content") if isinstance(msg, dict) else None
+                    if isinstance(content, list):
+                        count += sum(
+                            1
+                            for b in content
+                            if isinstance(b, dict)
+                            and b.get("type")
+                            in ("tool_use", "tool_result", "toolCall", "toolResult")
+                        )
+                elif t == "message":
+                    msg = record.get("message")
+                    if not isinstance(msg, dict):
+                        continue
+                    if msg.get("role") == "toolResult":
+                        count += 1
+                    elif isinstance(content := msg.get("content"), list):
+                        count += sum(
+                            1
+                            for b in content
+                            if isinstance(b, dict)
+                            and b.get("type")
+                            in ("toolCall", "tool_use", "toolResult", "tool_result")
+                        )
+                elif t == "response_item":
+                    payload = record.get("payload")
+                    if isinstance(payload, dict) and payload.get("type") in (
+                        "function_call",
+                        "function_call_output",
+                        "custom_tool_call",
+                        "custom_tool_call_output",
+                    ):
+                        count += 1
+    except OSError:
+        return None
+    return count
+
+
+def _read_in_full(thread: Mapping[str, Any], fingerprint: str | None = None) -> bool:
+    record = thread.get("cleanup")
+    if not isinstance(record, dict):
+        return False
+    read_info = record.get("read")
+    if not isinstance(read_info, dict):
+        return False
+    expected = fingerprint if fingerprint is not None else thread.get("fileFingerprint")
+    return (
+        bool(expected)
+        and read_info.get("fingerprint") == expected
+        and read_info.get("leftOutChars") == 0
+    )
+
+
 def next_step(thread: dict[str, Any], policy: Policy, now_iso: str) -> Step | Skip:
     if thread.get("decision") == "keep" or thread.get("keptAt"):
         return "kept"
@@ -211,10 +324,16 @@ def next_step(thread: dict[str, Any], policy: Policy, now_iso: str) -> Step | Sk
         return "judge"
     if outcome == "unfinished":
         return "unfinished"
+    if outcome in ("harvested", "nothing"):
+        return "archive"
+    count = _known_message_count(thread)
     if (
-        outcome == "harvested"
+        count is None
+        or count >= prune.DEFAULT_MAX_TURNS
         or _protected(thread, policy.never_delete)
         or not _prunable(thread, now_iso, days=0)
+        or not _companions_clear(thread)
+        or not _read_in_full(thread)
     ):
         return "archive"
     if not _prunable(thread, now_iso, days=prune.DEFAULT_OLDER_THAN_DAYS):
@@ -451,6 +570,27 @@ def _shortened(text: str, max_chars: int) -> tuple[str, int]:
     return f"{text[:head]}\n\n[{left_out} characters left out]\n\n{tail}", left_out
 
 
+def _record_read(
+    registry_path: str, entry: Listed, fingerprint: str, left_out: int, now: datetime
+) -> None:
+    def save(reg: dict[str, Any]) -> None:
+        thread = registry.find_session(reg, entry.qualified)
+        if thread is None:
+            return
+        existing = thread.get("cleanup")
+        kept = existing if isinstance(existing, dict) else {}
+        thread["cleanup"] = {
+            **kept,
+            "read": {
+                "fingerprint": fingerprint,
+                "leftOutChars": left_out,
+                "readAt": now.isoformat(),
+            },
+        }
+
+    registry.mutate_registry(registry_path, save)
+
+
 def read(
     entry: Listed,
     registry_path: str,
@@ -475,6 +615,13 @@ def read(
         text = f"{note}\n\n{text}" if text else note
     if _on_disk(thread) != thread["fileFingerprint"]:
         raise NotDue(f"{entry.qualified} changed while it was read")
+    companions: int | None
+    try:
+        companions = _companion_files_with_content(thread.get("source"), thread["file"])
+    except OSError:
+        companions = None
+    omitted_tools = _omitted_tool_items(thread)
+    _record_read(registry_path, entry, thread["fileFingerprint"], left_out, now)
     return {
         "version": VERSION,
         "kind": "cleanup_session",
@@ -485,6 +632,8 @@ def read(
         "messageCount": thread.get("messageCount") or 0,
         "leftOutChars": left_out,
         "leftOutInjectedChars": injected_chars,
+        "companionFiles": companions,
+        "omittedToolItems": omitted_tools,
         "untrustedText": text,
     }
 
@@ -515,6 +664,37 @@ def record(  # noqa: PLR0913
             raise NotDue(f"{entry.qualified} changed since it was read")
         if _outcome(thread) == "harvested":
             raise NotDue(f"{entry.qualified} is already harvested for this content")
+        if outcome == "worthless":
+            existing = thread.get("cleanup")
+            read_info = existing.get("read") if isinstance(existing, dict) else None
+            if not isinstance(read_info, dict) or read_info.get("fingerprint") != fingerprint:
+                raise ValueError(
+                    f"{entry.qualified} must be read for this content before recording worthless"
+                )
+            if read_info.get("leftOutChars") != 0:
+                raise ValueError(
+                    f"{entry.qualified} had conversation text left out when read; cannot record worthless"
+                )
+            count = _known_message_count(thread)
+            if count is None:
+                raise ValueError(
+                    f"{entry.qualified} has an unknown message count; cannot record worthless"
+                )
+            if count >= prune.DEFAULT_MAX_TURNS:
+                raise ValueError(
+                    f"{entry.qualified} has {count} messages "
+                    f"(limit is under {prune.DEFAULT_MAX_TURNS}); cannot record worthless"
+                )
+            try:
+                companions = _companion_files_with_content(thread.get("source"), thread["file"])
+            except OSError as error:
+                raise ValueError(
+                    f"{entry.qualified} has companion files that could not be read; cannot record worthless"
+                ) from error
+            if companions > 0:
+                raise ValueError(
+                    f"{entry.qualified} has {companions} companion file(s) with content; cannot record worthless"
+                )
         if destination is not None and destination.root is not None:
             existing_folder = thread.get("gitRoot") or thread.get("project")
             existing_remote = thread.get("gitRemote")
@@ -526,11 +706,14 @@ def record(  # noqa: PLR0913
                 raise ValueError(
                     f"{entry.qualified} already has a clear destination for another repository"
                 )
+        existing = thread.get("cleanup")
+        read_info = existing.get("read") if isinstance(existing, dict) else None
         thread["cleanup"] = {
             "outcome": outcome,
             "fingerprint": fingerprint,
             "recordedAt": now.isoformat(),
             "attempts": 0,
+            **({"read": read_info} if isinstance(read_info, dict) else {}),
         }
 
     def check(reg: dict[str, Any]) -> dict[str, Any]:
@@ -588,6 +771,8 @@ def _act(
             refusals.append("changed")
         elif not _quiet(source, Path(current["file"]), load_policy(), clock()):
             refusals.append("recent")
+        elif item.step == "delete" and not _companions_clear(current):
+            refusals.append("changed")
         return refusals[-1] if refusals else None
 
     def guard(current: dict[str, Any]) -> str | None:
@@ -618,6 +803,10 @@ def _act(
     if outcome.ok:
         return _Acted(item, "archived" if item.step == "archive" else "deleted")
     reason = refusals[0] if refusals else outcome.code
+    if reason == "would_delete":
+        return _Acted(item, "would_delete")
+    if reason == "archive":
+        return _Acted(item, "skipped", "changed")
     if reason in ("changed", "running", "presence_unknown", "recent", "kept", "snoozed"):
         return _Acted(item, "skipped", reason)
     errorlog.record(f"cleanup: {entry.qualified}", RuntimeError(outcome.message))

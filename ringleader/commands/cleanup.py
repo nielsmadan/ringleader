@@ -105,6 +105,24 @@ def cmd_list(argv: list[str]) -> int:
     return _run(args, work, cleanup.render_worklist)
 
 
+def _render_read(doc: dict[str, Any]) -> str:
+    lines = [doc["fingerprint"]]
+    companions = doc["companionFiles"]
+    if companions is None:
+        lines.append("[companion files could not be read]")
+    elif companions:
+        noun = "file" if companions == 1 else "files"
+        lines.append(f"[{companions} companion {noun} not shown]")
+    tools = doc["omittedToolItems"]
+    if tools is None:
+        lines.append("[tool calls and output could not be counted]")
+    elif tools:
+        noun = "item" if tools == 1 else "items"
+        lines.append(f"[{tools} tool call/output {noun} not shown]")
+    header = "\n".join(lines)
+    return f"{header}\n\n{doc['untrustedText']}"
+
+
 def cmd_read(argv: list[str]) -> int:
     ap = _parser("read", "Print one listed session's conversation, and its fingerprint.")
     ap.add_argument("id")
@@ -112,7 +130,7 @@ def cmd_read(argv: list[str]) -> int:
     ap.add_argument(
         "--again",
         action="store_true",
-        help="read a session whose outcome is `nothing` or `unfinished` again",
+        help="read a session whose outcome is `nothing`, `worthless` or `unfinished` again",
     )
     args = ap.parse_args(argv)
 
@@ -122,7 +140,7 @@ def cmd_read(argv: list[str]) -> int:
             entry, args.registry, max_chars=args.max_chars, now=_now(), again=args.again
         )
 
-    return _run(args, work, lambda doc: f"{doc['fingerprint']}\n\n{doc['untrustedText']}")
+    return _run(args, work, _render_read)
 
 
 def cmd_record(argv: list[str]) -> int:

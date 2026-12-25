@@ -523,8 +523,8 @@ Works only on the sessions named in `--sessions FILE` (`-` for stdin). See
 | Command | Does |
 |---|---|
 | `rl cleanup list` | The listed sessions to judge now, oldest first, and why the others are skipped. `--limit` (default 20), `--json` |
-| `rl cleanup read <id>` | One session's conversation and fingerprint, leaving out injected instructions. `--max-chars` (default 40000), `--again` to re-read `nothing` or `unfinished`, `--json` |
-| `rl cleanup record <id>` | Save the outcome for exactly the content that was read. `--outcome harvested\|nothing\|unfinished`, `--if-fingerprint`, `--from-file` for the notes of `harvested`, `--repo` for its Git checkout, `--json` |
+| `rl cleanup read <id>` | One session's conversation and fingerprint, leaving out injected instructions. `--max-chars` (default 40000), `--again` to re-read `nothing`, `worthless` or `unfinished`, `--json` |
+| `rl cleanup record <id>` | Save the outcome for exactly the content that was read. `--outcome harvested\|nothing\|worthless\|unfinished`, `--if-fingerprint`, `--from-file` for the notes of `harvested`, `--repo` for its Git checkout, `--json` |
 | `rl cleanup apply` | Archive what has an outcome and report on every listed session. Deletes only with `cleanup.delete on`. `--limit`, `--dry-run`, `--json` |
 
 ## `rl data`
