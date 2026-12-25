@@ -26,8 +26,11 @@ pruning them before the GC clock deletes them.
 - **Excluded sessions are never opened, by any command.** `exclusions.py` matches paths against the
   file in `session.exclude_file`. A new reader of transcripts must filter discovery with
   `exclusions.current().visible(paths)` or go through `compressed.open_text`, and belongs in the
-  command list of `tests/test_exclusions.py`, which fails for a command it does not know. An
-  unusable list raises; it is never "nothing excluded".
+  command list of `tests/test_exclusions.py`, which fails for a command it does not know. Compare
+  a session's identity with `covers_session` or `covers_record` only, since stored names differ
+  (`codex:<id>`, `claude-code:<id>`, a bare ID), and print stored rows from `exclusions.shown(reg)`.
+  Tests make their data with the real commands and exclude the session afterwards. An unusable
+  list raises; it is never "nothing excluded".
 - **`rl retention` previews by default; `--apply` sends transcripts to OpenRouter and deletes.** It
   renders old archived sessions, redacts them and has a model write a digest through camlock
   (`rl config connect`; the key lives in the environment or the OS keychain and rl never reads

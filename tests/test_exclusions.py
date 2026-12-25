@@ -147,6 +147,7 @@ ELSEWHERE = {
     "mem triage": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
     "mem mark harvested": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
     "mem restore": "test_a_removed_memory_of_an_excluded_session_is_not_put_back",
+    "mem recovery": "test_the_recovery_list_does_not_name_the_memory_of_an_excluded_session",
     "mem recover": "test_a_removed_memory_of_an_excluded_session_is_not_put_back",
 }
 _SETTINGS = "reads and writes ringleader's own settings"
@@ -155,6 +156,7 @@ _PROVIDER = "talks to the provider about an account or its limits"
 _HARVESTS = "keeps the record of a publication that is already committed, or drops one"
 _MARK = "writes a review mark into ringleader's registry"
 UNTOUCHED = {
+    "usage capture": "keeps the allowance figures an agent sends to its status line",
     "analyze reports": "lists the report files somebody saved",
     "config": _SETTINGS,
     "config connect": _SETTINGS,
@@ -181,7 +183,6 @@ UNTOUCHED = {
     "mem mark cleaned": _MARK,
     "mem mark reviewed": _MARK,
     "mem prune": "only explains what replaced it",
-    "mem recovery": "lists removals and their dates",
     "mem recovery prune": "deletes expired recovery copies, which are ringleader's own",
     "session whoami": "reads the environment",
     "shell init": "prints a shell function",

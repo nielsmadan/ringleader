@@ -249,6 +249,8 @@ def _expired_handoff(
     limit = cutoff(datetime.fromtimestamp(now_epoch, UTC), delete_after)
     if limit is None or path.parent != directory or path.suffix != ".md":
         return False
+    if exclusions.current().covers(path):
+        return False
     try:
         st = path.lstat()
     except OSError:

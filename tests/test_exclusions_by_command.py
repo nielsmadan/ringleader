@@ -1,6 +1,7 @@
 """Exclusions in commands that need a setting of their own: interrupted conversions,
 checkpoints, Codex memories, forks, archived companions and an old analysis index."""
 
+import io
 import json
 import os
 import shutil
@@ -622,3 +623,47 @@ def test_a_setting_that_is_given_twice_is_not_read_as_none(tmp_path, capsys):
 
     assert (code, str(path) in opened) == (1, False)
     assert "exclude_file appears twice" in err
+
+
+@pytest.mark.parametrize("by", [None, "id", "path"])
+@pytest.mark.parametrize("argv", [("prune", "--delete"), ("retention", "--apply", "--yes")])
+def test_the_handoff_export_of_an_excluded_session_is_not_deleted(
+    argv, by, tmp_path, capsys, monkeypatch
+):
+    path = add("codex", "s")
+    rl(capsys, "session", "refresh")
+    export = paths.ensure_handoffs_dir() / f"{session_id('codex', 's')}-20260101.md"
+    export.write_text("private text")
+    os.utime(export, (0, 0))
+    world.set_config(archive_delete_after="30d")
+    _exclude(tmp_path, by, "codex", "s", path)
+    monkeypatch.setattr("builtins.input", lambda *_: "y")
+
+    rl(capsys, *argv)
+
+    assert export.exists() == (by is not None)
+
+
+def test_a_status_line_is_captured_while_the_list_is_damaged(tmp_path, capsys, monkeypatch):
+    world.exclude(tmp_path).write_text("{")
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}")))
+
+    code, _out, err = rl(capsys, "usage", "capture", "antigravity", "--state-dir", str(tmp_path))
+
+    assert (code, err) == (0, "")
+
+
+@pytest.mark.parametrize("by", [None, "id", "path"])
+@pytest.mark.parametrize(
+    "argv", [("triage",), ("triage", "--no-scan", "--json"), ("inbox", "--json")]
+)
+def test_an_excluded_session_does_not_wait_for_a_decision(argv, by, tmp_path, capsys):
+    path = add("claude-code", "hidden")
+    add("claude-code", "open")
+    rl(capsys, "session", "refresh")
+    _exclude(tmp_path, by, "claude-code", "hidden", path)
+
+    out = rl(capsys, *argv)[1]
+
+    ids = [session_id("claude-code", name)[:8] in out for name in ("hidden", "open")]
+    assert ids == [by is None, True]

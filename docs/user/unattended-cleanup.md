@@ -130,7 +130,7 @@ rl config set session.exclude_file ~/excluded-sessions.json      # `none` turns 
   agent, forks into a new worktree, and Codex child threads. Ringleader would have to open the file
   to see where it came from.
 - The memory that Codex derived from an excluded session is not shown, harvested, changed or
-  restored either. `rl mem refresh` drops what the registry held about it.
+  restored either, whether the session is listed by ID or by path. `rl mem refresh` drops what the registry held about it.
 - A harvest of an excluded session, or of such a memory, leaves the queue: `rl harvests` does not
   show it and no publication takes it. One that was begun earlier can no longer be committed. A
   commit that already exists is yours to remove. The file stays in place.
@@ -138,7 +138,13 @@ rl config set session.exclude_file ~/excluded-sessions.json      # `none` turns 
   renamed, moved or deleted. While a list is in use, the JSON of `rl usage` and `rl usage local`
   says how many sessions of the stores it read were left out, as `excluded_sessions`. Moving a
   workspace that holds one is refused.
-- If the configured file is missing or malformed, or a key appears twice in it, commands stop with an error and read nothing.
+- Lists such as `rl overview`, `rl triage`, `rl inbox` and `rl session search` leave excluded
+  sessions out, archived ones too.
+- With `--registry FILE`, the forks and archives recorded in that registry count as well as those
+  in ringleader's own.
+- If the configured file is missing or malformed, or a key appears twice in it, or
+  `exclude_file` appears twice in ringleader's configuration, commands stop with an error and read
+  nothing.
   Only `rl config`, `rl doctor`, `rl data exclusions`, `rl install`, `rl update` and
   `rl uninstall` still run, so that you can repair it. With no file configured nothing is excluded.
 
@@ -168,5 +174,5 @@ rl data exclusions --forget    # remove it
 ```
 
 A later scan does not bring the text back while the exclusion stands. This does not delete a
-saved harvest (remove its file), and does not reach the summaries `rl analyze` generated for issues
+saved harvest or a handoff export (remove its file), and does not reach the summaries `rl analyze` generated for issues
 that span sessions, or the bundled Slimetrail's own search index.
