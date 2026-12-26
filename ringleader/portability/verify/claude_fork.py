@@ -276,7 +276,9 @@ def verify_checkpoint_fork(executable: str, base: Path, version: str, installati
     )
 
     def fork() -> CheckpointResult:
-        return claude_checkpoint.fork_checkpoint(request, executable)
+        return claude_checkpoint.fork_checkpoint(
+            request, executable, lineage_registry=base / "lineage-registry.json"
+        )
 
     created = fork()
     require_equal((created.status, fork().status), ("created", "already_created"), "fork and retry")

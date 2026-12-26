@@ -605,6 +605,12 @@ def test_destination_must_be_initialized_and_compatible(
 
 NOTHING = [
     "after:create",
+    "before:lineage:intent",
+    "after:lineage:intent",
+    "before:lineage:action",
+    "after:lineage:action",
+    "before:lineage:done",
+    "after:lineage:done",
     "before:index:intent",
     "after:index:intent",
     "before:index:action",
@@ -1096,8 +1102,13 @@ def _fork_the_former_way(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 FORMER = {
-    **dict.fromkeys(NOTHING[:2], "before it published session {session}"),
-    **dict.fromkeys([*NOTHING[2:], *LISTED, *FILE, *REGISTERED], "session {session} may already"),
+    **dict.fromkeys(
+        NOTHING[: NOTHING.index("after:index:intent")], "before it published session {session}"
+    ),
+    **dict.fromkeys(
+        [*NOTHING[NOTHING.index("after:index:intent") :], *LISTED, *FILE, *REGISTERED],
+        "session {session} may already",
+    ),
     "after:complete": "it published session {session}",
 }
 

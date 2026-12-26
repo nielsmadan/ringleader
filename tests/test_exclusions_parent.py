@@ -120,7 +120,7 @@ def test_pi_fork_checkpoint_refuses_excluded_parent(
     payload = json.loads(out)
     assert code == 1
     assert payload["status"] == "refused"
-    assert payload["error"]["code"] == "publication_failed"
+    assert payload["error"]["code"] == "excluded_session"
     _assert_not_named(out + err, PARENT_UUID, str(parent_value))
     assert staged.children() == []
     assert staged.private() == []
@@ -164,7 +164,7 @@ def test_pi_fork_checkpoint_fails_closed_on_unreadable_parent(
 
     payload = json.loads(out)
     assert code == 1
-    assert payload["error"]["code"] == "publication_failed"
+    assert payload["error"]["code"] == "excluded_session"
     assert staged.children() == []
     assert not staged.journal.exists() or list(staged.journal.iterdir()) == []
 
@@ -183,7 +183,7 @@ def test_pi_fork_checkpoint_fails_closed_on_corrupt_row_with_exclusions(
 
     payload = json.loads(out)
     assert code == 1
-    assert payload["error"]["code"] == "publication_failed"
+    assert payload["error"]["code"] == "excluded_session"
     assert staged.children() == []
     assert not staged.journal.exists() or list(staged.journal.iterdir()) == []
 
@@ -211,7 +211,7 @@ def test_pi_fork_checkpoint_retry_refused_and_discard_allowed_when_parent_listed
 
     code, out, err = world.rl(capsys, *pi_checkpoint._argv("fork-checkpoint", staged.flags()))
     assert code == 1
-    assert json.loads(out)["error"]["code"] == "publication_failed"
+    assert json.loads(out)["error"]["code"] == "excluded_session"
     _assert_not_named(out + err, PARENT_UUID, parent_path)
     assert staged.children() == []
 
@@ -265,7 +265,7 @@ def test_claude_fork_checkpoint_refuses_excluded_parent(
     payload = json.loads(out)
     assert code == 1
     assert payload["status"] == "refused"
-    assert payload["error"]["code"] == "publication_failed"
+    assert payload["error"]["code"] == "excluded_session"
     _assert_not_named(out + err, PARENT_UUID)
     assert claude_staged.children() == []
     assert claude_staged.private() == []
@@ -310,7 +310,7 @@ def test_claude_fork_checkpoint_fails_closed_on_unreadable_parent(
 
     payload = json.loads(out)
     assert code == 1
-    assert payload["error"]["code"] == "publication_failed"
+    assert payload["error"]["code"] == "excluded_session"
     assert claude_staged.children() == []
     assert not claude_staged.journal.exists() or list(claude_staged.journal.iterdir()) == []
 
@@ -341,7 +341,7 @@ def test_claude_fork_checkpoint_retry_refused_and_discard_allowed_when_parent_li
         capsys, *claude_checkpoint._argv("fork-checkpoint", claude_staged.flags())
     )
     assert code == 1
-    assert json.loads(out)["error"]["code"] == "publication_failed"
+    assert json.loads(out)["error"]["code"] == "excluded_session"
     _assert_not_named(out + err, PARENT_UUID)
     assert claude_staged.children() == []
 

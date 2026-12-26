@@ -5,10 +5,12 @@ import re
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .. import exclusions
+from ..paths import checkpoint_registry, default_registry
+from ..stateio import RegistryBusy
 from .capabilities import Adapter, AdapterRegistry, NativeRoots, Runner, SourceRequest
 from .model import Conversation, Identity, PreservationError
 from .operations import (
@@ -31,13 +33,15 @@ from .private import (
 from .service import (
     ConversionRequest,
     ConversionService,
+    LineageMirror,
     OperationConflict,
     PreparedConversion,
     TargetChanged,
 )
-from .snapshot import SourceSnapshot, check_source_parents
+from .snapshot import SourceParents, SourceSnapshot, check_source_parents
 
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
+LINEAGE_LOCK_TIMEOUT = 5.0
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SELECTOR_ID = re.compile(r"[A-Za-z0-9@][A-Za-z0-9_.@:/-]{0,255}")
@@ -97,6 +101,7 @@ class DiscardResult:
 class Projection:
     snapshot: SourceSnapshot
     omitted_setup: tuple[str, ...]
+    source_parents: SourceParents = field(default_factory=SourceParents, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -169,8 +174,6 @@ def _source_path(request: CheckpointRequest, name: str, store_parts: frozenset[s
             "unsafe_path",
             f"Source must be a relative JSONL in detached staging, outside a {name} session store",
         )
-    exclusions.check(home / relative)
-    exclusions.check_session(request.source_agent, request.source_id)
     return home / relative
 
 
@@ -265,7 +268,7 @@ def _content_free(error: Exception) -> str:
 def hiding_content(code: str, message: str) -> Iterator[None]:
     try:
         yield
-    except CheckpointRefusal:
+    except (CheckpointRefusal, exclusions.SessionExcluded, RegistryBusy):
         raise
     except Exception as exc:  # noqa: BLE001 -- any message may quote session content
         raise CheckpointRefusal(code, f"{message} ({_content_free(exc)})") from None
@@ -342,7 +345,10 @@ def _publish_private(
     title = f"Fork of {request.source_id}"
     with hiding_content("unsupported_history", unsupported_history):
         prepared = service.prepare(
-            replace(conversion, title=title), snapshot=projection.snapshot, parents_checked=True
+            replace(conversion, title=title),
+            snapshot=projection.snapshot,
+            parents_checked=True,
+            source_parents=projection.source_parents,
         )
         receipt = _receipt(request, projection, prepared)
         prepared = _without_content(prepared, title, request.source_sha256)
@@ -352,6 +358,12 @@ def _publish_private(
     ):
         try:
             result = service.publish_private(prepared, receipt, guard=guard)
+        except RegistryBusy:
+            raise CheckpointRefusal(
+                "registry_busy",
+                f"Default registry is busy after {LINEAGE_LOCK_TIMEOUT:g}s; "
+                "repeat the command with the same operation ID",
+            ) from None
         except OperationDiscarded as exc:
             raise CheckpointRefusal("operation_discarded", str(exc)) from None
         except CleanupFailed as exc:
@@ -392,8 +404,47 @@ def discard_checkpoint(operations: Path, operation_id: str) -> DiscardResult | C
     return _private_result("already_created", result)
 
 
+def _check_fork_exclusions(
+    source_path: Path,
+    agent: str,
+    source_id: str,
+    source_parents: SourceParents,
+    registry: Path,
+) -> None:
+    exclusions.check(source_path)
+    exclusions.check_session(agent, source_id, registry)
+    if source_parents.incomplete and exclusions.current(registry):
+        raise exclusions.SessionExcluded(
+            f"{agent}:{source_id} could not be checked against the exclusion list"
+        )
+    exclusions.check_parent(
+        agent,
+        source_id,
+        parent_ids=source_parents.ids,
+        parent_paths=source_parents.paths,
+        registry=registry,
+    )
+
+
 def publish_checkpoint[P: Projection](
-    request: CheckpointRequest, harness: CheckpointHarness[P], runner: Runner
+    request: CheckpointRequest,
+    harness: CheckpointHarness[P],
+    runner: Runner,
+    *,
+    lineage_registry: Path | None = None,
+) -> CheckpointResult:
+    try:
+        return _publish_checkpoint(request, harness, runner, lineage_registry=lineage_registry)
+    except exclusions.SessionExcluded as exc:
+        raise CheckpointRefusal("excluded_session", str(exc)) from None
+
+
+def _publish_checkpoint[P: Projection](
+    request: CheckpointRequest,
+    harness: CheckpointHarness[P],
+    runner: Runner,
+    *,
+    lineage_registry: Path | None = None,
 ) -> CheckpointResult:
     if (
         not UUID.fullmatch(request.source_id)
@@ -412,8 +463,9 @@ def publish_checkpoint[P: Projection](
     _absolute(request.verified)
     state = home / ".ringleader-checkpoints"
     journal = _absolute(request.operations)
-    registry = state / "registry.json"
+    registry = checkpoint_registry(home)
     source_home = request.source_home
+    shared_lineage = lineage_registry if lineage_registry is not None else default_registry()
 
     def root_identities() -> tuple[tuple[int, int] | None, ...]:
         for path in (
@@ -441,61 +493,92 @@ def publish_checkpoint[P: Projection](
         return identities
 
     initial_roots = root_identities()
-    identity = Identity(harness.agent, request.source_id)
-    data, seal = _read_sealed(source_path, request.source_sha256, harness)
-    check_source_parents(harness.agent, request.source_id, data)
-    try:
-        projection = harness.project(request, data, identity)
-    except CheckpointRefusal:
-        raise
-    except (ValueError, OverflowError, RecursionError) as exc:
-        raise harness.refuse_history() from exc
-    del data
-    roots = NativeRoots(home, home, cwd, state / "config", state / "cache")
-    adapters = AdapterRegistry()
-    adapters.register(harness.adapter(request, projection))
-    source_roots = NativeRoots(source_home, source_home, cwd, source_home, source_home)
-    conversion = ConversionRequest(
-        SourceRequest(identity, source_roots, str(source_path)), harness.agent, roots, fork=True
-    )
-
-    def guard() -> None:
-        if root_identities() != initial_roots:
-            raise CheckpointRefusal("unsafe_path", "Handoff root changed before publication")
-        _, current = _read_sealed(source_path, request.source_sha256, harness)
-        if current != seal:
-            raise CheckpointRefusal("source_changed", "Checkpoint changed before publication")
-
-    if isinstance(projection, PrivateProjection):
-        return _publish_private(
-            PrivateConversionService(
-                adapters, runner, registry_path=registry, operations_path=journal
-            ),
-            request,
-            conversion,
-            projection,
-            guard,
-            harness.unsupported_history,
+    with exclusions.consulting(registry), exclusions.consulting(lineage_registry):
+        exclusions.check(source_path)
+        exclusions.check_session(harness.agent, request.source_id, registry)
+        identity = Identity(harness.agent, request.source_id)
+        data, seal = _read_sealed(source_path, request.source_sha256, harness)
+        check_source_parents(harness.agent, request.source_id, data, registry=registry)
+        try:
+            projection = harness.project(request, data, identity)
+        except (CheckpointRefusal, exclusions.SessionExcluded):
+            raise
+        except (ValueError, OverflowError, RecursionError) as exc:
+            raise harness.refuse_history() from exc
+        del data
+        roots = NativeRoots(home, home, cwd, state / "config", state / "cache")
+        adapters = AdapterRegistry()
+        adapters.register(harness.adapter(request, projection))
+        source_roots = NativeRoots(source_home, source_home, cwd, source_home, source_home)
+        conversion = ConversionRequest(
+            SourceRequest(identity, source_roots, str(source_path)),
+            harness.agent,
+            roots,
+            fork=True,
         )
-    service = ConversionService(adapters, runner, registry_path=registry, operations_path=journal)
-    try:
-        prepared = service.prepare(conversion, snapshot=projection.snapshot, parents_checked=True)
-        result = service.publish(prepared, operation_id=request.operation_id, guard=guard)
-    except OperationConflict as exc:
-        raise CheckpointRefusal("operation_conflict", str(exc)) from exc
-    except TargetChanged as exc:
-        raise CheckpointRefusal("writer_changed", str(exc)) from exc
-    if result.lifecycle != "active":
-        raise CheckpointRefusal("operation_conflict", "Cannot verify the published child")
-    return CheckpointResult(
-        "already_created" if result.reused else "created",
-        request.operation_id,
-        harness.agent,
-        result.target.native_id,
-        str(home),
-        str(cwd),
-        str(home / result.source_ref),
-        request.destination_provider,
-        request.destination_model,
-        projection.omitted_setup,
-    )
+
+        def guard() -> None:
+            if root_identities() != initial_roots:
+                raise CheckpointRefusal("unsafe_path", "Handoff root changed before publication")
+            _check_fork_exclusions(
+                source_path, harness.agent, request.source_id, projection.source_parents, registry
+            )
+            _, current = _read_sealed(source_path, request.source_sha256, harness)
+            if current != seal:
+                raise CheckpointRefusal("source_changed", "Checkpoint changed before publication")
+
+        mirror = LineageMirror(shared_lineage, LINEAGE_LOCK_TIMEOUT)
+        if isinstance(projection, PrivateProjection):
+            return _publish_private(
+                PrivateConversionService(
+                    adapters,
+                    runner,
+                    registry_path=registry,
+                    operations_path=journal,
+                    lineage_mirror=mirror,
+                ),
+                request,
+                conversion,
+                projection,
+                guard,
+                harness.unsupported_history,
+            )
+        service = ConversionService(
+            adapters,
+            runner,
+            registry_path=registry,
+            operations_path=journal,
+            lineage_mirror=mirror,
+        )
+        try:
+            prepared = service.prepare(
+                conversion,
+                snapshot=projection.snapshot,
+                parents_checked=True,
+                source_parents=projection.source_parents,
+            )
+            result = service.publish(prepared, operation_id=request.operation_id, guard=guard)
+        except RegistryBusy:
+            raise CheckpointRefusal(
+                "registry_busy",
+                f"Default registry is busy after {LINEAGE_LOCK_TIMEOUT:g}s; "
+                "repeat the command with the same operation ID",
+            ) from None
+        except OperationConflict as exc:
+            raise CheckpointRefusal("operation_conflict", str(exc)) from exc
+        except TargetChanged as exc:
+            raise CheckpointRefusal("writer_changed", str(exc)) from exc
+        if result.lifecycle != "active":
+            raise CheckpointRefusal("operation_conflict", "Cannot verify the published child")
+        return CheckpointResult(
+            "already_created" if result.reused else "created",
+            request.operation_id,
+            harness.agent,
+            result.target.native_id,
+            str(home),
+            str(cwd),
+            str(home / result.source_ref),
+            request.destination_provider,
+            request.destination_model,
+            projection.omitted_setup,
+        )

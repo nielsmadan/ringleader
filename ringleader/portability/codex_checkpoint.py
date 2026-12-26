@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from .. import exclusions
+from ..paths import checkpoint_registry
 from . import codex_history, codex_state, native
 from .capabilities import (
     Adapter,
@@ -45,7 +46,7 @@ from .model import (
     canonical_json,
 )
 from .operations import ContextCount, Receipt
-from .snapshot import SourceSnapshot
+from .snapshot import SourceSnapshot, codex_parents_from_rows
 from .verification import TIERS, VerificationRecord, load_verified
 from .verify.wrapper import with_wrapper_hint
 
@@ -89,9 +90,9 @@ def _viewed(
     )
 
 
-def _check_rows(rows: list[dict[str, Any]]) -> None:
+def _check_rows(rows: list[dict[str, Any]], *, registry: Path | None = None) -> None:
     """The headers were checked before; a row can name a session that no header does."""
-    excluded = exclusions.current()
+    excluded = exclusions.current(registry)
     if any(excluded.covers_session(AGENT, id_) for id_ in codex_history.threads_in_rows(rows)):
         raise exclusions.SessionExcluded("The copy holds rows of an excluded session")
 
@@ -100,14 +101,16 @@ def _project(request: CheckpointRequest, data: bytes, identity: Identity) -> Cod
     destination = codex_history.Destination(request.destination_provider, request.destination_model)
     with hiding_content("unsupported_history", UNSUPPORTED), _refusing():
         rows, offsets = codex_history.parse(data)
-    _check_rows(rows)
+    _check_rows(rows, registry=checkpoint_registry(request.destination_home))
     with hiding_content("unsupported_history", UNSUPPORTED), _refusing():
         history = codex_history.read(rows, offsets, identity.native_id, destination)
+        parents = codex_parents_from_rows(rows, identity.native_id, strict=False)
         return CodexProjection(
             SourceSnapshot(_viewed(history.visible, history.context, identity), (), PROFILE.name),
             history.omitted,
             tuple(ContextCount(name, count) for name, count in history.hidden),
             history,
+            source_parents=parents,
         )
 
 
@@ -436,8 +439,13 @@ HARNESS = CheckpointHarness(
 )
 
 
-def fork_checkpoint(request: CheckpointRequest, executable: str | None = None) -> CheckpointResult:
+def fork_checkpoint(
+    request: CheckpointRequest,
+    executable: str | None = None,
+    *,
+    lineage_registry: Path | None = None,
+) -> CheckpointResult:
     if request.source_agent != AGENT:
         raise CheckpointRefusal("unsupported_harness", "Only Codex is supported")
     harness = replace(HARNESS, adapter=partial(_adapter, executable=executable))
-    return publish_checkpoint(request, harness, ProbeRunner())
+    return publish_checkpoint(request, harness, ProbeRunner(), lineage_registry=lineage_registry)

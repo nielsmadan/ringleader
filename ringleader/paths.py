@@ -97,6 +97,10 @@ def default_registry() -> Path:
     return state_dir() / "registry.json"
 
 
+def checkpoint_registry(home: Path) -> Path:
+    return home / ".ringleader-checkpoints" / "registry.json"
+
+
 def local_usage_path(version: int) -> Path:
     return state_dir() / "usage" / f"local-v{version}.sqlite"
 

@@ -137,14 +137,29 @@ rl config set session.exclude_file ~/excluded-sessions.json      # `none` turns 
 - OpenCode and Devin keep all sessions in one database. List their sessions by ID. A path that
   covers the database excludes all of them.
 - A fork or conversion that ringleader made of an excluded session is excluded too, and so is a
-  fork of that fork. Ringleader's registry records where it came from.
+  fork of that fork, across any number of homes. Checkpoint forks record their lineage in the
+  default registry's `conversionLineage` (without adding rows to `threads`, `archived` or `deleted`)
+  before publishing anything; lineage of an unfinished publication stays there harmlessly.
+- When ringleader forks or converts a session whose transcript names an in-agent parent, that
+  parent is recorded in the lineage entry too (`sourceParents` / `sourceParentPaths`), so listing
+  that parent later excludes both the source session and every fork or conversion ringleader made
+  from it. Exclusion propagates downwards only: listing a child never excludes its parent. If a
+  parent field could not be read while no list was in use, the entry marks
+  `sourceParentsIncomplete: true` and a later list does not exclude the fork on that unknown field
+  alone.
+- **Forks made before this change** in `<home>/.ringleader-checkpoints/registry.json` are read
+  automatically for default agent homes and configured `usage_homes` (a missing configured home is
+  ignored; a damaged checkpoint registry file stops commands with an error naming that file while
+  a list is in use). Pre-existing checkpoint forks in unconfigured homes are only seen with
+  `--registry` or after adding that home via `rl config usage-home add`.
 - **List other forks and children yourself** when they have an ID of their own: forks made in the
-  agent, forks into a new worktree, and Codex child threads. Ringleader would have to open the file
-  to see where it came from. Conversion (`rl session convert`, `rl session fork`, `rl session handoff`,
-  `rl resume --to`) and `rl session fork-checkpoint` still refuse a session whose own transcript
-  names an excluded session as its parent, before writing anything. Only parents named in that copy
-  are seen: if a grandparent is excluded and the copy names only the parent, ringleader cannot know
-  it, so list the parent too.
+  agent that ringleader has never read, forks into a new worktree, and Codex child threads.
+  Ringleader would have to open the file to see where it came from. Conversion
+  (`rl session convert`, `rl session fork`, `rl session handoff`, `rl resume --to`) and
+  `rl session fork-checkpoint` (which refuses with `excluded_session` without naming a listed
+  ancestor) still refuse a session whose own transcript names an excluded session as its parent,
+  before writing anything. Only parents named in that copy are seen: if a grandparent is excluded
+  and the copy names only the parent, ringleader cannot know it, so list the parent too.
 - The memory that Codex derived from an excluded session is not shown, harvested, changed or
   restored either, whether the session is listed by ID or by path. `rl mem refresh` drops what the registry held about it.
 - A harvest of an excluded session, or of such a memory, leaves the queue: `rl harvests` does not
@@ -174,7 +189,7 @@ rl data exclusions --check claude:3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b11 [--path /
 ```
 
 - Pass `<agent>:<full session ID>` using any agent accepted in the exclusion list (`claude`, `codex`, `cursor`, `devin`, `droid`, `opencode`, `pi`, `antigravity`) or `claude-code`. UUID-based agents require a full UUID; `opencode` and `devin` validate the exclusion list's ID character set. The output uses the canonical agent name (for example `claude-code:<id>` even when `claude:<id>` was passed).
-- `--path` is optional, need not exist, and is never opened. With it, the session is excluded if either the ID or the path is covered (including relative paths, symlinks, moved archives, and forks recorded in the registry). Because `--check` never opens a transcript, it cannot see a parent that is named only inside a session's own transcript (such as a fork made in the agent); conversion and `rl session fork-checkpoint` still refuse those after reading the source.
+- `--path` is optional, need not exist, and is never opened. With it, the session is excluded if either the ID or the path is covered (including relative paths, symlinks, moved archives, forks and conversions recorded in the registry across homes, pre-existing checkpoint registries in default homes and `usage_homes`, and in-agent parents recorded when ringleader forked or converted a session). Because `--check` never opens a transcript, it cannot see a parent that is named only inside a session's own transcript that ringleader has never forked or converted; conversion and `rl session fork-checkpoint` still refuse those after reading the source.
 - Exits 0 for both answers (`excluded` is `true` or `false` in `--json`, or one plain line without it). Writes nothing and does not touch the analysis index.
 - A malformed ref, unknown agent, shortened UUID, combining `--check` with `--forget`, or passing an orphan/invalid `--path` exits 2. If the list is missing or malformed, or a registry it needs cannot be read (including an explicitly passed `--registry` that does not exist while a non-empty list is in use; the default registry may be absent), the command exits 1 (with an `error` document under `--json`) and never reports `excluded: false`. With no list in use, the answer is `false`. **A caller must refuse to open the session whenever the command fails (exits non-zero).**
 

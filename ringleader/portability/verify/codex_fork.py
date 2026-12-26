@@ -344,8 +344,13 @@ def verify_checkpoint_fork(executable: str, base: Path, version: str, schema: st
                 codex_checkpoint.executable_identity(executable),
             ),
         )
-        created = codex_checkpoint.fork_checkpoint(request, executable)
-        repeated = codex_checkpoint.fork_checkpoint(request, executable)
+        lineage_reg = base / "lineage-registry.json"
+        created = codex_checkpoint.fork_checkpoint(
+            request, executable, lineage_registry=lineage_reg
+        )
+        repeated = codex_checkpoint.fork_checkpoint(
+            request, executable, lineage_registry=lineage_reg
+        )
         require_equal(
             (created.status, repeated.status, repeated.session_id),
             ("created", "already_created", created.session_id),
@@ -367,7 +372,7 @@ def verify_checkpoint_fork(executable: str, base: Path, version: str, schema: st
             len(list((roots.store / "sessions").rglob("*.jsonl"))), 1, "one session in the end"
         )
         try:
-            codex_checkpoint.fork_checkpoint(request, executable)
+            codex_checkpoint.fork_checkpoint(request, executable, lineage_registry=lineage_reg)
         except CheckpointRefusal as exc:
             require_equal(exc.code, "operation_conflict", "retry after the child changed")
         else:

@@ -9,6 +9,7 @@ from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from .model import Conversation, PreservationError, unique_object, validate
 
 SPARSE_FIELDS = {
+    "Artifacts": ("source_parents", "source_parent_paths", "source_parents_incomplete"),
     "Checkpoint": ("replaced_context",),
     "Message": ("hidden",),
     "StoredStage": ("normalizations",),
@@ -16,6 +17,7 @@ SPARSE_FIELDS = {
     "TransformOptions": ("portable_version",),
 }
 ADDITIVE_FIELDS = {
+    "Artifacts": ("source_parents", "source_parent_paths", "source_parents_incomplete"),
     "Checkpoint": ("following_context", "replaced_context"),
     "Compatibility": ("warnings", "needs_verification"),
     "Message": ("hidden",),

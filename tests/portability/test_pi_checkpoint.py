@@ -1116,6 +1116,12 @@ def test_refuses_a_root_folder_replaced_during_conversion(
 
 BEFORE_LINK = [
     "after:create",
+    "before:lineage:intent",
+    "after:lineage:intent",
+    "before:lineage:action",
+    "after:lineage:action",
+    "before:lineage:done",
+    "after:lineage:done",
     "before:prepare:0:intent",
     "after:prepare:0:intent",
     "before:prepare:0:action",
@@ -1321,10 +1327,13 @@ def _fork_the_former_way(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("label", "stand"),
     [
-        *((label, "before it published session {session}") for label in BEFORE_LINK[:9]),
+        *(
+            (label, "before it published session {session}")
+            for label in BEFORE_LINK[: BEFORE_LINK.index("before:file:0:intent")]
+        ),
         *(
             (label, "session {session} may already exist")
-            for label in [*BEFORE_LINK[10:], *AFTER_LINK]
+            for label in [*BEFORE_LINK[BEFORE_LINK.index("after:file:0:intent") :], *AFTER_LINK]
         ),
         ("after:complete", "it published session {session}"),
     ],

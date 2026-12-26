@@ -88,7 +88,9 @@ def _foreign(store: OperationStore, operation_id: str) -> str:
     session = operation.target.native_id
     if operation.state == "complete":
         stand = f"it published session {session}. Use a new operation ID for another one"
-    elif any(not step.name.startswith("prepare:") for step in operation.steps):
+    elif any(
+        step.name != "lineage" and not step.name.startswith("prepare:") for step in operation.steps
+    ):
         stand = f"it was interrupted and session {session} may already exist. {look}"
     else:
         stand = f"it was interrupted before it published session {session}. Use a new operation ID"

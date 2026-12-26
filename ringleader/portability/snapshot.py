@@ -5,7 +5,7 @@ import io
 import json
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -127,21 +127,28 @@ def database_snapshot(path: Path) -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+@dataclass(frozen=True)
+class SourceParents:
+    ids: tuple[str, ...] = ()
+    paths: tuple[str, ...] = ()
+    incomplete: bool = False
+
+
 def _unreadable_parent(agent: str, native_id: str) -> exclusions.SessionExcluded:
     return exclusions.SessionExcluded(
         f"{agent}:{native_id} could not be checked against the exclusion list"
     )
 
 
-def _require_id(value: object, agent: str, native_id: str) -> str:
+def _valid_id(value: object) -> str | None:
     if not isinstance(value, str) or not value or value != value.strip() or "\0" in value:
-        raise _unreadable_parent(agent, native_id)
+        return None
     return value
 
 
-def _require_path(value: object, agent: str, native_id: str) -> str:
+def _valid_path(value: object) -> str | None:
     if not isinstance(value, str) or not value.strip() or "\0" in value:
-        raise _unreadable_parent(agent, native_id)
+        return None
     return value
 
 
@@ -180,110 +187,238 @@ def _iter_jsonl(
             yield row
 
 
-def _codex_parents(payload: object, agent: str, native_id: str) -> Iterator[str]:
-    if not isinstance(payload, dict):
-        raise _unreadable_parent(agent, native_id)
-    for key in ("id", "session_id"):
-        val = payload.get(key)
-        if val is not None:
-            sid = _require_id(val, agent, native_id)
-            if sid.casefold() != native_id.casefold():
-                yield sid
-    for key in ("forked_from_id", "parent_thread_id"):
-        val = payload.get(key)
-        if val is not None:
-            yield _require_id(val, agent, native_id)
-    history_base = payload.get("history_base")
-    if history_base is not None:
-        if not isinstance(history_base, dict):
+def _collect_id(
+    value: object,
+    target: set[str],
+    agent: str,
+    native_id: str,
+    *,
+    strict: bool,
+    ignore_self: bool = False,
+) -> bool:
+    parsed = _valid_id(value)
+    if parsed is None:
+        if strict:
             raise _unreadable_parent(agent, native_id)
-        yield _require_id(history_base.get("thread_id"), agent, native_id)
-    source_meta = payload.get("source")
-    if isinstance(source_meta, dict):
-        subagent = source_meta.get("subagent")
-        if subagent is not None and not isinstance(subagent, str):
-            if not isinstance(subagent, dict):
+        return True
+    if not ignore_self or parsed.casefold() != native_id.casefold():
+        target.add(parsed)
+    return False
+
+
+def _codex_subagent_parent(
+    source_meta: object,
+    parent_ids: set[str],
+    agent: str,
+    native_id: str,
+    *,
+    strict: bool,
+) -> bool:
+    if not isinstance(source_meta, dict):
+        return False
+    subagent = source_meta.get("subagent")
+    if subagent is None or isinstance(subagent, str):
+        return False
+    if not isinstance(subagent, dict):
+        if strict:
+            raise _unreadable_parent(agent, native_id)
+        return True
+    spawn = subagent.get("thread_spawn")
+    if spawn is None:
+        return False
+    if not isinstance(spawn, dict):
+        if strict:
+            raise _unreadable_parent(agent, native_id)
+        return True
+    val = spawn.get("parent_thread_id")
+    if val is None:
+        return False
+    return _collect_id(val, parent_ids, agent, native_id, strict=strict)
+
+
+def _codex_meta_parents(
+    payload: object,
+    parent_ids: set[str],
+    agent: str,
+    native_id: str,
+    *,
+    strict: bool,
+) -> bool:
+    if not isinstance(payload, dict):
+        if strict:
+            raise _unreadable_parent(agent, native_id)
+        return True
+    incomplete = False
+    for key in ("id", "session_id"):
+        if (val := payload.get(key)) is not None:
+            incomplete |= _collect_id(
+                val, parent_ids, agent, native_id, strict=strict, ignore_self=True
+            )
+    for key in ("forked_from_id", "parent_thread_id"):
+        if (val := payload.get(key)) is not None:
+            incomplete |= _collect_id(val, parent_ids, agent, native_id, strict=strict)
+    if (history_base := payload.get("history_base")) is not None:
+        if not isinstance(history_base, dict):
+            if strict:
                 raise _unreadable_parent(agent, native_id)
-            spawn = subagent.get("thread_spawn")
-            if spawn is not None:
-                if not isinstance(spawn, dict):
-                    raise _unreadable_parent(agent, native_id)
-                val = spawn.get("parent_thread_id")
-                if val is not None:
-                    yield _require_id(val, agent, native_id)
+            incomplete = True
+        else:
+            incomplete |= _collect_id(
+                history_base.get("thread_id"),
+                parent_ids,
+                agent,
+                native_id,
+                strict=strict,
+                ignore_self=True,
+            )
+    return incomplete | _codex_subagent_parent(
+        payload.get("source"), parent_ids, agent, native_id, strict=strict
+    )
 
 
-def _claude_parents(data: bytes, agent: str, native_id: str) -> set[str]:
+def codex_parents_from_rows(
+    rows: Iterable[dict[str, Any]], native_id: str, *, strict: bool = True
+) -> SourceParents:
     parent_ids: set[str] = set()
-    for row in _iter_jsonl(data, agent, native_id):
+    incomplete = False
+    for row in rows:
+        if row.get("type") == "session_meta":
+            incomplete |= _codex_meta_parents(
+                row.get("payload"), parent_ids, "codex", native_id, strict=strict
+            )
+        else:
+            payload = row.get("payload")
+            if isinstance(payload, dict) and (tid := payload.get("thread_id")) is not None:
+                incomplete |= _collect_id(
+                    tid, parent_ids, "codex", native_id, strict=strict, ignore_self=True
+                )
+    return SourceParents(tuple(sorted(parent_ids)), (), incomplete)
+
+
+def claude_parents_from_rows(
+    rows: Iterable[dict[str, Any]], native_id: str, *, strict: bool = True
+) -> SourceParents:
+    parent_ids: set[str] = set()
+    incomplete = False
+    for row in rows:
         forked = row.get("forkedFrom")
         if forked is not None:
             if not isinstance(forked, dict):
-                raise _unreadable_parent(agent, native_id)
-            parent_ids.add(_require_id(forked.get("sessionId"), agent, native_id))
+                if strict:
+                    raise _unreadable_parent("claude-code", native_id)
+                incomplete = True
+            else:
+                incomplete |= _collect_id(
+                    forked.get("sessionId"), parent_ids, "claude-code", native_id, strict=strict
+                )
         row_id = row.get("sessionId")
         if row_id is not None:
-            sid = _require_id(row_id, agent, native_id)
-            if sid.casefold() != native_id.casefold():
-                parent_ids.add(sid)
-    return parent_ids
+            incomplete |= _collect_id(
+                row_id, parent_ids, "claude-code", native_id, strict=strict, ignore_self=True
+            )
+    return SourceParents(tuple(sorted(parent_ids)), (), incomplete)
 
 
-def _pi_parents(data: bytes, agent: str, native_id: str) -> set[str]:
-    return {
-        _require_path(parent, agent, native_id)
-        for row in _iter_jsonl(data, agent, native_id)
-        if row.get("type") == "session" and (parent := row.get("parentSession")) is not None
-    }
+def pi_parents_from_rows(
+    rows: Iterable[dict[str, Any]], native_id: str, *, strict: bool = True
+) -> SourceParents:
+    parent_ids: set[str] = set()
+    parent_paths: set[str] = set()
+    incomplete = False
+    for row in rows:
+        if row.get("type") != "session":
+            continue
+        if (session_id := row.get("id")) is not None:
+            incomplete |= _collect_id(
+                session_id, parent_ids, "pi", native_id, strict=strict, ignore_self=True
+            )
+        if (parent := row.get("parentSession")) is not None:
+            parsed = _valid_path(parent)
+            if parsed is None:
+                if strict:
+                    raise _unreadable_parent("pi", native_id)
+                incomplete = True
+            else:
+                parent_paths.add(parsed)
+    return SourceParents(tuple(sorted(parent_ids)), tuple(sorted(parent_paths)), incomplete)
 
 
-def _opencode_parents(data: bytes, agent: str, native_id: str) -> set[str]:
+def _opencode_parents(data: bytes, agent: str, native_id: str, *, strict: bool) -> SourceParents:
     try:
         graph = json.loads(data, object_pairs_hook=unique_object)
     except (ValueError, UnicodeError):
-        raise _unreadable_parent(agent, native_id) from None
+        if strict:
+            raise _unreadable_parent(agent, native_id) from None
+        return SourceParents(incomplete=True)
     if not isinstance(graph, dict) or not isinstance(graph.get("session"), dict):
-        raise _unreadable_parent(agent, native_id)
+        if strict:
+            raise _unreadable_parent(agent, native_id)
+        return SourceParents(incomplete=True)
     parent = graph["session"].get("parent_id")
-    return {_require_id(parent, agent, native_id)} if parent is not None else set()
+    if parent is None:
+        return SourceParents()
+    parent_ids: set[str] = set()
+    incomplete = _collect_id(parent, parent_ids, agent, native_id, strict=strict)
+    return SourceParents(tuple(sorted(parent_ids)), (), incomplete)
 
 
-def _droid_parents(data: bytes, agent: str, native_id: str) -> set[str]:
-    return {
-        _require_id(calling, agent, native_id)
-        for row in _iter_jsonl(data, agent, native_id)
-        if row.get("type") == "session_start"
-        and (calling := row.get("callingSessionId")) is not None
-    }
+def _droid_parents(
+    rows: Iterable[dict[str, Any]], native_id: str, *, strict: bool
+) -> SourceParents:
+    parent_ids: set[str] = set()
+    incomplete = False
+    for row in rows:
+        if (
+            row.get("type") == "session_start"
+            and (calling := row.get("callingSessionId")) is not None
+        ):
+            incomplete |= _collect_id(calling, parent_ids, "droid", native_id, strict=strict)
+    return SourceParents(tuple(sorted(parent_ids)), (), incomplete)
+
+
+def read_source_parents(
+    agent: str, native_id: str, data: bytes, *, strict: bool = True
+) -> SourceParents:
+    canonical = canonical_agent(agent)
+    try:
+        if canonical == "claude-code":
+            return claude_parents_from_rows(
+                _iter_jsonl(data, canonical, native_id), native_id, strict=strict
+            )
+        if canonical == "pi":
+            return pi_parents_from_rows(
+                _iter_jsonl(data, canonical, native_id), native_id, strict=strict
+            )
+        if canonical == "codex":
+            return codex_parents_from_rows(
+                _iter_jsonl(data, canonical, native_id, allow_zstd=True), native_id, strict=strict
+            )
+        if canonical == "opencode":
+            return _opencode_parents(data, canonical, native_id, strict=strict)
+        if canonical == "droid":
+            return _droid_parents(_iter_jsonl(data, canonical, native_id), native_id, strict=strict)
+        if strict:
+            raise _unreadable_parent(canonical, native_id)
+        return SourceParents(incomplete=True)
+    except exclusions.SessionExcluded:
+        if strict:
+            raise
+        return SourceParents(incomplete=True)
 
 
 def check_source_parents(
     agent: str, native_id: str, data: bytes, *, registry: Path | None = None
-) -> None:
+) -> SourceParents:
     if not exclusions.current(registry):
-        return
+        return SourceParents()
     canonical = canonical_agent(agent)
-    parent_ids: set[str] = set()
-    parent_paths: set[str] = set()
-    if canonical == "claude-code":
-        parent_ids = _claude_parents(data, canonical, native_id)
-    elif canonical == "pi":
-        parent_paths = _pi_parents(data, canonical, native_id)
-    elif canonical == "codex":
-        for row in _iter_jsonl(data, canonical, native_id, allow_zstd=True):
-            if row.get("type") == "session_meta":
-                parent_ids.update(_codex_parents(row.get("payload"), canonical, native_id))
-    elif canonical == "opencode":
-        parent_ids = _opencode_parents(data, canonical, native_id)
-    elif canonical == "droid":
-        parent_ids = _droid_parents(data, canonical, native_id)
-    else:
-        raise _unreadable_parent(canonical, native_id)
-    if parent_ids or parent_paths:
+    parents = read_source_parents(canonical, native_id, data, strict=True)
+    if parents.ids or parents.paths:
         exclusions.check_parent(
             canonical,
             native_id,
-            parent_ids=parent_ids,
-            parent_paths=parent_paths,
+            parent_ids=parents.ids,
+            parent_paths=parents.paths,
             registry=registry,
         )
+    return parents
