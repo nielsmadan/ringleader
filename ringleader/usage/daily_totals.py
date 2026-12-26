@@ -7,7 +7,9 @@ from datetime import date, tzinfo
 from types import MappingProxyType
 from typing import NamedTuple
 
+from .base import UsageRecord
 from .export_core import DayFacts, UsageFact, timestamp_on_day
+from .pricing import estimate
 
 REASON_PRIORITY = (
     "source_unavailable",
@@ -76,6 +78,7 @@ class _TokenCounts(NamedTuple):
     output: int
     cache_read: int
     cache_write: int
+    cache_write_1h: int = 0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -102,6 +105,8 @@ class SessionModelTotal:
     cache_read: int
     cache_write: int
     requests: int
+    cost: float | None
+    cost_partial: bool
 
 
 @dataclass(frozen=True)
@@ -134,6 +139,7 @@ class _Event:
     root_session_id: str | None
     folder: str | None
     model: str | None
+    provider: str | None
     native_field: str
     native_event_id: str | None
     source: str | None
@@ -180,13 +186,29 @@ class _Bucket:
     cache_read: int = 0
     cache_write: int = 0
     requests: int = 0
+    cost: float = 0.0
+    priced: int = 0
+    unpriced: int = 0
 
-    def add(self, counts: _TokenCounts) -> None:
+    @property
+    def cost_partial(self) -> bool:
+        return bool(self.priced and self.unpriced)
+
+    @property
+    def cost_or_none(self) -> float | None:
+        return self.cost if self.priced else None
+
+    def add(self, counts: _TokenCounts, cost: float | None) -> None:
         self.input += counts.input
         self.output += counts.output
         self.cache_read += counts.cache_read
         self.cache_write += counts.cache_write
         self.requests += 1
+        if cost is None:
+            self.unpriced += 1
+        else:
+            self.cost += cost
+            self.priced += 1
 
 
 def _nonneg_int(value: object) -> int | None:
@@ -234,11 +256,12 @@ def _extract_counts(harness: str, tokens: Mapping[str, object]) -> _TokenCounts:
     out = _nonneg_int(tokens.get("output_tokens")) or 0
     cache_read = _nonneg_int(tokens.get("cache_read_input_tokens")) or 0
     cache_write = _nonneg_int(tokens.get("cache_write_input_tokens")) or 0
+    cache_write_1h = _nonneg_int(tokens.get("cache_write_1h_input_tokens")) or 0
     if harness == "codex":
         if cache_read > inp:
             raise ValueError("cached input exceeds input")
         inp -= cache_read
-    return _TokenCounts(inp, out, cache_read, cache_write)
+    return _TokenCounts(inp, out, cache_read, cache_write, cache_write_1h)
 
 
 def _index_observations(
@@ -317,6 +340,7 @@ def _parse_increment(
         else None
     )
     model = fact.model if isinstance(fact.model, str) else None
+    provider = fact.provider.lower() if isinstance(fact.provider, str) and fact.provider else None
     assert fact.native_field is not None
     assert fact.timestamp_ms is not None
     return _Event(
@@ -326,6 +350,7 @@ def _parse_increment(
         root_session_id=fact.root_session_id,
         folder=fact.folder,
         model=model,
+        provider=provider,
         native_field=fact.native_field,
         native_event_id=event_id,
         source=source,
@@ -493,6 +518,27 @@ def _session_lineage(
     return resolved
 
 
+def _estimate_event(event: _Event) -> float | None:
+    counts = event.counts
+    return estimate(
+        UsageRecord(
+            source=event.harness,
+            session_id=event.session_id,
+            project=None,
+            timestamp="",
+            provider=event.provider,
+            model=event.model,
+            input=counts.input,
+            output=counts.output,
+            cache_read=counts.cache_read,
+            cache_write=counts.cache_write,
+            reasoning=0,
+            total=0,
+            cache_write_1h=counts.cache_write_1h,
+        )
+    )
+
+
 def _group_events(events: Sequence[_Event]) -> tuple[SessionModelTotal, ...]:
     lineage = _session_lineage(events)
     buckets: dict[tuple[str, str, str | None], _Bucket] = {}
@@ -502,7 +548,7 @@ def _group_events(events: Sequence[_Event]) -> tuple[SessionModelTotal, ...]:
         if bucket is None:
             bucket = _Bucket()
             buckets[key] = bucket
-        bucket.add(event.counts)
+        bucket.add(event.counts, _estimate_event(event))
     rows = [
         SessionModelTotal(
             harness=harness,
@@ -515,6 +561,8 @@ def _group_events(events: Sequence[_Event]) -> tuple[SessionModelTotal, ...]:
             cache_read=bucket.cache_read,
             cache_write=bucket.cache_write,
             requests=bucket.requests,
+            cost=bucket.cost_or_none,
+            cost_partial=bucket.cost_partial,
         )
         for (harness, session_id, model), bucket in buckets.items()
     ]
