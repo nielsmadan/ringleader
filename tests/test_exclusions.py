@@ -632,6 +632,42 @@ def test_forget_removes_stored_text_without_opening_the_session(store, tmp_path,
     assert hidden.encode() not in _index_text()
     _code, after = rl_json(capsys, "data", "exclusions")
     assert (after["registryText"], after["indexTranscripts"]) == ([], 0)
+    assert after["searchIndex"] == {"status": "not_checked"}
+
+
+def test_exclusions_readonly_reports_search_index_not_checked(tmp_path, capsys, monkeypatch):
+    def _no_slimetrail(*_args, **_kwargs):
+        raise AssertionError("slimetrail must not be started by read-only exclusions check")
+
+    monkeypatch.setattr(slimetrail, "forget", _no_slimetrail)
+    monkeypatch.setattr(slimetrail, "search", _no_slimetrail)
+
+    code, empty_doc = rl_json(capsys, "data", "exclusions")
+    assert code == 0
+    assert empty_doc["searchIndex"] == {"status": "not_checked"}
+
+    index_dir = slimetrail.index_dir()
+    index_dir.mkdir(parents=True, exist_ok=True)
+    world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
+
+    code, doc = rl_json(capsys, "data", "exclusions")
+    assert code == 0
+    assert doc["searchIndex"] == {"status": "not_checked"}
+    assert str(index_dir) not in str(doc)
+
+    code_text, out_text, err_text = rl(capsys, "data", "exclusions")
+    assert code_text == 0
+    assert err_text == ""
+    assert (
+        "search index: not checked (run `rl data exclusions --forget` to scrub it if present)"
+        in out_text
+    )
+    assert str(index_dir) not in out_text
+
+    index_dir.rmdir()
+    code_forget, forget_doc = rl_json(capsys, "data", "exclusions", "--forget")
+    assert code_forget == 0
+    assert "searchIndex" not in forget_doc
 
 
 def test_an_archived_session_that_is_excluded_is_never_purged(tmp_path, capsys):
