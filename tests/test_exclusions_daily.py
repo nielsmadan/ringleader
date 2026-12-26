@@ -50,9 +50,24 @@ def _claude_row(sid: str, tokens: int, msg_id: str) -> dict:
     }
 
 
-def _codex_rows(sid: str, tokens: int) -> tuple[dict, ...]:
+def _codex_rows(
+    sid: str,
+    tokens: int,
+    *,
+    parent_id: str | None = None,
+    root_id: str | None = None,
+    via_thread_spawn: bool = False,
+) -> tuple[dict, ...]:
+    payload: dict[str, object] = {"id": sid, "cwd": CWD}
+    if parent_id is not None:
+        if via_thread_spawn:
+            payload["source"] = {"subagent": {"thread_spawn": {"parent_thread_id": parent_id}}}
+        else:
+            payload["parent_thread_id"] = parent_id
+    if root_id is not None:
+        payload["session_id"] = root_id
     return (
-        {"type": "session_meta", "payload": {"id": sid, "cwd": CWD}},
+        {"type": "session_meta", "payload": payload},
         {
             "type": "event_msg",
             "timestamp": "2026-07-01T22:01:00Z",
@@ -67,16 +82,27 @@ def _codex_rows(sid: str, tokens: int) -> tuple[dict, ...]:
     )
 
 
-def _pi_rows(sid: str, tokens: int) -> tuple[dict, ...]:
+def _pi_rows(
+    sid: str,
+    tokens: int,
+    *,
+    parent_id: str | None = None,
+    timestamp: str = "2026-07-01T22:01:00Z",
+    timestamp_ms: int = 1782943260000,
+) -> tuple[dict, ...]:
+    header: dict[str, object] = {"type": "session", "version": 3, "id": sid, "cwd": CWD}
+    if parent_id is not None:
+        header["isSubagent"] = True
+        header["parentSessionId"] = parent_id
     return (
-        {"type": "session", "version": 3, "id": sid, "cwd": CWD},
+        header,
         {
             "type": "message",
             "id": f"m-{sid}",
-            "timestamp": "2026-07-01T22:01:00Z",
+            "timestamp": timestamp,
             "message": {
                 "role": "assistant",
-                "timestamp": 1782943260000,
+                "timestamp": timestamp_ms,
                 "usage": {"input": tokens},
             },
         },
@@ -340,12 +366,28 @@ def test_listed_file_is_never_opened_with_chmod_000_control(tmp_path, capsys):
         code_ctl, doc_ctl, _out_ctl, _err_ctl = _daily(capsys, *args)
         assert code_ctl == 1
         assert doc_ctl["complete"] is False
+        assert doc_ctl["day_complete"] is True
+        assert doc_ctl["undated_gaps"] == 1
         assert any(d["code"] == "source_unavailable" for d in doc_ctl["coverage"][0]["diagnostics"])
 
         # With exclusion list: never opened, succeeds cleanly.
         world.exclude(tmp_path, sessions=[("claude-code", CLAUDE_HIDDEN)])
         code, doc, out, err = _daily(capsys, *args)
-        assert (code, err, doc["complete"], doc["excluded_sessions"]) == (0, "", True, 1)
+        assert (
+            code,
+            err,
+            doc["complete"],
+            doc["day_complete"],
+            doc["undated_gaps"],
+            doc["excluded_sessions"],
+        ) == (
+            0,
+            "",
+            True,
+            True,
+            0,
+            1,
+        )
         assert [row["session_id"] for row in doc["increments"]] == [CLAUDE_OPEN]
         assert CLAUDE_HIDDEN not in out
     finally:
@@ -442,7 +484,7 @@ def test_other_diagnostic_on_listed_session_keeps_fault_but_redacts_path(
     def with_unsafe_on_listed(batch, *, exclude_file=None):
         result = real_read(batch, exclude_file=exclude_file)
         first = result.coverage[0]
-        extra = UsageDiagnostic(UsageCode.UNSAFE_PATH, link, None)
+        extra = UsageDiagnostic(UsageCode.UNSAFE_PATH, link, None, None)
         patched = UsageCoverage(first.agent, first.root, False, (*first.diagnostics, extra))
         return UsageRead(result.facts, (patched, *result.coverage[1:]), False)
 
@@ -450,12 +492,51 @@ def test_other_diagnostic_on_listed_session_keeps_fault_but_redacts_path(
     code, doc, out, err = _daily(
         capsys, "--source", "claude", "exclusive", str(roots["claude"]), *DAY_ARGS
     )
-    assert (code, err, doc["complete"]) == (1, "", False)
+    assert (code, err, doc["complete"], doc["day_complete"], doc["undated_gaps"]) == (
+        1,
+        "",
+        False,
+        True,
+        1,
+    )
     assert doc["coverage"][0]["diagnostics"] == [
-        {"code": "unsafe_path", "source": None, "record_line": None}
+        {
+            "code": "unsafe_path",
+            "source": None,
+            "record_line": None,
+            "record_timestamp_ms": None,
+        }
     ]
     assert CLAUDE_HIDDEN not in out
     assert str(link) not in out
+
+    # Also verify --exclude-id redacts a non-EXCLUDED diagnostic on that harness.
+    world.exclude(tmp_path)
+    code_flag, doc_flag, _out_flag, err_flag = _daily(
+        capsys,
+        "--source",
+        "claude",
+        "exclusive",
+        str(roots["claude"]),
+        "--exclude-id",
+        "claude",
+        CLAUDE_HIDDEN,
+        *DAY_ARGS,
+    )
+    assert (code_flag, err_flag, doc_flag["complete"], doc_flag["day_complete"]) == (
+        1,
+        "",
+        False,
+        True,
+    )
+    assert doc_flag["coverage"][0]["diagnostics"] == [
+        {
+            "code": "unsafe_path",
+            "source": None,
+            "record_line": None,
+            "record_timestamp_ms": None,
+        }
+    ]
 
 
 def test_real_symlink_for_listed_session_never_leaks_path_or_id(tmp_path, capsys):
@@ -604,7 +685,18 @@ def test_whole_root_excluded_and_mixed_still_refuse_batch(tmp_path, capsys):
             str(roots["codex"]),
             *DAY_ARGS,
         )
-        assert (code, err, doc["complete"], doc["excluded_sessions"]) == (1, "", False, 0)
+        assert (
+            code,
+            err,
+            doc["complete"],
+            doc["day_complete"],
+            doc["undated_gaps"],
+            doc["excluded_sessions"],
+        ) == (1, "", False, False, 0, 0)
+        assert [(row["day_complete"], row["undated_gaps"]) for row in doc["coverage"]] == [
+            (False, 0),
+            (False, 0),
+        ]
         assert [row["diagnostics"][0]["code"] for row in doc["coverage"]] == [
             "conflicting_admission",
             admission,
@@ -719,3 +811,543 @@ def test_slugline_error_message_names_error_class_and_only_mentions_list_when_in
     assert "exclusion list" in err_with
     assert "/secret/path/here" not in err_with
     assert CLAUDE_HIDDEN not in err_with
+
+
+def test_subagent_exclusions_direct_parent_root_and_misnamed_claude(tmp_path, capsys):
+    root = tmp_path.resolve()
+    claude_root = root / "claude"
+    codex_root = root / "codex"
+    pi_root = root / "pi"
+
+    claude_parent = "11111111-aaaa-4aaa-8aaa-111111111111"
+    claude_other_dir = "11111111-bbbb-4bbb-8bbb-111111111111"
+    codex_parent = "22222222-aaaa-4aaa-8aaa-222222222221"
+    codex_child = "22222222-aaaa-4aaa-8aaa-222222222222"
+    codex_root_listed = "22222222-bbbb-4bbb-8bbb-222222222221"
+    codex_mid_unlisted = "22222222-bbbb-4bbb-8bbb-222222222222"
+    codex_grandchild = "22222222-bbbb-4bbb-8bbb-222222222223"
+    codex_open = "22222222-cccc-4ccc-8ccc-222222222221"
+    pi_parent = "33333333-aaaa-4aaa-8aaa-333333333331"
+    pi_child = "33333333-aaaa-4aaa-8aaa-333333333332"
+
+    # Claude subagent in a differently named directory (so Slugline opens it, Python must catch parent).
+    _jsonl(
+        claude_root / "proj" / claude_other_dir / "subagents/agent-deadbeef.jsonl",
+        {
+            "type": "assistant",
+            "agentId": "deadbeef",
+            "sessionId": claude_parent,
+            "isSidechain": True,
+            "cwd": CWD,
+            "timestamp": "2026-07-01T22:01:00Z",
+            "message": {"id": "m-csub", "usage": {"input_tokens": 11}},
+        },
+    )
+    # Codex direct parent listed + child.
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-00-00-{codex_parent}.jsonl",
+        *_codex_rows(codex_parent, 20),
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-01-00-{codex_child}.jsonl",
+        *_codex_rows(
+            codex_child, 21, parent_id=codex_parent, root_id=codex_parent, via_thread_spawn=True
+        ),
+    )
+    # Codex grandchild with listed root and unlisted intermediate parent (intermediate absent from read).
+    _jsonl(
+        codex_root
+        / "sessions/2026/07/01"
+        / f"rollout-2026-07-01T22-02-00-{codex_grandchild}.jsonl",
+        *_codex_rows(codex_grandchild, 22, parent_id=codex_mid_unlisted, root_id=codex_root_listed),
+    )
+    # Codex open control session.
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-03-00-{codex_open}.jsonl",
+        *_codex_rows(codex_open, 23),
+    )
+    # Pi listed parent + direct subagent.
+    _jsonl(
+        pi_root / "proj" / f"2026-07-01T22-00-00.000Z_{pi_parent}.jsonl",
+        *_pi_rows(pi_parent, 30),
+    )
+    _jsonl(
+        pi_root / "proj/subagents" / f"2026-07-01T22-01-00.000Z_{pi_child}.jsonl",
+        *_pi_rows(pi_child, 31, parent_id=pi_parent),
+    )
+
+    args = (
+        "--source",
+        "claude",
+        "exclusive",
+        str(claude_root),
+        "--source",
+        "codex",
+        "exclusive",
+        str(codex_root),
+        "--source",
+        "pi",
+        "exclusive",
+        str(pi_root),
+        *DAY_ARGS,
+    )
+
+    # Control: without exclusion list, all subagents appear with their parent_session_id.
+    code_ctl, doc_ctl, _out_ctl, err_ctl = _daily(capsys, *args)
+    assert (code_ctl, err_ctl, doc_ctl["complete"], doc_ctl["day_complete"]) == (0, "", True, True)
+    ctl_parents = {
+        (r["harness"], r["session_id"]): r["parent_session_id"] for r in doc_ctl["increments"]
+    }
+    assert ctl_parents == {
+        ("claude", "deadbeef"): claude_parent,
+        ("codex", codex_parent): None,
+        ("codex", codex_child): codex_parent,
+        ("codex", codex_grandchild): codex_mid_unlisted,
+        ("codex", codex_open): None,
+        ("pi", pi_parent): None,
+        ("pi", pi_child): pi_parent,
+    }
+
+    # With exclusion list (using uppercase IDs to verify case-insensitive matching).
+    world.exclude(
+        tmp_path,
+        sessions=[
+            ("claude-code", claude_parent.upper()),
+            ("codex", codex_parent.upper()),
+            ("codex", codex_root_listed.upper()),
+            ("pi", pi_parent.upper()),
+        ],
+    )
+    code, doc, out, err = _daily(capsys, *args)
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert [r["session_id"] for r in doc["increments"]] == [codex_open]
+    assert [r["session_id"] for r in doc["observations"]] == [codex_open]
+    assert [row["excluded_sessions"] for row in doc["coverage"]] == [1, 3, 2]
+    assert doc["excluded_sessions"] == 6
+    for secret in (
+        claude_parent,
+        claude_parent.upper(),
+        codex_parent,
+        codex_parent.upper(),
+        codex_root_listed,
+        codex_root_listed.upper(),
+        pi_parent,
+        pi_parent.upper(),
+    ):
+        assert secret not in out
+        assert secret not in err
+
+
+def test_subagent_exclusions_via_exclude_id_flag_and_case_insensitive(tmp_path, capsys):
+    root = tmp_path.resolve()
+    codex_root = root / "codex"
+    codex_parent = "55555555-aaaa-4aaa-8aaa-555555555551"
+    codex_child = "55555555-aaaa-4aaa-8aaa-555555555552"
+    codex_open = "55555555-aaaa-4aaa-8aaa-555555555553"
+
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-01-00-{codex_child}.jsonl",
+        *_codex_rows(codex_child, 10, parent_id=codex_parent),
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-02-00-{codex_open}.jsonl",
+        *_codex_rows(codex_open, 12),
+    )
+    base_args = ("--source", "codex", "exclusive", str(codex_root), *DAY_ARGS)
+
+    # Control without --exclude-id.
+    code_ctl, doc_ctl, _out_ctl, err_ctl = _daily(capsys, *base_args)
+    assert (code_ctl, err_ctl) == (0, "")
+    assert {r["session_id"] for r in doc_ctl["increments"]} == {codex_child, codex_open}
+
+    # Exclude parent via --exclude-id in uppercase.
+    code, doc, _out, err = _daily(capsys, *base_args, "--exclude-id", "codex", codex_parent.upper())
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert [r["session_id"] for r in doc["increments"]] == [codex_open]
+    assert [r["session_id"] for r in doc["observations"]] == [codex_open]
+    assert doc["excluded_sessions"] == 1
+    assert doc["coverage"][0]["excluded_sessions"] == 1
+    assert codex_parent not in json.dumps(doc["increments"])
+    assert codex_parent not in json.dumps(doc["observations"])
+    assert codex_parent not in err
+    assert codex_parent.upper() not in err
+
+
+def test_pi_chain_of_two_codex_without_root_broken_chain_and_cycle(tmp_path, capsys):
+    root = tmp_path.resolve()
+    pi_root = root / "pi"
+    codex_root = root / "codex"
+
+    pi_root_id = "66666666-1111-4111-8111-666666666661"
+    pi_mid_id = "66666666-1111-4111-8111-666666666662"
+    pi_leaf_id = "66666666-1111-4111-8111-666666666663"
+    pi_cyc_a = "66666666-2222-4222-8222-666666666661"
+    pi_cyc_b = "66666666-2222-4222-8222-666666666662"
+    codex_root_id = "77777777-1111-4111-8111-777777777771"
+    codex_mid_id = "77777777-1111-4111-8111-777777777772"
+    codex_leaf_id = "77777777-1111-4111-8111-777777777773"
+    codex_missing_mid = "77777777-2222-4222-8222-777777777771"
+    codex_orphan = "77777777-2222-4222-8222-777777777772"
+    codex_cyc_a = "77777777-3333-4333-8333-777777777771"
+    codex_cyc_b = "77777777-3333-4333-8333-777777777772"
+
+    _jsonl(
+        pi_root / "proj" / f"2026-07-01T10-00-00.000Z_{pi_root_id}.jsonl",
+        *_pi_rows(pi_root_id, 1),
+    )
+    _jsonl(
+        pi_root / "proj/subagents" / f"2026-07-01T10-05-00.000Z_{pi_mid_id}.jsonl",
+        *_pi_rows(
+            pi_mid_id,
+            2,
+            parent_id=pi_root_id,
+            timestamp="2026-07-01T10:05:00Z",
+            timestamp_ms=1782900300000,
+        ),
+    )
+    _jsonl(
+        pi_root / "proj/subagents" / f"2026-07-01T22-05-00.000Z_{pi_leaf_id}.jsonl",
+        *_pi_rows(pi_leaf_id, 3, parent_id=pi_mid_id.upper()),
+    )
+    _jsonl(
+        pi_root / "proj/subagents" / f"2026-07-01T22-06-00.000Z_{pi_cyc_a}.jsonl",
+        *_pi_rows(pi_cyc_a, 4, parent_id=pi_cyc_b),
+    )
+    _jsonl(
+        pi_root / "proj/subagents" / f"2026-07-01T22-07-00.000Z_{pi_cyc_b}.jsonl",
+        *_pi_rows(pi_cyc_b, 5, parent_id=pi_cyc_a),
+    )
+
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-01-00-{codex_mid_id}.jsonl",
+        *_codex_rows(codex_mid_id, 6, parent_id=codex_root_id),
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-02-00-{codex_leaf_id}.jsonl",
+        *_codex_rows(codex_leaf_id, 7, parent_id=codex_mid_id),
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-03-00-{codex_orphan}.jsonl",
+        *_codex_rows(codex_orphan, 8, parent_id=codex_missing_mid),
+    )
+    # Cycle attached to excluded root: codex_cyc_a <-> codex_cyc_b, with codex_cyc_b.root_session = codex_root_id.
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-04-00-{codex_cyc_a}.jsonl",
+        *_codex_rows(codex_cyc_a, 9, parent_id=codex_cyc_b),
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-05-00-{codex_cyc_b}.jsonl",
+        *_codex_rows(codex_cyc_b, 10, parent_id=codex_cyc_a, root_id=codex_root_id),
+    )
+
+    args = (
+        "--source",
+        "pi",
+        "exclusive",
+        str(pi_root),
+        "--source",
+        "codex",
+        "exclusive",
+        str(codex_root),
+        *DAY_ARGS,
+    )
+
+    # Control: without exclusion list, all asked-day sessions appear.
+    code_ctl, doc_ctl, _out_ctl, err_ctl = _daily(capsys, *args)
+    assert (code_ctl, err_ctl, doc_ctl["complete"], doc_ctl["day_complete"]) == (0, "", True, True)
+    assert {r["session_id"] for r in doc_ctl["increments"]} == {
+        pi_root_id,
+        pi_leaf_id,
+        pi_cyc_a,
+        pi_cyc_b,
+        codex_mid_id,
+        codex_leaf_id,
+        codex_orphan,
+        codex_cyc_a,
+        codex_cyc_b,
+    }
+
+    # Exclude pi_root_id and codex_root_id: chains and excluded-root cycle caught; unexcluded cycle and orphan kept.
+    world.exclude(
+        tmp_path,
+        sessions=[("pi", pi_root_id), ("codex", codex_root_id)],
+    )
+    code, doc, out, err = _daily(capsys, *args)
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert {r["session_id"] for r in doc["increments"]} == {pi_cyc_a, pi_cyc_b, codex_orphan}
+    assert {r["session_id"] for r in doc["observations"]} == {codex_orphan}
+    # pi: pi_root_id + pi_mid_id + pi_leaf_id (3); codex: mid + leaf + cyc_a + cyc_b (4)
+    assert [row["excluded_sessions"] for row in doc["coverage"]] == [3, 4]
+    assert doc["excluded_sessions"] == 7
+    for secret in (pi_root_id, codex_root_id):
+        assert secret not in out
+        assert secret not in err
+
+
+def test_folder_and_path_excluded_parent_skips_cross_dir_subagent_and_suppresses_diagnostics(
+    tmp_path, capsys
+):
+    root = tmp_path.resolve()
+    codex_root = root / "codex"
+    pi_root = root / "pi"
+
+    codex_parent = "88888888-1111-4111-8111-888888888881"
+    codex_child = "88888888-1111-4111-8111-888888888882"
+    codex_open = "88888888-1111-4111-8111-888888888883"
+    pi_parent = "88888888-2222-4222-8222-888888888881"
+    pi_child = "88888888-2222-4222-8222-888888888882"
+
+    # Codex parent in 2026/07/01 folder; child in 2026/07/02 folder AND child also has an invalid_usage line.
+    day1_dir = codex_root / "sessions/2026/07/01"
+    _jsonl(
+        day1_dir / f"rollout-2026-07-01T21-00-00-{codex_parent}.jsonl",
+        *_codex_rows(codex_parent, 10),
+    )
+    child_file = _jsonl(
+        codex_root / "sessions/2026/07/02" / f"rollout-2026-07-02T01-00-00-{codex_child}.jsonl",
+        *_codex_rows(codex_child, 15, parent_id=codex_parent),
+        {
+            "type": "event_msg",
+            "timestamp": "2026-07-02T01:05:00Z",
+            "payload": {"type": "token_count", "info": {}},
+        },
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/02" / f"rollout-2026-07-02T02-00-00-{codex_open}.jsonl",
+        *_codex_rows(codex_open, 20),
+    )
+    # Pi parent excluded by exact file path; child in subagents/.
+    pi_parent_file = _jsonl(
+        pi_root / "proj" / f"2026-07-01T22-00-00.000Z_{pi_parent}.jsonl",
+        *_pi_rows(pi_parent, 30),
+    )
+    _jsonl(
+        pi_root / "proj/subagents" / f"2026-07-01T22-01-00.000Z_{pi_child}.jsonl",
+        *_pi_rows(pi_child, 35, parent_id=pi_parent),
+    )
+
+    args = (
+        "--source",
+        "codex",
+        "exclusive",
+        str(codex_root),
+        "--source",
+        "pi",
+        "exclusive",
+        str(pi_root),
+        *DAY_ARGS,
+    )
+
+    # Control: without exclusion list, both children appear and child_file's invalid_usage makes day_complete False.
+    code_ctl, doc_ctl, _out_ctl, err_ctl = _daily(capsys, *args)
+    assert (code_ctl, err_ctl, doc_ctl["complete"], doc_ctl["day_complete"]) == (
+        1,
+        "",
+        False,
+        False,
+    )
+    assert {r["session_id"] for r in doc_ctl["increments"]} >= {codex_child, codex_open, pi_child}
+    assert any(
+        d["code"] == "invalid_usage" and d["source"] == str(child_file)
+        for d in doc_ctl["coverage"][0]["diagnostics"]
+    )
+
+    # Exclude Codex day1_dir (folder) and Pi parent file (path): both children skipped, child diagnostic suppressed.
+    world.exclude(tmp_path, folders=[day1_dir, pi_parent_file])
+    code, doc, out, err = _daily(capsys, *args)
+    assert (code, err, doc["complete"], doc["day_complete"], doc["undated_gaps"]) == (
+        0,
+        "",
+        True,
+        True,
+        0,
+    )
+    assert [r["session_id"] for r in doc["increments"]] == [codex_open]
+    assert [row["diagnostics"] for row in doc["coverage"]] == [[], []]
+    assert [row["excluded_sessions"] for row in doc["coverage"]] == [2, 2]
+    assert doc["excluded_sessions"] == 4
+    for secret in (codex_parent, codex_child, str(child_file), pi_parent, str(pi_parent_file)):
+        assert secret not in out
+        assert secret not in err
+
+
+def test_cross_agent_id_and_short_exclude_id_do_not_falsely_drop_other_harness(tmp_path, capsys):
+    root = tmp_path.resolve() / "projmarker"
+    codex_root = root / "codex"
+    pi_root = root / "pi"
+
+    shared_parent = "99999999-1111-4111-8111-999999999991"
+    codex_child = "99999999-1111-4111-8111-999999999992"
+    pi_child = "99999999-2222-4222-8222-999999999992"
+
+    _jsonl(
+        codex_root / "sessions/2026/07/01" / f"rollout-2026-07-01T22-01-00-{codex_child}.jsonl",
+        *_codex_rows(codex_child, 10, parent_id=shared_parent),
+    )
+    _jsonl(
+        pi_root / "proj/subagents" / f"2026-07-01T22-01-00.000Z_{pi_child}.jsonl",
+        *_pi_rows(pi_child, 20, parent_id=shared_parent),
+    )
+
+    args = (
+        "--source",
+        "codex",
+        "exclusive",
+        str(codex_root),
+        "--source",
+        "pi",
+        "exclusive",
+        str(pi_root),
+        *DAY_ARGS,
+    )
+
+    # Excluding codex:shared_parent drops codex_child but keeps pi_child (different harness).
+    world.exclude(tmp_path, sessions=[("codex", shared_parent)])
+    code, doc, _out, err = _daily(capsys, *args)
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert [(r["harness"], r["session_id"]) for r in doc["increments"]] == [("pi", pi_child)]
+    assert [row["excluded_sessions"] for row in doc["coverage"]] == [1, 0]
+
+    # An --exclude-id matching a path ancestor ("projmarker") does not drop facts in Python via path_only.
+    world.exclude(tmp_path)
+    code2, doc2, _out2, err2 = _daily(capsys, *args, "--exclude-id", "codex", "projmarker")
+    assert (code2, err2, doc2["complete"], doc2["day_complete"]) == (0, "", True, True)
+    assert {(r["harness"], r["session_id"]) for r in doc2["increments"]} == {
+        ("codex", codex_child),
+        ("pi", pi_child),
+    }
+
+
+def test_re_review_regressions_derived_redaction_unreadable_sibling_folder_and_claude_subagent_path(
+    tmp_path, capsys, monkeypatch
+):
+    root = tmp_path.resolve()
+    codex_root = root / "codex"
+    claude_root = root / "claude"
+
+    # 1. Unreadable excluded folder + readable excluded folder in the same Codex source:
+    #    readable folder's parent still seeds subagent exclusion, AND parent copy in archived_sessions is also dropped.
+    codex_parent = "abababab-1111-4111-8111-abababababa1"
+    codex_child = "abababab-1111-4111-8111-abababababa2"
+    codex_open = "abababab-1111-4111-8111-abababababa3"
+    unreadable_dir = codex_root / "sessions/2026/06/30"
+    unreadable_dir.mkdir(parents=True)
+    readable_dir = codex_root / "sessions/2026/07/01"
+    _jsonl(
+        readable_dir / f"rollout-2026-07-01T21-00-00-{codex_parent}.jsonl",
+        *_codex_rows(codex_parent, 10),
+    )
+    _jsonl(
+        codex_root / "archived_sessions" / f"rollout-2026-07-01T22-01-00-{codex_parent}.jsonl",
+        *_codex_rows(codex_parent, 10),
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/02" / f"rollout-2026-07-02T01-00-00-{codex_child}.jsonl",
+        *_codex_rows(codex_child, 15, parent_id=codex_parent),
+    )
+    _jsonl(
+        codex_root / "sessions/2026/07/02" / f"rollout-2026-07-02T02-00-00-{codex_open}.jsonl",
+        *_codex_rows(codex_open, 20),
+    )
+
+    # 2. Excluding a single Claude subagent file by path does NOT exclude its parent or sibling subagent.
+    claude_parent = "cdcdcdcd-1111-4111-8111-cdcdcdcdcdc1"
+    sub_one = _jsonl(
+        claude_root / "proj" / claude_parent / "subagents/agent-1111.jsonl",
+        {
+            "type": "assistant",
+            "agentId": "1111",
+            "sessionId": claude_parent,
+            "isSidechain": True,
+            "cwd": CWD,
+            "timestamp": "2026-07-01T22:01:00Z",
+            "message": {"id": "m-s1", "usage": {"input_tokens": 5}},
+        },
+    )
+    _jsonl(
+        claude_root / "proj" / claude_parent / "subagents/agent-2222.jsonl",
+        {
+            "type": "assistant",
+            "agentId": "2222",
+            "sessionId": claude_parent,
+            "isSidechain": True,
+            "cwd": CWD,
+            "timestamp": "2026-07-01T22:02:00Z",
+            "message": {"id": "m-s2", "usage": {"input_tokens": 6}},
+        },
+    )
+
+    world.exclude(tmp_path, folders=[unreadable_dir, readable_dir, sub_one])
+    unreadable_dir.chmod(0o000)
+    try:
+        code, doc, out, err = _daily(
+            capsys,
+            "--source",
+            "codex",
+            "exclusive",
+            str(codex_root),
+            "--source",
+            "claude",
+            "exclusive",
+            str(claude_root),
+            *DAY_ARGS,
+        )
+    finally:
+        unreadable_dir.chmod(0o700)
+
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert doc["excluded_sessions"] is None
+    assert doc["coverage"][0]["excluded_sessions"] is None
+    assert {(r["harness"], r["session_id"]) for r in doc["increments"]} == {
+        ("codex", codex_open),
+        ("claude", "2222"),
+    }
+    assert codex_parent not in out
+    assert codex_child not in out
+
+    # 3. Cross-agent derived fork (pi excluded -> claude derived fork) still redacts Claude diagnostics.
+    pi_secret = "efefefef-1111-4111-8111-efefefefefe1"
+    claude_fork = "efefefef-2222-4222-8222-efefefefefe2"
+    fork_link = claude_root / "proj" / f"link-{claude_fork}.jsonl"
+    reg = {
+        **registry.empty_registry(),
+        "threads": [
+            {
+                "sessionId": claude_fork,
+                "source": "claude-code",
+                "file": str(claude_root / "proj" / f"{claude_fork}.jsonl"),
+                "lineage": {
+                    "source": {"agent": "pi", "nativeId": pi_secret},
+                    "target": {"agent": "claude-code", "nativeId": claude_fork},
+                },
+            }
+        ],
+    }
+    paths.default_registry().parent.mkdir(parents=True, exist_ok=True)
+    paths.default_registry().write_text(json.dumps(reg), encoding="utf-8")
+    world.exclude(tmp_path, sessions=[("pi", pi_secret)])
+
+    real_read = daily_cli.read_usage
+
+    def with_derived_diag(batch, *, exclude_file=None):
+        result = real_read(batch, exclude_file=exclude_file)
+        first = result.coverage[0]
+        extra = UsageDiagnostic(UsageCode.UNSAFE_PATH, fork_link, None, None)
+        patched = UsageCoverage(first.agent, first.root, False, (*first.diagnostics, extra))
+        return UsageRead(result.facts, (patched, *result.coverage[1:]), False)
+
+    monkeypatch.setattr(daily_cli, "read_usage", with_derived_diag)
+    code_d, doc_d, out_d, err_d = _daily(
+        capsys, "--source", "claude", "exclusive", str(claude_root), *DAY_ARGS
+    )
+    assert (code_d, err_d, doc_d["complete"]) == (1, "", False)
+    assert doc_d["coverage"][0]["diagnostics"] == [
+        {
+            "code": "unsafe_path",
+            "source": None,
+            "record_line": None,
+            "record_timestamp_ms": None,
+        }
+    ]
+    assert claude_fork not in out_d
+    assert pi_secret not in out_d

@@ -119,16 +119,28 @@ the transcripts `rl session archive` moved out of the agents' own stores.
 With an [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) in use,
 `rl usage daily` skips every listed session (including forks Ringleader made, moved archives, and
 files named after another ID) without opening them, counts everything else, and reports how many
-distinct sessions were left out in `excluded_sessions` (overall and per source in `coverage`). A
-skipped session does not make `complete` false, and no path or ID from the configured list appears
-in stdout, stderr, or diagnostics. If a listed folder cannot be listed to count the sessions inside
+distinct sessions were left out in `excluded_sessions` (overall and per source in `coverage`).
+Subagents of any excluded session (from the exclusion list or `--exclude-id`, including parents
+inside an excluded folder) are also skipped via their recorded `parent` or `root_session` — and,
+where no root is recorded (Pi always, Codex sometimes), by following parent links through the other
+facts in the same read (stopping safely on cycles). Where a chain cannot be followed because an
+intermediate session is absent or emitted no usage facts in the read and no root is recorded, the
+fact is kept; likewise, an opened subagent or misnamed file that emits zero facts and only
+diagnostics cannot be attributed to an excluded session. Each distinct skipped subagent session with
+its own native ID counts once in `excluded_sessions` (while a Claude `<uuid>/subagents/` folder
+skipped unopened by Slugline counts with its parent session). Skipped sessions and skipped subagents
+do not make `complete` or `day_complete` false, their diagnostics are suppressed when all of the
+file's facts are excluded, and no path or ID from the configured list appears in stdout, stderr, or
+diagnostics. If a listed folder cannot be listed to count the sessions inside
 it, `excluded_sessions` is `null` for that source and in the total while `complete` stays unchanged.
 An unreadable or malformed exclusion list still stops the command before any store is opened.
-Because Slugline matches only file names and paths, a Codex child thread and a fork made in the
-agent need their own entries on the list. Likewise, if a listed session's rows live in a file named
-after another ID (and not recorded in Ringleader's registry), Slugline still opens that file;
-`rl usage daily` drops those facts from the output, counts the session once in `excluded_sessions`,
-and warns on stderr (without naming the ID or path) so you can list its path too.
+Because Slugline matches only file names and paths, a Codex child thread, a Pi subagent, and a fork
+made in the agent need their own entries on the list if Slugline should not open their files at all.
+Likewise, if a listed session's rows live in a file named after another ID (and not recorded in
+Ringleader's registry), Slugline still opens that file; `rl usage daily` drops those facts from the
+output, counts the session once in `excluded_sessions`, and warns on stderr (without naming the ID or
+path) so you can list its path too (this warning is not emitted for subagents skipped via an
+excluded parent or root).
 
 Use `rl usage daily` to retrieve native usage observations as versioned JSON, without the
 aggregation and pricing in `rl usage local`. For example, with verified synthetic stores:
@@ -179,8 +191,18 @@ folder metadata. Without a filter those facts are included.
 Exit `0` means the reader reports complete coverage for the requested supported scope; an
 empty match can still have exit `0`. Exit `1` returns JSON with incomplete coverage or a whole-root
 admission refusal (even if it contains no facts), or prints an error on stderr with no JSON when the
-exclusion list cannot be used or is rejected. Always check `complete` and `coverage` before using
-the results.
+exclusion list cannot be used or is rejected. Because `complete` covers each store's whole history,
+one old gap makes `complete` false and exits `1` for every day; use `day_complete` and
+`undated_gaps` together (at top level and per `coverage` row) to tell whether the asked day was read
+cleanly. `day_complete` is `false` only when a reading gap falls on the asked day (by `record_timestamp_ms`
+in the call's time zone) or a declared source as a whole was not read (refused, unsupported, or an
+unreadable or missing root or top-level store folder); undated gaps in single files, subdirectories,
+or records stay in `undated_gaps` without turning `day_complete` false, so a consumer must inspect
+both. Missing usage
+figures written by an agent (`missing_usage`) are not reading gaps and leave `day_complete` true;
+they are counted in `day_missing_usage` (for the asked day) and `undated_missing_usage` (when
+undated). Each fact also carries `parent_session_id` (the direct parent for Codex and Pi, the top
+session for Claude, and `null` for Antigravity, forks, resumes, and top-level sessions).
 Exit `2` means invalid arguments, with no JSON. See the [schema and interpretation
 notes](../tech/usage.md#daily-export-json-v1) before using facts as input to another tool.
 

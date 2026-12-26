@@ -12,6 +12,7 @@ from ringleader.usage import daily_cli
 from slugline import Agent, SessionKey
 from slugline.usage import (
     UsageAdmission,
+    UsageCode,
     UsageCounts,
     UsageFact,
     UsageField,
@@ -120,10 +121,16 @@ def test_real_cli_preserves_native_rows(tmp_path):
         "Europe/Berlin",
     )
     assert daily["complete"] is True
-    assert [(row["harness"], row["complete"]) for row in daily["coverage"]] == [
-        ("claude", True),
-        ("codex", True),
-        ("pi", True),
+    assert daily["day_complete"] is True
+    assert daily["undated_gaps"] == 0
+    assert daily["day_missing_usage"] == 0
+    assert daily["undated_missing_usage"] == 0
+    assert [
+        (row["harness"], row["complete"], row["day_complete"]) for row in daily["coverage"]
+    ] == [
+        ("claude", True, True),
+        ("codex", True, True),
+        ("pi", True, True),
     ]
     assert [
         (row["harness"], row["session_id"], row["tokens"]["input_tokens"])
@@ -202,10 +209,15 @@ def test_mixed_batch_passed_once_to_native_reader(tmp_path, monkeypatch, capsys)
     assert document == json.loads(capsys.readouterr().out)
     assert (
         document["complete"],
+        document["day_complete"],
+        document["undated_gaps"],
         document["increments"],
         document["observations"],
         document["unallocated"],
-    ) == (False, [], [], [])
+    ) == (False, False, 0, [], [], [])
+    assert [(row["day_complete"], row["undated_gaps"]) for row in document["coverage"]] == [
+        (False, 0)
+    ] * 4
     assert [row["diagnostics"][0]["code"] for row in document["coverage"]] == [
         "conflicting_admission",
         "conflicting_admission",
@@ -271,10 +283,38 @@ def test_cli_retains_diagnostic_location_and_unsupported_source(tmp_path):
     )
     assert [row["diagnostics"] for row in result["coverage"]] == [
         [
-            {"code": "malformed_record", "source": str(malformed), "record_line": 1},
-            {"code": "missing_session_id", "source": str(malformed), "record_line": None},
+            {
+                "code": "malformed_record",
+                "source": str(malformed),
+                "record_line": 1,
+                "record_timestamp_ms": None,
+            },
+            {
+                "code": "missing_session_id",
+                "source": str(malformed),
+                "record_line": None,
+                "record_timestamp_ms": None,
+            },
         ],
-        [{"code": "unsupported_harness", "source": None, "record_line": None}],
+        [
+            {
+                "code": "unsupported_harness",
+                "source": None,
+                "record_line": None,
+                "record_timestamp_ms": None,
+            }
+        ],
+    ]
+    assert result["complete"] is False
+    assert result["day_complete"] is False
+    assert result["undated_gaps"] == 2
+    assert result["day_missing_usage"] == 0
+    assert result["undated_missing_usage"] == 0
+    assert [
+        (row["harness"], row["day_complete"], row["undated_gaps"]) for row in result["coverage"]
+    ] == [
+        ("claude", True, 2),
+        ("droid", False, 0),
     ]
 
 
@@ -469,3 +509,462 @@ def test_daily_export_keeps_codex_call_without_total_token_usage(tmp_path):
         (row["tokens"]["input_tokens"], row["tokens"]["output_tokens"])
         for row in daily["increments"]
     ] == [(300, 50), (400, 60)]
+
+
+def _ms(iso: str) -> int:
+    return int(datetime.fromisoformat(iso).timestamp() * 1000)
+
+
+def test_day_complete_old_gap_on_day_gap_and_non_utc_midnight(tmp_path):
+    root = tmp_path.resolve() / "claude"
+    sid = "11111111-1111-4111-8111-111111111111"
+    transcript = root / "project" / f"{sid}.jsonl"
+    # 2026-07-01T21:59:59Z is 2026-07-01 23:59:59+02:00 (July 1 in Europe/Berlin).
+    # 2026-07-01T22:00:00Z is 2026-07-02 00:00:00+02:00 (July 2 in Europe/Berlin).
+    _jsonl(
+        transcript,
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "timestamp": "2026-06-15T12:00:00Z",
+            "message": {"id": "old-bad", "usage": "not-an-object"},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "timestamp": "2026-07-01T21:59:59Z",
+            "message": {"id": "before-midnight-bad", "usage": "not-an-object"},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "timestamp": "2026-07-02T10:00:00Z",
+            "message": {"id": "ok-day2", "usage": {"input_tokens": 10}},
+        },
+    )
+    src = ("--source", "claude", "exclusive", str(root))
+
+    # Asking for 2026-07-02: both gaps landed before Berlin midnight -> day_complete True!
+    day2 = _json(_run(*src, "--day", "2026-07-02", "--zone", "Europe/Berlin"), 1)
+    assert day2["complete"] is False
+    assert day2["day_complete"] is True
+    assert day2["undated_gaps"] == 0
+    assert day2["day_missing_usage"] == 0
+    assert day2["undated_missing_usage"] == 0
+    assert day2["coverage"][0]["day_complete"] is True
+    assert day2["coverage"][0]["undated_gaps"] == 0
+    assert [d["record_timestamp_ms"] for d in day2["coverage"][0]["diagnostics"]] == [
+        _ms("2026-06-15T12:00:00+00:00"),
+        _ms("2026-07-01T21:59:59+00:00"),
+    ]
+
+    # Asking for 2026-07-01 in Berlin: 21:59:59Z lands on July 1 -> day_complete False.
+    day1 = _json(_run(*src, "--day", "2026-07-01", "--zone", "Europe/Berlin"), 1)
+    assert day1["complete"] is False
+    assert day1["day_complete"] is False
+    assert day1["undated_gaps"] == 0
+    assert day1["coverage"][0]["day_complete"] is False
+
+    # Replace with a single gap at 2026-07-01T22:00:00Z (midnight in Berlin = July 2, still July 1 in UTC).
+    _jsonl(
+        transcript,
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "timestamp": "2026-07-01T22:00:00Z",
+            "message": {"id": "at-berlin-midnight-bad", "usage": "not-an-object"},
+        },
+    )
+    berlin_day2 = _json(_run(*src, "--day", "2026-07-02", "--zone", "Europe/Berlin"), 1)
+    berlin_day1 = _json(_run(*src, "--day", "2026-07-01", "--zone", "Europe/Berlin"), 1)
+    utc_day2 = _json(_run(*src, "--day", "2026-07-02", "--zone", "UTC"), 1)
+    utc_day1 = _json(_run(*src, "--day", "2026-07-01", "--zone", "UTC"), 1)
+    assert (berlin_day2["day_complete"], berlin_day2["coverage"][0]["day_complete"]) == (
+        False,
+        False,
+    )
+    assert (berlin_day1["day_complete"], berlin_day1["coverage"][0]["day_complete"]) == (True, True)
+    assert (utc_day2["day_complete"], utc_day2["coverage"][0]["day_complete"]) == (True, True)
+    assert (utc_day1["day_complete"], utc_day1["coverage"][0]["day_complete"]) == (False, False)
+
+
+def test_undated_gap_keeps_day_complete_and_counts_undated_gaps(tmp_path):
+    root = tmp_path.resolve() / "claude"
+    sid = "11111111-1111-4111-8111-111111111111"
+    transcript = root / "project" / f"{sid}.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text(
+        json.dumps(
+            {
+                "type": "assistant",
+                "sessionId": sid,
+                "timestamp": "2026-07-02T10:00:00Z",
+                "message": {"id": "ok", "usage": {"input_tokens": 3}},
+            }
+        )
+        + "\n{broken\n",
+        encoding="utf-8",
+    )
+    doc = _json(_run("--source", "claude", "exclusive", str(root), *DAY_ARGS), 1)
+    assert doc["complete"] is False
+    assert doc["day_complete"] is True
+    assert doc["undated_gaps"] == 1
+    assert doc["day_missing_usage"] == 0
+    assert doc["undated_missing_usage"] == 0
+    assert doc["coverage"][0]["day_complete"] is True
+    assert doc["coverage"][0]["undated_gaps"] == 1
+    assert doc["coverage"][0]["diagnostics"] == [
+        {
+            "code": "malformed_record",
+            "source": str(transcript),
+            "record_line": 2,
+            "record_timestamp_ms": None,
+        }
+    ]
+
+
+def test_missing_usage_on_day_other_day_and_undated_sums_across_sources(tmp_path):
+    root = tmp_path.resolve()
+    claude_root = root / "claude"
+    pi_root = root / "pi"
+    sid = "11111111-1111-4111-8111-111111111111"
+    pi_sid = "22222222-2222-4222-8222-222222222222"
+    transcript = claude_root / "project" / f"{sid}.jsonl"
+    _jsonl(
+        transcript,
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "timestamp": "2026-07-02T09:00:00Z",
+            "message": {"id": "ok", "usage": {"input_tokens": 5}},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "timestamp": "2026-07-02T10:00:00Z",
+            "message": {"id": "missing-today", "usage": None},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "timestamp": "2026-07-01T10:00:00Z",
+            "message": {"id": "missing-yesterday", "usage": None},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "message": {"id": "missing-undated", "usage": None},
+        },
+    )
+    pi_file = pi_root / "project" / f"2026-07-02T10-00-00.000Z_{pi_sid}.jsonl"
+    pi_file.parent.mkdir(parents=True, exist_ok=True)
+    pi_file.write_text(
+        "".join(
+            json.dumps(r) + "\n"
+            for r in (
+                {"type": "session", "version": 3, "id": pi_sid},
+                {
+                    "type": "message",
+                    "id": "p-miss-day",
+                    "timestamp": "2026-07-02T11:00:00Z",
+                    "message": {"role": "assistant", "usage": None},
+                },
+                {
+                    "type": "message",
+                    "id": "p-miss-undated",
+                    "message": {"role": "assistant", "usage": None},
+                },
+            )
+        )
+        + "{bad json\n",
+        encoding="utf-8",
+    )
+    # Also add an undated malformed line in claude so both sources have non-zero undated_gaps.
+    with transcript.open("a", encoding="utf-8") as stream:
+        stream.write("{broken\n")
+
+    doc = _json(
+        _run(
+            "--source",
+            "claude",
+            "exclusive",
+            str(claude_root),
+            "--source",
+            "pi",
+            "exclusive",
+            str(pi_root),
+            *DAY_ARGS,
+        ),
+        1,
+    )
+    assert doc["complete"] is False
+    assert doc["day_complete"] is True
+    assert doc["undated_gaps"] == 2
+    assert doc["day_missing_usage"] == 2
+    assert doc["undated_missing_usage"] == 2
+    assert [
+        (
+            row["harness"],
+            row["complete"],
+            row["day_complete"],
+            row["undated_gaps"],
+            row["day_missing_usage"],
+            row["undated_missing_usage"],
+        )
+        for row in doc["coverage"]
+    ] == [
+        ("claude", False, True, 1, 1, 1),
+        ("pi", False, True, 1, 1, 1),
+    ]
+    assert [
+        (d["code"], d["record_line"], d["record_timestamp_ms"])
+        for d in doc["coverage"][0]["diagnostics"]
+    ] == [
+        ("missing_usage", 2, _ms("2026-07-02T10:00:00+00:00")),
+        ("missing_usage", 3, _ms("2026-07-01T10:00:00+00:00")),
+        ("missing_usage", 4, None),
+        ("malformed_record", 5, None),
+    ]
+
+
+def test_unreadable_or_missing_root_and_empty_store_roots_mark_day_incomplete(tmp_path):
+    root = tmp_path.resolve()
+    missing_claude = root / "missing-claude"
+    unreadable_pi = root / "unreadable-pi"
+    unreadable_pi.mkdir()
+    empty_codex = root / "empty-codex"
+    empty_codex.mkdir()
+    empty_agy = root / "empty-agy"
+    empty_agy.mkdir()
+    codex_bad_archive = root / "codex-bad-archive"
+    (codex_bad_archive / "sessions").mkdir(parents=True)
+    bad_archive = codex_bad_archive / "archived_sessions"
+    bad_archive.mkdir()
+    claude_bad_subdir = root / "claude-bad-subdir"
+    bad_proj = claude_bad_subdir / "proj"
+    bad_proj.mkdir(parents=True)
+
+    unreadable_pi.chmod(0o000)
+    bad_archive.chmod(0o000)
+    bad_proj.chmod(0o000)
+    try:
+        doc = _json(
+            _run(
+                "--source",
+                "claude",
+                "exclusive",
+                str(missing_claude),
+                "--source",
+                "pi",
+                "exclusive",
+                str(unreadable_pi),
+                "--source",
+                "codex",
+                "exclusive",
+                str(empty_codex),
+                "--source",
+                "antigravity",
+                "exclusive",
+                str(empty_agy),
+                "--source",
+                "codex",
+                "exclusive",
+                str(codex_bad_archive),
+                "--source",
+                "claude",
+                "exclusive",
+                str(claude_bad_subdir),
+                *DAY_ARGS,
+            ),
+            1,
+        )
+    finally:
+        unreadable_pi.chmod(0o700)
+        bad_archive.chmod(0o700)
+        bad_proj.chmod(0o700)
+
+    assert doc["complete"] is False
+    assert doc["day_complete"] is False
+    assert doc["undated_gaps"] == 1
+    assert [
+        (
+            row["harness"],
+            row["day_complete"],
+            row["undated_gaps"],
+            [(d["code"], d["source"]) for d in row["diagnostics"]],
+        )
+        for row in doc["coverage"]
+    ] == [
+        ("claude", False, 0, [("source_unavailable", str(missing_claude))]),
+        ("pi", False, 0, [("source_unavailable", str(unreadable_pi))]),
+        ("codex", False, 0, [("source_unavailable", str(empty_codex / "sessions"))]),
+        ("antigravity", False, 0, [("source_unavailable", str(empty_agy / "brain"))]),
+        ("codex", False, 0, [("source_unavailable", str(bad_archive))]),
+        ("claude", True, 1, [("source_unavailable", str(bad_proj))]),
+    ]
+
+
+def test_parent_session_id_across_agents_and_forks(tmp_path):
+    root = tmp_path.resolve()
+    claude_parent = "11111111-1111-4111-8111-111111111111"
+    codex_parent = "22222222-2222-4222-8222-222222222222"
+    codex_child = "22222222-2222-4222-8222-222222222223"
+    codex_fork = "22222222-2222-4222-8222-222222222224"
+    pi_parent = "33333333-3333-4333-8333-333333333331"
+    pi_child = "33333333-3333-4333-8333-333333333332"
+    pi_fork = "33333333-3333-4333-8333-333333333333"
+    agy_id = "44444444-4444-4444-8444-444444444444"
+
+    def codex_token_event(ts: str, tokens: int) -> dict:
+        return {
+            "type": "event_msg",
+            "timestamp": ts,
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {"input_tokens": tokens},
+                    "total_token_usage": {"input_tokens": tokens},
+                },
+            },
+        }
+
+    def pi_msg(event_id: str, ts: str, tokens: int) -> dict:
+        return {
+            "type": "message",
+            "id": event_id,
+            "timestamp": ts,
+            "message": {
+                "role": "assistant",
+                "timestamp": _ms(ts.replace("Z", "+00:00")),
+                "usage": {"input": tokens},
+            },
+        }
+
+    _jsonl(
+        root / "claude/proj" / f"{claude_parent}.jsonl",
+        {
+            "type": "assistant",
+            "sessionId": claude_parent,
+            "timestamp": "2026-07-02T10:00:00Z",
+            "message": {"id": "c-main", "usage": {"input_tokens": 10}},
+        },
+    )
+    _jsonl(
+        root / "claude/proj" / claude_parent / "subagents/agent-a1b2c3.jsonl",
+        {
+            "type": "assistant",
+            "agentId": "a1b2c3",
+            "sessionId": claude_parent,
+            "isSidechain": True,
+            "timestamp": "2026-07-02T10:01:00Z",
+            "message": {"id": "c-sub", "usage": {"input_tokens": 20}},
+        },
+    )
+    _jsonl(
+        root / "codex/sessions/2026/07/02" / f"rollout-2026-07-02T10-00-00-{codex_parent}.jsonl",
+        {"type": "session_meta", "payload": {"id": codex_parent}},
+        codex_token_event("2026-07-02T10:00:00Z", 30),
+    )
+    _jsonl(
+        root / "codex/sessions/2026/07/02" / f"rollout-2026-07-02T10-01-00-{codex_child}.jsonl",
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": codex_child,
+                "parent_thread_id": codex_parent,
+                "session_id": codex_parent,
+            },
+        },
+        codex_token_event("2026-07-02T10:01:00Z", 40),
+    )
+    _jsonl(
+        root / "codex/sessions/2026/07/02" / f"rollout-2026-07-02T10-02-00-{codex_fork}.jsonl",
+        {"type": "session_meta", "payload": {"id": codex_fork, "forked_from_id": codex_parent}},
+        codex_token_event("2026-07-02T10:02:00Z", 50),
+    )
+    _jsonl(
+        root / "pi/proj" / f"2026-07-02T10-00-00.000Z_{pi_parent}.jsonl",
+        {"type": "session", "version": 3, "id": pi_parent},
+        pi_msg("p-main", "2026-07-02T10:00:00Z", 60),
+    )
+    _jsonl(
+        root / "pi/proj/subagents" / f"2026-07-02T10-01-00.000Z_{pi_child}.jsonl",
+        {
+            "type": "session",
+            "version": 3,
+            "id": pi_child,
+            "isSubagent": True,
+            "parentSessionId": pi_parent,
+        },
+        pi_msg("p-sub", "2026-07-02T10:01:00Z", 70),
+        {"type": "usage", "id": "p-sub-untimed", "usage": {"output": 7}},
+    )
+    _jsonl(
+        root / "pi/proj" / f"2026-07-02T10-02-00.000Z_{pi_fork}.jsonl",
+        {"type": "session", "version": 3, "id": pi_fork, "parentSession": pi_parent},
+        pi_msg("p-fork", "2026-07-02T10:02:00Z", 80),
+    )
+    _jsonl(
+        root / "antigravity/brain" / agy_id / ".system_generated/logs/transcript_full.jsonl",
+        {
+            "step_index": 0,
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-07-02T10:00:00Z",
+            "input_tokens": 90,
+        },
+    )
+
+    doc = _json(
+        _run(
+            "--source",
+            "claude",
+            "exclusive",
+            str(root / "claude"),
+            "--source",
+            "codex",
+            "exclusive",
+            str(root / "codex"),
+            "--source",
+            "pi",
+            "exclusive",
+            str(root / "pi"),
+            "--source",
+            "antigravity",
+            "exclusive",
+            str(root / "antigravity"),
+            *DAY_ARGS,
+        )
+    )
+    assert doc["complete"] is True
+    assert doc["day_complete"] is True
+    assert {
+        (row["harness"], row["session_id"]): row["parent_session_id"] for row in doc["increments"]
+    } == {
+        ("claude", claude_parent): None,
+        ("claude", "a1b2c3"): claude_parent,
+        ("codex", codex_parent): None,
+        ("codex", codex_child): codex_parent,
+        ("codex", codex_fork): None,
+        ("pi", pi_parent): None,
+        ("pi", pi_child): pi_parent,
+        ("pi", pi_fork): None,
+        ("antigravity", agy_id): None,
+    }
+    assert {row["session_id"]: row["parent_session_id"] for row in doc["observations"]} == {
+        codex_parent: None,
+        codex_child: codex_parent,
+        codex_fork: None,
+    }
+    assert [(row["session_id"], row["parent_session_id"]) for row in doc["unallocated"]] == [
+        (pi_child, pi_parent)
+    ]
+
+
+def test_usage_code_classification_covers_every_slugline_code():
+    whole = daily_cli._WHOLE_SOURCE_CODES
+    gaps = daily_cli._READING_GAP_CODES
+    missing = {UsageCode.MISSING_USAGE}
+    assert whole.isdisjoint(gaps)
+    assert whole.isdisjoint(missing)
+    assert gaps.isdisjoint(missing)
+    assert whole | gaps | missing == set(UsageCode)

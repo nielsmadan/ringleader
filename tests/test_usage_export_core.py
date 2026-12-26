@@ -9,6 +9,7 @@ from ringleader.usage.export_core import (
     UsageFact,
     UsageRead,
     retrieve_day,
+    timestamp_on_day,
 )
 
 
@@ -199,3 +200,31 @@ def test_skipped_coverage_does_not_disappear_when_no_facts_exist():
 def test_naive_clock_is_rejected():
     with pytest.raises(ValueError, match="timezone-aware"):
         retrieve_day(UsageRead([], [], True), now=datetime(2026, 1, 1), zone=UTC)
+
+
+def test_timestamp_on_day_matches_zone_bounds_and_ignores_out_of_range():
+    berlin = ZoneInfo("Europe/Berlin")
+    assert timestamp_on_day(ms("2026-07-01T21:59:59+00:00"), day=date(2026, 7, 1), zone=berlin)
+    assert not timestamp_on_day(ms("2026-07-01T21:59:59+00:00"), day=date(2026, 7, 2), zone=berlin)
+    assert timestamp_on_day(ms("2026-07-01T22:00:00+00:00"), day=date(2026, 7, 2), zone=berlin)
+    assert not timestamp_on_day(ms("2026-07-01T22:00:00+00:00"), day=date(2026, 7, 1), zone=berlin)
+    assert not timestamp_on_day(2**63 - 1, day=date(2026, 7, 2), zone=berlin)
+    assert not timestamp_on_day(-(2**63), day=date(2026, 7, 2), zone=berlin)
+
+
+def test_parent_session_id_preserved_through_retrieve_day():
+    fact = UsageFact(
+        "claude",
+        "agent-1",
+        "incremental",
+        {"input": 5},
+        timestamp_ms=ms("2026-07-01T22:05:00+00:00"),
+        parent_session_id="top-session",
+    )
+    result = retrieve_day(
+        UsageRead([fact], [], True),
+        now=datetime(2026, 7, 2, 12, tzinfo=UTC),
+        zone=ZoneInfo("Europe/Berlin"),
+    )
+    assert result.increments == (fact,)
+    assert result.increments[0].parent_session_id == "top-session"
