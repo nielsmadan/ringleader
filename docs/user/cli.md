@@ -201,8 +201,14 @@ export) plus registry-only parking decisions. File lifecycle verbs (`finish`, `c
 
 #### Transcript search
 
-Off while the [exclusion list](unattended-cleanup.md#commands-that-are-off-while-the-list-has-entries)
-has entries.
+When the [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) has entries,
+transcript search passes the expanded list to slimetrail (requiring slimetrail 0.5.0 or newer; an
+older copy on `PATH` is refused). Listed sessions — along with forks and archived copies ringleader
+knows — are never opened, indexed or returned; the output notes that listed sessions were left out
+without naming any entry, and leaving them out does not mark the search incomplete. After the list
+grows, slimetrail clears newly excluded sessions from its index before answering; if another
+slimetrail process holds the index past its 5 s wait, the command exits 2 and tells you to try
+again.
 
 - **The query** is a case-insensitive literal, or a Rust regex with `--regex`. A query starting
   with `-` goes after `--`.
@@ -537,7 +543,7 @@ Works only on the sessions named in `--sessions FILE` (`-` for stdin). See
 | `rl data export <id>…` | Render a session to markdown. `--out`. With `--json`, print the end of up to 16 transcripts as one JSON document; `--max-chars` sets the cap per transcript. |
 | `rl data tokens` | Run the local usage summary with `--source claude` preselected. Accepts the local summary flags, including additional `--source` values. |
 | `rl data migrate [<old_dir>]` | One-time move of legacy repo-root state into `~/.local/share/ringleader/`. Safe to re-run. |
-| `rl data exclusions` | Show the [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) in use and the text still stored about its sessions, without opening them. `--forget` removes that text. `--check <agent>:<full id>` (optional `--path <transcript>`, `--registry`) asks whether one session is excluded (exits 0 for both answers; callers must refuse if it fails). `--json` |
+| `rl data exclusions` | Show the [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) in use and the text still stored about its sessions, without opening them. `--forget` removes that text from the registry, analysis index, and (when present) slimetrail's search index. `--check <agent>:<full id>` (optional `--path <transcript>`, `--registry`) asks whether one session is excluded (exits 0 for both answers; callers must refuse if it fails). `--json` |
 | `rl data presence install` | Register Ringleader with Hooklinesinker and install status hooks. Shows the binary it will use, why, and each agent's action, then confirms; `--dry-run` stops after that, and with `--json` prints the plan as one document. `--agent` is repeatable and defaults to detected agents. Hooks another Hooklinesinker installed, and config files loadout generates, are left alone. `--yes`, `--dry-run`, `--json` |
 | `rl data presence status` | Report the binary in use and why, the bundled binary, consumer registration, hooks, running-session count, and problems. `--json` |
 | `rl data presence uninstall` | Remove Ringleader's consumer registration. Hooks and the shared binary remain while other consumers are registered; when Ringleader is the last, it says so and names hook files loadout generates. Confirms first. `--yes`, `--json` |

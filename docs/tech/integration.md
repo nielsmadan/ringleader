@@ -264,6 +264,26 @@ builds its argv from the request, parses only its CLI JSON protocol 1 (envelope 
   `index_absent()` held. slimetrail serialises
   concurrent index runs. ringleader only stats the index files (`rl doctor` sizes them) and
   never opens them.
+- **Exclusions:** every store- or index-opening slimetrail command (`search`, detached `index`,
+  and `forget`) builds its argv through one helper (`_argv`) and prepares the call through
+  `_prepare_call`. When `exclusions.current()` has entries, ringleader requires slimetrail 0.5.0
+  or newer (failing closed on older or unreadable versions, including a `PATH` fallback), writes
+  the expanded list (`exclusions.expand_for_tool(exclusions.full_list(excluded=...))`, widening
+  `.jsonl` basenames case-insensitively to companion folders and UUID session refs) atomically with
+  mode `0600` to `state_dir()/slimetrail-exclusions.json` (or a per-call `0600` file when
+  `--registry` is consulted), verifies with `follow_symlinks=False` that the file is a regular
+  `0600` file before spawning, and passes `--exclude-file`. Because detached `slimetrail index`
+  outlives `rl` and reads `--exclude-file` at startup (while slimetrail's own queued refresh
+  serializes parsed exclusions into `search-refresh-queue.json`), pending detached builds are
+  tracked in `state_dir()/slimetrail-exclusions.pending`, and the persistent state file stays in
+  place until a search or `rl data exclusions --forget` runs with no list configured and no pending
+  detached index build. `sessions_excluded` is treated as informational (not partial), its message
+  is replaced with a fixed note so no listed ID or path is printed, other diagnostics and
+  slimetrail error text are redacted against `exclusions.current()` (and `"invalid exclude file"`
+  rejections become a fixed error), exit 2 with `ExclusionsBusy` becomes a "try again" error, and
+  both `slimetrail.parse_search()` and `contentsearch.join()` drop any hit whose ancestor chain or
+  registry record is covered by `exclusions.current()` as a second line of defence.
+  `rl data exclusions --forget` runs `slimetrail forget` when the search index directory exists.
 - **Killing a search:** `KillableRunner` is the runner a caller can stop from another thread.
   `kill()` SIGKILLs the command it is running and every later command returns at once with
   `-SIGKILL`, so a kill that lands before the spawn still stops it. `killed` lets the caller

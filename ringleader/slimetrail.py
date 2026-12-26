@@ -7,26 +7,35 @@ report their size and never opens them.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
+import re
+import secrets
 import shutil
 import signal
 import stat
 import subprocess
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from . import bundled, exclusions, overview, paths, presence
+from . import bundled, exclusions, overview, paths, presence, stateio
 from .agents import SESSION_AGENTS, canonical_agent, display_agent
 from .presence import Runner, RunResult
 
 PROTOCOL = 1
 TIMEOUT_SECONDS = 300
+FORGET_TIMEOUT_SECONDS = 120
 VERSION_TIMEOUT_SECONDS = 10
+MIN_EXCLUSIONS_VERSION = (0, 5, 0)
+_MIN_EXCLUSIONS_LABEL = ".".join(map(str, MIN_EXCLUSIONS_VERSION))
 AGENTS = SESSION_AGENTS
+_SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 _INFORMATIONAL = frozenset(
     {
         "search_coverage",
@@ -34,9 +43,25 @@ _INFORMATIONAL = frozenset(
         "coverage_mismatch",
         "siblings_scope",
         "coverage_rebuild_pending",
+        "sessions_excluded",
     }
 )
 _COMPACT = frozenset({"search_coverage", "coverage_excluded"})
+_SESSIONS_EXCLUDED_MESSAGE = "sessions on the exclusion list were left out"
+_EXCLUSIONS_BUSY = (
+    "excluded sessions could not be removed from the index because another slimetrail "
+    "process is using it"
+)
+_EXCLUSIONS_BUSY_MESSAGE = (
+    "slimetrail is waiting for another slimetrail process to finish before clearing "
+    "excluded sessions from its index — try again in a moment"
+)
+_INDEX_PENDING_GRACE_SECONDS = 30.0
+_PENDING_MAX_BYTES = 4096
+_EXCLUDE_FILE_MODE = 0o600
+_VERSION_CACHE_LIMIT = 16
+_VERSION_LOCK = threading.Lock()
+_VERIFIED_VERSIONS: dict[tuple[str, int, int, int, int], str] = {}
 
 type Archived = Literal["include", "only", "exclude"]
 type CwdScope = Literal["current", "subtree"]
@@ -131,6 +156,25 @@ class SearchOutcome:
     @property
     def compact(self) -> bool:
         return any(d.code in _COMPACT for d in self.diagnostics)
+
+    @property
+    def excluded(self) -> bool:
+        return any(d.code == "sessions_excluded" for d in self.diagnostics)
+
+
+@dataclass(frozen=True)
+class ForgetOutcome:
+    removed: int
+    indexes_removed: int
+    unrecognized_files: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    binary: Path
+    excluded: exclusions.Exclusions
+    exclude_file: Path | None
+    ephemeral: bool = False
 
 
 def _detached(argv: list[str]) -> subprocess.Popen[bytes]:
@@ -244,12 +288,26 @@ def _agent_list(agents: Iterable[str]) -> str:
     return ",".join(display_agent(a) for a in agents)
 
 
-def search_argv(binary: Path, request: SearchRequest) -> list[str]:
-    argv = [
-        str(binary),
-        "search",
-        "--format",
-        "json",
+def _argv(
+    binary: Path | str,
+    subcommand: str,
+    args: Sequence[str],
+    *,
+    exclude_file: Path | None = None,
+) -> list[str]:
+    argv = [str(binary), subcommand, "--format", "json"]
+    if exclude_file is not None:
+        argv += ["--exclude-file", os.path.abspath(exclude_file)]
+    return [*argv, *args]
+
+
+def search_argv(
+    binary: Path | str,
+    request: SearchRequest,
+    *,
+    exclude_file: Path | None = None,
+) -> list[str]:
+    args = [
         "--ignore-case",
         "--scope",
         request.within.scope if request.within else "all",
@@ -266,16 +324,25 @@ def search_argv(binary: Path, request: SearchRequest) -> list[str]:
         _agent_list(request.agents),
     ]
     if request.regex:
-        argv.append("--regex")
+        args.append("--regex")
     if request.days is not None:
-        argv += ["--days", str(request.days)]
+        args += ["--days", str(request.days)]
     if request.within:
-        argv += ["--cwd", request.within.cwd]
-    return [*argv, "--", request.query]
+        args += ["--cwd", request.within.cwd]
+    return _argv(binary, "search", [*args, "--", request.query], exclude_file=exclude_file)
 
 
-def index_argv(binary: Path, agents: Iterable[str]) -> list[str]:
-    return [str(binary), "index", "--format", "json", "--agent", _agent_list(agents)]
+def index_argv(
+    binary: Path | str,
+    agents: Iterable[str],
+    *,
+    exclude_file: Path | None = None,
+) -> list[str]:
+    return _argv(binary, "index", ["--agent", _agent_list(agents)], exclude_file=exclude_file)
+
+
+def forget_argv(binary: Path | str, *, exclude_file: Path) -> list[str]:
+    return _argv(binary, "forget", (), exclude_file=exclude_file)
 
 
 def _text(value: object) -> str | None:
@@ -293,13 +360,29 @@ def _instant(value: object) -> str | None:
     return text
 
 
-def _diagnostic(raw: object) -> Diagnostic | None:
+def _classify_error(text: str) -> str | None:
+    if _EXCLUSIONS_BUSY in text or text == _EXCLUSIONS_BUSY_MESSAGE:
+        return _EXCLUSIONS_BUSY_MESSAGE
+    if "invalid exclude file " in text.casefold():
+        return "slimetrail rejected the exclusion list file"
+    return None
+
+
+def _sanitize_text(text: str, excluded: exclusions.Exclusions | None) -> str:
+    if (classified := _classify_error(text)) is not None:
+        return classified
+    return excluded.redact(text) if excluded else text
+
+
+def _diagnostic(raw: object, excluded: exclusions.Exclusions | None = None) -> Diagnostic | None:
     if not isinstance(raw, dict) or not isinstance(raw.get("code"), str):
         return None
+    code = raw["code"]
+    if code == "sessions_excluded":
+        return Diagnostic(None, code, _SESSIONS_EXCLUDED_MESSAGE)
     agent = _text(raw.get("agent"))
-    return Diagnostic(
-        canonical_agent(agent) if agent else None, raw["code"], str(raw.get("message") or "")
-    )
+    message = _sanitize_text(str(raw.get("message") or ""), excluded)
+    return Diagnostic(canonical_agent(agent) if agent else None, code, message)
 
 
 def _location(value: object) -> int | None:
@@ -345,32 +428,71 @@ def _first_line(text: str) -> str | None:
     return next((line.strip() for line in text.splitlines() if line.strip()), None)
 
 
-def parse_search(
-    result: RunResult, *, limit: int, binary: Path | str | None = None
-) -> SearchOutcome:
-    payload = presence.load_json_object(result.stdout)
+def _command_error(
+    command: str,
+    raw_detail: str,
+    *,
+    binary: Path | str | None,
+    excluded: exclusions.Exclusions | None,
+) -> SlimetrailError:
+    detail = _sanitize_text(raw_detail, excluded)
+    if detail == _EXCLUSIONS_BUSY_MESSAGE:
+        return SlimetrailError(detail)
     where = f" ({binary})" if binary is not None else ""
+    return SlimetrailError(f"slimetrail {command} failed: {detail}{where}")
+
+
+def _error_from_run(
+    command: str,
+    result: RunResult,
+    diagnostics: Sequence[Diagnostic],
+    *,
+    binary: Path | str | None,
+    excluded: exclusions.Exclusions | None,
+) -> SlimetrailError:
+    fatal = next((d.message for d in diagnostics if d.code == "fatal" and d.message), None)
+    raw_detail = fatal or _first_line(result.stderr) or f"exit {result.returncode}"
+    return _command_error(command, raw_detail, binary=binary, excluded=excluded)
+
+
+def _parse_envelope(
+    command: str,
+    result: RunResult,
+    *,
+    binary: Path | str | None,
+    excluded: exclusions.Exclusions | None,
+) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
+    payload = presence.load_json_object(result.stdout)
     if payload is None:
-        detail = _first_line(result.stderr) or f"exit {result.returncode}, no output"
-        raise SlimetrailError(f"slimetrail search failed: {detail}{where}")
-    version = payload.get("version")
-    if type(version) is not int or version != PROTOCOL:
+        raw_detail = _first_line(result.stderr) or f"exit {result.returncode}, no output"
+        raise _command_error(command, raw_detail, binary=binary, excluded=excluded)
+    proto = payload.get("version")
+    if type(proto) is not int or proto != PROTOCOL:
         target = f"slimetrail ({binary})" if binary is not None else "slimetrail"
         raise SlimetrailError(
-            f"{target} speaks protocol {version}, ringleader speaks protocol {PROTOCOL}"
+            f"{target} speaks protocol {proto}, ringleader speaks protocol {PROTOCOL}"
         )
     raw_diagnostics = payload.get("diagnostics")
     diagnostics = tuple(
         d
-        for d in map(_diagnostic, raw_diagnostics if isinstance(raw_diagnostics, list) else [])
-        if d is not None
+        for raw in (raw_diagnostics if isinstance(raw_diagnostics, list) else [])
+        if (d := _diagnostic(raw, excluded)) is not None
     )
+    return payload, diagnostics
+
+
+def parse_search(
+    result: RunResult,
+    *,
+    limit: int,
+    binary: Path | str | None = None,
+    excluded: exclusions.Exclusions | None = None,
+) -> SearchOutcome:
+    payload, diagnostics = _parse_envelope("search", result, binary=binary, excluded=excluded)
     data = payload.get("data")
     results = data.get("results") if isinstance(data, dict) else None
     if result.returncode not in (0, 1) or not isinstance(results, list):
-        fatal = next((d.message for d in diagnostics if d.code == "fatal" and d.message), None)
-        detail = fatal or _first_line(result.stderr) or f"exit {result.returncode}"
-        raise SlimetrailError(f"slimetrail search failed: {detail}{where}")
+        raise _error_from_run("search", result, diagnostics, binary=binary, excluded=excluded)
     hits = tuple(h for h in map(_hit, results) if h is not None)
     skipped = len(results) - len(hits)
     if skipped:
@@ -379,12 +501,360 @@ def parse_search(
         )
     incomplete = payload.get("incomplete") is True or result.returncode == 1 or bool(skipped)
     # slimetrail stopped at the limit, so older matches may exist
-    return SearchOutcome(hits, incomplete, diagnostics, limited=len(results) >= limit)
+    outcome = SearchOutcome(hits, incomplete, diagnostics, limited=len(results) >= limit)
+    return _filter_excluded_hits(outcome, excluded) if excluded else outcome
 
 
-def refuse_with_exclusions() -> None:
-    if reason := exclusions.whole_store_refusal("transcript search", "slimetrail"):
-        raise SlimetrailUnavailable(reason)
+def parse_forget(
+    result: RunResult,
+    *,
+    binary: Path | str | None = None,
+    excluded: exclusions.Exclusions | None = None,
+) -> ForgetOutcome:
+    payload, diagnostics = _parse_envelope("forget", result, binary=binary, excluded=excluded)
+    data = payload.get("data")
+    problems = [d for d in diagnostics if d.code not in _INFORMATIONAL]
+    if (
+        result.returncode != 0
+        or payload.get("incomplete") is True
+        or problems
+        or not isinstance(data, dict)
+    ):
+        if problems and not any(d.code == "fatal" for d in problems):
+            raw = problems[0].message or problems[0].code
+            raise _command_error("forget", raw, binary=binary, excluded=excluded)
+        raise _error_from_run("forget", result, diagnostics, binary=binary, excluded=excluded)
+    removed = data.get("removed")
+    indexes_removed = data.get("indexes_removed")
+    raw_unrecognized = data.get("unrecognized_files")
+    if type(removed) is not int or type(indexes_removed) is not int:
+        raise _error_from_run("forget", result, diagnostics, binary=binary, excluded=excluded)
+    if raw_unrecognized is not None and (
+        not isinstance(raw_unrecognized, list)
+        or not all(isinstance(item, str) for item in raw_unrecognized)
+    ):
+        raise _command_error(
+            "forget",
+            "unreadable unrecognized_files in slimetrail output",
+            binary=binary,
+            excluded=excluded,
+        )
+    unrecognized = tuple(_sanitize_text(item, excluded) for item in (raw_unrecognized or []))
+    return ForgetOutcome(
+        removed=removed,
+        indexes_removed=indexes_removed,
+        unrecognized_files=unrecognized,
+    )
+
+
+def supports_exclusions(reported: str | None) -> bool:
+    if reported is None:
+        return False
+    match = _SEMVER.match(reported.strip())
+    if match is None:
+        return False
+    parsed = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    prerelease = match.group(4)
+    if parsed > MIN_EXCLUSIONS_VERSION:
+        return True
+    return parsed == MIN_EXCLUSIONS_VERSION and prerelease is None
+
+
+def _binary_stamp(binary: Path) -> tuple[str, int, int, int, int] | None:
+    try:
+        resolved = os.path.realpath(binary)
+        st = os.stat(resolved)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def require_exclusions_version(binary: Path, runner: Runner | None = None) -> None:
+    stamp = _binary_stamp(binary)
+    can_cache = stamp is not None and (runner is None or isinstance(runner, KillableRunner))
+    if can_cache and stamp is not None:
+        with _VERSION_LOCK:
+            if stamp in _VERIFIED_VERSIONS:
+                return
+    reported = version(binary, runner)
+    if supports_exclusions(reported):
+        assert reported is not None
+        if can_cache and stamp is not None:
+            with _VERSION_LOCK:
+                if len(_VERIFIED_VERSIONS) >= _VERSION_CACHE_LIMIT:
+                    _VERIFIED_VERSIONS.clear()
+                _VERIFIED_VERSIONS[stamp] = reported
+        return
+    if reported:
+        raise SlimetrailUnavailable(
+            f"slimetrail {reported} at {binary} does not support exclusion lists "
+            f"(needs {_MIN_EXCLUSIONS_LABEL} or newer); upgrade slimetrail or reinstall ringleader"
+        )
+    raise SlimetrailUnavailable(
+        f"cannot verify slimetrail version at {binary} "
+        f"(needs {_MIN_EXCLUSIONS_LABEL} or newer to use the exclusion list); "
+        "upgrade slimetrail or reinstall ringleader"
+    )
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _read_pending_entries() -> list[dict[str, Any]]:
+    marker = paths.slimetrail_pending_index_path()
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return []
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        raw = os.read(fd, _PENDING_MAX_BYTES + 1)
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+    if len(raw) > _PENDING_MAX_BYTES:
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    raw_entries = data.get("entries")
+    if not isinstance(raw_entries, list):
+        return []
+    return [entry for entry in raw_entries if isinstance(entry, dict)]
+
+
+def _entry_active(entry: Mapping[str, Any], current_time: float) -> bool:
+    pid, started = entry.get("pid"), entry.get("started")
+    if (
+        type(pid) is not int
+        or pid <= 0
+        or isinstance(started, bool)
+        or not isinstance(started, (int, float))
+    ):
+        return False
+    age = current_time - float(started)
+    return 0.0 <= age < _INDEX_PENDING_GRACE_SECONDS and _pid_alive(pid)
+
+
+def _write_pending_entries(entries: Sequence[Mapping[str, Any]]) -> None:
+    marker = paths.slimetrail_pending_index_path()
+    if not entries:
+        with contextlib.suppress(OSError):
+            marker.unlink()
+        return
+    with contextlib.suppress(OSError):
+        paths.ensure_state_dir()
+        stateio.atomic_write_text(marker, json.dumps({"entries": list(entries)}), mode=0o600)
+
+
+def _is_ephemeral_exclude_file(raw_path: str) -> bool:
+    candidate = Path(raw_path)
+    state = os.path.abspath(paths.state_dir())
+    return (
+        os.path.abspath(candidate.parent) == state
+        and candidate.name.startswith("slimetrail-exclusions-")
+        and candidate.name.endswith(".json")
+    )
+
+
+def _prune_pending_entries(
+    entries: Sequence[dict[str, Any]],
+    current_time: float,
+    *,
+    drop_pid: int | None = None,
+) -> list[dict[str, Any]]:
+    live: list[dict[str, Any]] = []
+    expired_ephemeral: set[str] = set()
+    for entry in entries:
+        entry_path = entry.get("path")
+        if entry.get("pid") != drop_pid and _entry_active(entry, current_time):
+            live.append(entry)
+        elif isinstance(entry_path, str) and _is_ephemeral_exclude_file(entry_path):
+            expired_ephemeral.add(entry_path)
+    live_paths = {e.get("path") for e in live if isinstance(e.get("path"), str)}
+    for stale_path in expired_ephemeral - live_paths:
+        with contextlib.suppress(OSError):
+            Path(stale_path).unlink()
+    return live
+
+
+def _record_pending_index(
+    pid: int | None,
+    *,
+    path: Path | None = None,
+    now: float | None = None,
+) -> None:
+    if type(pid) is not int or pid <= 0:
+        return
+    current_time = time.time() if now is None else now
+    target = str(os.path.abspath(path or paths.slimetrail_exclusions_path()))
+    active = _prune_pending_entries(_read_pending_entries(), current_time)
+    active.append({"pid": pid, "started": current_time, "path": target})
+    _write_pending_entries(active)
+
+
+def _clear_pending_index(pid: int | None, *, now: float | None = None) -> None:
+    if type(pid) is not int or pid <= 0:
+        return
+    current_time = time.time() if now is None else now
+    remaining = _prune_pending_entries(_read_pending_entries(), current_time, drop_pid=pid)
+    _write_pending_entries(remaining)
+
+
+def cleanup_exclude_file(
+    *,
+    now: float | None = None,
+    excluded: exclusions.Exclusions | None = None,
+) -> bool:
+    """Remove the stale materialized exclusion file once no exclusion list is active,
+    unless a recently started detached index build may not have read it yet."""
+    current_time = time.time() if now is None else now
+    live = _prune_pending_entries(_read_pending_entries(), current_time)
+    _write_pending_entries(live)
+    active_list = exclusions.current() if excluded is None else excluded
+    if active_list:
+        return False
+    shared = os.path.abspath(paths.slimetrail_exclusions_path())
+    live_paths = {e.get("path") for e in live if isinstance(e.get("path"), str)}
+    if shared in live_paths:
+        return False
+    removed = False
+    with contextlib.suppress(OSError):
+        paths.slimetrail_exclusions_path().unlink()
+        removed = True
+    return removed
+
+
+def _verify_exclude_file(path: Path) -> Path:
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except OSError as e:
+        raise SlimetrailUnavailable(f"slimetrail exclusion list missing at {path}: {e}") from e
+    if not stat.S_ISREG(st.st_mode):
+        raise SlimetrailUnavailable(f"slimetrail exclusion list at {path} is not a regular file")
+    if stat.S_IMODE(st.st_mode) != _EXCLUDE_FILE_MODE:
+        raise SlimetrailUnavailable(f"slimetrail exclusion list at {path} does not have mode 0600")
+    return path
+
+
+def _ephemeral_exclude_path() -> Path:
+    return paths.state_dir() / f"slimetrail-exclusions-{os.getpid()}-{secrets.token_hex(6)}.json"
+
+
+def prepare_exclude_file(
+    excluded: exclusions.Exclusions,
+    *,
+    target: Path | None = None,
+) -> Path:
+    if not excluded:
+        raise SlimetrailUnavailable("cannot write an empty slimetrail exclusion list")
+    destination = paths.slimetrail_exclusions_path() if target is None else target
+    payload = exclusions.expand_for_tool(exclusions.full_list(excluded=excluded))
+    try:
+        paths.ensure_state_dir()
+        stateio.atomic_write_text(destination, json.dumps(payload), mode=0o600)
+    except OSError as e:
+        raise SlimetrailUnavailable(
+            f"could not write slimetrail exclusion list at {destination}: {e}"
+        ) from e
+    return destination
+
+
+def _prepare_call(
+    binary: Path | None,
+    *,
+    runner: Runner | None = None,
+    cleanup_when_empty: bool = False,
+    excluded: exclusions.Exclusions | None = None,
+) -> _Prepared:
+    active = exclusions.current() if excluded is None else excluded
+    if not active and cleanup_when_empty:
+        cleanup_exclude_file(excluded=active)
+    executable = binary if binary is not None else resolve_binary().path
+    if not active:
+        return _Prepared(executable, active, None)
+    require_exclusions_version(executable, runner=runner)
+    ephemeral = exclusions.has_consulted_registries()
+    target = _ephemeral_exclude_path() if ephemeral else None
+    written = (
+        prepare_exclude_file(active)
+        if target is None
+        else prepare_exclude_file(active, target=target)
+    )
+    exclude_file = _verify_exclude_file(written)
+    return _Prepared(executable, active, exclude_file, ephemeral=ephemeral)
+
+
+def _norm_session(agent: str, sid: str) -> tuple[str, str]:
+    return canonical_agent(agent), unicodedata.normalize("NFC", sid).casefold()
+
+
+def _filter_excluded_hits(outcome: SearchOutcome, excluded: exclusions.Exclusions) -> SearchOutcome:
+    if not excluded:
+        return outcome
+    parents = {
+        _norm_session(hit.agent, hit.id): (
+            _norm_session(*hit.parent) if hit.parent is not None else None
+        )
+        for hit in outcome.hits
+    }
+
+    def covered(hit: Hit) -> bool:
+        seen: set[tuple[str, str]] = set()
+        current: tuple[str, str] | None = _norm_session(hit.agent, hit.id)
+        while current is not None and current not in seen:
+            seen.add(current)
+            if excluded.covers_session(*current):
+                return True
+            current = parents.get(current)
+        return False
+
+    kept = tuple(hit for hit in outcome.hits if not covered(hit))
+    if len(kept) == len(outcome.hits):
+        return outcome
+    diagnostics = (
+        outcome.diagnostics
+        if outcome.excluded
+        else (
+            *outcome.diagnostics,
+            Diagnostic(None, "sessions_excluded", _SESSIONS_EXCLUDED_MESSAGE),
+        )
+    )
+    return replace(outcome, hits=kept, diagnostics=diagnostics)
+
+
+def _run_command(
+    command: str,
+    binary: Path,
+    argv: list[str],
+    *,
+    timeout: int,
+    runner: Runner | None,
+) -> RunResult:
+    run = runner if runner is not None else presence.subprocess_runner(timeout)
+    try:
+        return run(argv)
+    except subprocess.TimeoutExpired as e:
+        raise SlimetrailTimeout(f"slimetrail {command} timed out after {timeout}s") from e
+    except OSError as e:
+        raise SlimetrailUnavailable(f"could not run {binary}: {e}") from e
 
 
 def index_dir() -> Path:
@@ -397,16 +867,19 @@ def search(
     binary: Path | None = None,
     runner: Runner | None = None,
 ) -> SearchOutcome:
-    refuse_with_exclusions()
-    executable = binary if binary is not None else resolve_binary().path
-    run = runner if runner is not None else presence.subprocess_runner(TIMEOUT_SECONDS)
+    prepared = _prepare_call(binary, runner=runner, cleanup_when_empty=True)
+    argv = search_argv(prepared.binary, request, exclude_file=prepared.exclude_file)
     try:
-        result = run(search_argv(executable, request))
-    except subprocess.TimeoutExpired as e:
-        raise SlimetrailTimeout(f"slimetrail search timed out after {TIMEOUT_SECONDS}s") from e
-    except OSError as e:
-        raise SlimetrailUnavailable(f"could not run {executable}: {e}") from e
-    return parse_search(result, limit=request.limit, binary=executable)
+        result = _run_command(
+            "search", prepared.binary, argv, timeout=TIMEOUT_SECONDS, runner=runner
+        )
+    finally:
+        if prepared.ephemeral and prepared.exclude_file is not None:
+            with contextlib.suppress(OSError):
+                prepared.exclude_file.unlink()
+    return parse_search(
+        result, limit=request.limit, binary=prepared.binary, excluded=prepared.excluded
+    )
 
 
 def start_index(
@@ -414,22 +887,59 @@ def start_index(
     *,
     binary: Path | None = None,
     spawn: Spawner | None = None,
+    runner: Runner | None = None,
     settle: float = 0.5,
 ) -> None:
     """Build the index in a detached process: a search killed by its timeout never gets
     to schedule slimetrail's own background update, so the next one would be as slow.
     Waits `settle` seconds so a build that fails at once is reported, not promised."""
-    refuse_with_exclusions()
-    executable = binary if binary is not None else resolve_binary().path
+    prepared = _prepare_call(binary, runner=runner)
+    argv = index_argv(prepared.binary, agents, exclude_file=prepared.exclude_file)
     try:
-        process = (spawn or _detached)(index_argv(executable, agents))
+        process = (spawn or _detached)(argv)
     except OSError as e:
-        raise SlimetrailUnavailable(f"could not run {executable}: {e}") from e
+        if prepared.ephemeral and prepared.exclude_file is not None:
+            with contextlib.suppress(OSError):
+                prepared.exclude_file.unlink()
+        raise SlimetrailUnavailable(f"could not run {prepared.binary}: {e}") from e
+    pid = getattr(process, "pid", None)
+    if prepared.exclude_file is not None:
+        _record_pending_index(pid, path=prepared.exclude_file)
     deadline = time.monotonic() + settle
     while (code := process.poll()) is None and time.monotonic() < deadline:
         time.sleep(0.05)
+    if code is not None and prepared.exclude_file is not None:
+        _clear_pending_index(pid)
+        if prepared.ephemeral:
+            with contextlib.suppress(OSError):
+                prepared.exclude_file.unlink()
     if code:
         raise SlimetrailUnavailable(f"slimetrail index exited with status {code}")
+
+
+def forget(
+    *,
+    binary: Path | None = None,
+    runner: Runner | None = None,
+    excluded: exclusions.Exclusions | None = None,
+) -> ForgetOutcome | None:
+    """Remove excluded sessions from slimetrail's search index and queued refresh jobs."""
+    active = exclusions.current() if excluded is None else excluded
+    if not active:
+        cleanup_exclude_file(excluded=active)
+        return None
+    prepared = _prepare_call(binary, runner=runner, excluded=active)
+    assert prepared.exclude_file is not None
+    argv = forget_argv(prepared.binary, exclude_file=prepared.exclude_file)
+    try:
+        result = _run_command(
+            "forget", prepared.binary, argv, timeout=FORGET_TIMEOUT_SECONDS, runner=runner
+        )
+    finally:
+        if prepared.ephemeral:
+            with contextlib.suppress(OSError):
+                prepared.exclude_file.unlink()
+    return parse_forget(result, binary=prepared.binary, excluded=prepared.excluded)
 
 
 def after_timeout(
@@ -438,7 +948,7 @@ def after_timeout(
     """What to tell someone whose search timed out, once the index build is started."""
     try:
         start(agents)
-    except SlimetrailUnavailable as unavailable:
+    except (SlimetrailUnavailable, exclusions.ExclusionError) as unavailable:
         return f"{error}; {unavailable}"
     return (
         f"{error}; slimetrail is now updating its index in the background — search again "
@@ -522,13 +1032,27 @@ def search_rows(
     except SlimetrailUnavailable as e:
         return [presence.doctor_row("slimetrail", "error", str(e))]
     reported = version(choice.path, runner)
-    binary_row = (
-        presence.doctor_row(
-            "slimetrail", "ok", f"{reported} at {choice.path} ({choice.source_label})"
-        )
-        if reported
-        else presence.doctor_row(
+    if not reported:
+        binary_row = presence.doctor_row(
             "slimetrail", "error", f"{choice.path} ({choice.source_label}) did not report a version"
         )
-    )
+    elif not supports_exclusions(reported):
+        try:
+            has_exclusions = bool(exclusions.current())
+        except exclusions.ExclusionError:
+            has_exclusions = True
+        if has_exclusions:
+            binary_row = presence.doctor_row(
+                "slimetrail",
+                "warn",
+                f"{reported} at {choice.path} ({choice.source_label}) — needs {_MIN_EXCLUSIONS_LABEL} or newer for the exclusion list",
+            )
+        else:
+            binary_row = presence.doctor_row(
+                "slimetrail", "ok", f"{reported} at {choice.path} ({choice.source_label})"
+            )
+    else:
+        binary_row = presence.doctor_row(
+            "slimetrail", "ok", f"{reported} at {choice.path} ({choice.source_label})"
+        )
     return [binary_row, _index_row(index if index is not None else index_dir())]

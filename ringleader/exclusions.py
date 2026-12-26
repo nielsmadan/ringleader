@@ -13,7 +13,7 @@ import re
 import stat
 import unicodedata
 from collections import deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -34,10 +34,14 @@ _FIELDS: Final = frozenset({"version", "sessions", "paths"})
 _AGENTS: Final = (*map(display_agent, SESSION_AGENTS), "antigravity")
 _CANONICAL: Final = frozenset(map(canonical_agent, _AGENTS))
 _UUID_AGENTS: Final = _CANONICAL - {"devin", "opencode"}
+_UUID_DISPLAY_AGENTS: Final = tuple(display_agent(a) for a in sorted(_UUID_AGENTS))
 # no dot, so a file name is not taken for an ID it would never match
 _ID: Final = re.compile(r"[A-Za-z0-9_-]+")
 _DEVIN_ID: Final = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)?")
 _UUID: Final = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_UUID_CI: Final = re.compile(_UUID.pattern, re.IGNORECASE)
+_JSONL_EXT: Final = re.compile(r"\.jsonl", re.IGNORECASE)
+_SHORT_ID_LEN: Final = 4
 
 type Session = tuple[str, str]
 
@@ -89,6 +93,15 @@ def _absolute(raw: object) -> Path:
 
 def _key(path: str | Path) -> str:
     return unicodedata.normalize("NFC", str(path)).casefold()
+
+
+def _jsonl_stem(raw: str) -> str | None:
+    path = Path(raw)
+    name = path.name
+    match = _JSONL_EXT.search(name)
+    if match is None or match.start() <= 0:
+        return None
+    return str(path.with_name(name[: match.start()]))
 
 
 def _forms(path: str | Path) -> frozenset[str]:
@@ -253,6 +266,72 @@ class Exclusions:
         """For a query, which must compare them without regard to case."""
         known = (native for agent, native in (*self.sessions, *self.derived) if agent == source)
         return tuple(dict.fromkeys((*known, *self._transcripts)))
+
+    def redact(self, text: str, replacement: str = "<excluded>") -> str:
+        """Replace any excluded path, session ref, or session ID appearing in `text`."""
+        if not self or not text:
+            return text
+        path_re, id_re = _redaction_patterns(self)
+        result = unicodedata.normalize("NFC", text)
+        if path_re is not None:
+            result = path_re.sub(lambda _: replacement, result)
+        if id_re is not None:
+            result = id_re.sub(lambda _: replacement, result)
+        return result
+
+
+@lru_cache(maxsize=8)
+def _redaction_patterns(
+    excluded: Exclusions,
+) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    path_tokens: set[str] = set()
+    for raw_path in (*excluded.paths, *excluded.files):
+        lexical = os.path.abspath(raw_path)
+        for candidate in (
+            str(raw_path),
+            lexical,
+            os.path.realpath(lexical),
+            os.path.realpath(raw_path),
+        ):
+            cleaned = unicodedata.normalize("NFC", candidate).rstrip("/")
+            if not cleaned:
+                continue
+            path_tokens.add(cleaned)
+            if (stem := _jsonl_stem(cleaned)) is not None and stem != "/":
+                path_tokens.add(stem)
+    path_re = (
+        re.compile(
+            "|".join(
+                f"{re.escape(p)}(?:/[^\\s:,;\"')}}\\]]*(?:\\s+[^\\s:,;\"')}}\\]]*/[^\\s:,;\"')}}\\]]*)*)?"
+                for p in sorted(path_tokens, key=len, reverse=True)
+            ),
+            re.IGNORECASE,
+        )
+        if path_tokens
+        else None
+    )
+
+    all_sessions = (*excluded.sessions, *excluded.derived)
+    refs = {
+        unicodedata.normalize("NFC", f"{name}:{native}")
+        for agent, native in all_sessions
+        for name in (display_agent(agent), canonical_agent(agent), agent)
+    }
+    all_ids = {
+        unicodedata.normalize("NFC", native)
+        for native in (*(n for _, n in all_sessions), *excluded._transcripts)
+    }
+    long_ids = {native for native in all_ids if len(native) >= _SHORT_ID_LEN}
+    short_ids = all_ids - long_ids
+    patterns = [
+        *(re.escape(token) for token in sorted(refs | long_ids, key=len, reverse=True)),
+        *(
+            rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])"
+            for token in sorted(short_ids, key=len, reverse=True)
+        ),
+    ]
+    id_re = re.compile("|".join(patterns), re.IGNORECASE) if patterns else None
+    return path_re, id_re
 
 
 def _array(data: dict[str, Any], field: str) -> list[object]:
@@ -486,19 +565,36 @@ def _derived(listed: Exclusions, known: _Registered) -> tuple[Session, ...]:
     return tuple(sorted(set(found.values()) - set(listed.sessions)))
 
 
+def _strip_prefix_preserving_case(raw_form: str, before: str) -> str | None:
+    raw_nfc = unicodedata.normalize("NFC", raw_form)
+    before_nfc = unicodedata.normalize("NFC", before)
+    if raw_nfc.startswith(before_nfc):
+        return raw_nfc[len(before_nfc) :]
+    raw_folded, before_folded = raw_nfc.casefold(), before_nfc.casefold()
+    if not raw_folded.startswith(before_folded):
+        return None
+    if len(raw_nfc) == len(raw_folded) and len(before_nfc) == len(before_folded):
+        return raw_nfc[len(before_nfc) :]
+    return raw_folded.removeprefix(before_folded)
+
+
 def _moved(path: Path, row: Mapping[str, Any]) -> Path | None:
     """Where `path`, a file beside the original transcript, went when `row` was archived."""
     old, new = row.get("originalPath"), row.get("archivePath")
     if not (isinstance(old, str) and isinstance(new, str)):
         return None
-    after = _key(new).partition(".jsonl")[0]
-    rests = (
-        form.removeprefix(before)
-        for before in (name.partition(".jsonl")[0] for name in _forms(old))
-        for form in _forms(path)
-        if form.startswith(before)
+    after = _jsonl_stem(new) or new
+    old_stems = dict.fromkeys(
+        _jsonl_stem(candidate) or candidate
+        for candidate in (old, os.path.abspath(old), os.path.realpath(old))
     )
-    return next((Path(after + rest) for rest in rests if rest.startswith(("/", "."))), None)
+    path_forms = dict.fromkeys((str(path), os.path.abspath(path), os.path.realpath(path)))
+    for before in old_stems:
+        for raw_form in path_forms:
+            rest = _strip_prefix_preserving_case(raw_form, before)
+            if rest is not None and rest.startswith(("/", ".")):
+                return Path(after + rest)
+    return None
 
 
 def _read_registry_json(place: Path, *, checkpoint: bool) -> Mapping[str, Any]:
@@ -556,6 +652,10 @@ def consulting(registry: Path | None) -> Iterator[None]:
         yield
     finally:
         del _consulted[len(_consulted) - len(named) :]
+
+
+def has_consulted_registries() -> bool:
+    return bool(_consulted)
 
 
 def _registry_stamp(place: Path) -> tuple[Path, _Stamp] | None:
@@ -669,25 +769,56 @@ def check_tree(root: Path, registry: Path | None = None) -> None:
                 raise SessionExcluded(f"{name} in {root} belongs to an excluded session")
 
 
-def whole_store_refusal(feature: str, tool: str) -> str | None:
-    """Why `feature` cannot run: `tool` reads whole stores and cannot leave a session out."""
-    if not current():
-        return None
-    return (
-        f"{feature} is off while the exclusion list has entries: {tool} reads every session "
-        "itself and cannot leave the excluded ones out. Emptying the list, or "
-        f"`rl config set {SETTING} none`, turns it back on"
-    )
-
-
-def full_list(extra_sessions: Iterable[Session] = ()) -> dict[str, object]:
+def full_list(
+    extra_sessions: Iterable[Session] = (),
+    *,
+    excluded: Exclusions | None = None,
+) -> dict[str, object]:
     """The exclusion list expanded with registry forks, moved archives and known files."""
-    excluded = current()
+    active = current() if excluded is None else excluded
     sessions = tuple(
         dict.fromkeys(
             f"{display_agent(agent)}:{native}"
-            for agent, native in (*excluded.sessions, *excluded.derived, *extra_sessions)
+            for agent, native in (*active.sessions, *active.derived, *extra_sessions)
         )
     )
-    paths = tuple(dict.fromkeys(str(path) for path in (*excluded.paths, *excluded.files)))
+    paths = tuple(dict.fromkeys(str(path) for path in (*active.paths, *active.files)))
     return {"version": VERSION, "sessions": list(sessions), "paths": list(paths)}
+
+
+def _string_sequence(value: object, field: str) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        raise TypeError(f'"{field}" must be a sequence of strings')
+    items = list(value)
+    if not all(isinstance(item, str) for item in items):
+        raise TypeError(f'"{field}" must contain only strings')
+    return items
+
+
+def expand_for_tool(
+    payload: Mapping[str, object],
+    *,
+    agents: Iterable[str] = _UUID_DISPLAY_AGENTS,
+) -> dict[str, object]:
+    """Widen `.jsonl` paths in an exclusion payload for external tools that do not derive
+    companion folders or UUID session refs from file paths."""
+    sessions = _string_sequence(payload["sessions"], "sessions")
+    paths = _string_sequence(payload["paths"], "paths")
+    agent_names = tuple(dict.fromkeys(display_agent(canonical_agent(a)) for a in agents))
+    extra_paths: list[str] = []
+    extra_sessions: list[str] = []
+    for raw_path in paths:
+        stem = _jsonl_stem(raw_path)
+        if stem is None or stem == "/":
+            continue
+        extra_paths.append(stem)
+        name = unicodedata.normalize("NFC", Path(stem).name)
+        uids = dict.fromkeys(
+            uid for match in _UUID_CI.findall(name) for uid in (match, match.casefold())
+        )
+        extra_sessions.extend(f"{agent}:{uid}" for uid in uids for agent in agent_names)
+    return {
+        "version": payload["version"],
+        "sessions": list(dict.fromkeys((*sessions, *extra_sessions))),
+        "paths": list(dict.fromkeys((*paths, *extra_paths))),
+    }

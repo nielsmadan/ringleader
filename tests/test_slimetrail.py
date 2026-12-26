@@ -777,3 +777,667 @@ def test_after_a_timeout_an_index_build_that_fails_is_reported():
 
     note = slimetrail.after_timeout(slimetrail.SlimetrailTimeout("timed out"), ("codex",), broken)
     assert note == "timed out; slimetrail index exited with status 3"
+
+
+# --- exclusions ---------------------------------------------------------------
+
+
+def test_every_argv_builder_places_exclude_file_consistently():
+    list_path = Path("/state/slimetrail-exclusions.json")
+    s_argv = slimetrail.search_argv(BINARY, SearchRequest("q", ("codex",)), exclude_file=list_path)
+    i_argv = slimetrail.index_argv(BINARY, ("codex",), exclude_file=list_path)
+    f_argv = slimetrail.forget_argv(BINARY, exclude_file=list_path)
+    for argv in (s_argv, i_argv, f_argv):
+        idx = argv.index("--exclude-file")
+        assert argv[idx + 1] == str(list_path)
+    assert s_argv[-2:] == ["--", "q"]
+    assert f_argv == [BINARY, "forget", "--format", "json", "--exclude-file", str(list_path)]
+
+
+@pytest.mark.parametrize(
+    ("raw", "supported"),
+    [
+        ("0.5.0", True),
+        ("0.5.1", True),
+        ("0.10.0", True),
+        ("1.0.0", True),
+        ("0.5.1-rc.1", True),
+        ("0.5.0-rc.1", False),
+        ("0.4.9", False),
+        ("0.4.0", False),
+        ("0.3.1", False),
+        ("not-a-version", False),
+        (None, False),
+    ],
+)
+def test_version_gate_requires_0_5_0_or_newer(raw, supported):
+    assert slimetrail.supports_exclusions(raw) is supported
+
+
+def _set_exclusions(tmp_path, *, sessions=(), paths_list=()):
+    import cleanup_world as world
+
+    parsed_sessions = [tuple(item.split(":", 1)) for item in sessions]
+    return world.exclude(tmp_path, sessions=parsed_sessions, folders=paths_list)
+
+
+def test_every_call_passes_private_state_exclude_file_when_list_is_active(tmp_path, monkeypatch):
+    import stat
+
+    from ringleader import paths as rl_paths
+    from ringleader.picker import transcripts
+
+    uid = "3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b11"
+    listed_path = str(tmp_path / "projects" / "app" / f"{uid}.jsonl")
+    _set_exclusions(tmp_path, sessions=["codex:abc-123"], paths_list=[listed_path])
+    seen_log = tmp_path / "argv.log"
+    stub = _write_stub(
+        tmp_path / "bin" / "slimetrail",
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "slimetrail 0.5.0"; exit 0; fi\n'
+        f'printf "%s\\n" "$*" >> {seen_log}\n'
+        'if [ "$1" = "search" ]; then echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"results":[]}}\'; exit 0; fi\n'
+        'if [ "$1" = "forget" ]; then echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"removed":1,"indexes_removed":0,"unmatched":["codex:abc-123"],"unrecognized_files":[]}}\'; exit 0; fi\n'
+        "exit 0\n",
+    )
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+    monkeypatch.setenv("PATH", str(stub.parent))
+
+    expected_file = rl_paths.slimetrail_exclusions_path()
+    slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    slimetrail.start_index(("codex",), binary=stub, settle=1.0)
+    outcome = slimetrail.forget(binary=stub)
+    seam = transcripts.default_transcript_search()
+    seam.search(SearchRequest("q", ("codex",)), seam.new_runner())
+    seam.start_index(("codex",), settle=1.0)
+
+    assert outcome == slimetrail.ForgetOutcome(removed=1, indexes_removed=0)
+    assert expected_file.is_file()
+    assert stat.S_IMODE(expected_file.stat().st_mode) == 0o600
+    materialized = json.loads(expected_file.read_text(encoding="utf-8"))
+    assert "codex:abc-123" in materialized["sessions"]
+    assert f"claude:{uid}" in materialized["sessions"]
+    assert listed_path in materialized["paths"]
+    assert listed_path.removesuffix(".jsonl") in materialized["paths"]
+
+    calls = seen_log.read_text(encoding="utf-8").splitlines()
+    assert [line.split()[0] for line in calls] == ["search", "index", "forget", "search", "index"]
+    for line in calls:
+        assert f"--exclude-file {expected_file}" in line
+
+
+def test_older_slimetrail_still_works_without_exclusions_but_is_refused_with_a_list(tmp_path):
+    ran = tmp_path / "ran.log"
+    stub = _write_stub(
+        tmp_path / "bin" / "slimetrail",
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "slimetrail 0.4.0"; exit 0; fi\n'
+        f'echo "$1" >> {ran}\n'
+        'echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"results":[]}}\'\n',
+    )
+    assert slimetrail.search(SearchRequest("q", ("codex",)), binary=stub).hits == ()
+    assert ran.read_text().splitlines() == ["search"]
+    ran.unlink()
+
+    _set_exclusions(tmp_path, sessions=["codex:abc-123"])
+    with pytest.raises(SlimetrailUnavailable, match=r"0\.5\.0"):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    with pytest.raises(SlimetrailUnavailable, match=r"0\.5\.0"):
+        slimetrail.start_index(("codex",), binary=stub)
+    with pytest.raises(SlimetrailUnavailable, match=r"0\.5\.0"):
+        slimetrail.forget(binary=stub)
+    assert not ran.exists()
+
+    # Unreadable version probe also fails closed
+    broken_ver = _write_stub(tmp_path / "bin2" / "slimetrail", "#!/bin/sh\nexit 1\n")
+    with pytest.raises(SlimetrailUnavailable, match="cannot verify slimetrail version"):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=broken_ver)
+
+
+def test_missing_or_unwritable_exclude_file_stops_everything_before_slimetrail_starts(
+    tmp_path, monkeypatch
+):
+    from ringleader import exclusions
+
+    ran = tmp_path / "ran.log"
+    version_log = tmp_path / "version.log"
+    stub = _write_stub(
+        tmp_path / "bin" / "slimetrail",
+        "#!/bin/sh\n"
+        f'if [ "$1" = "--version" ]; then echo "ver" >> {version_log}; echo "slimetrail 0.5.0"; exit 0; fi\n'
+        f'echo "$1" >> {ran}\n',
+    )
+    # 1. Configured user list file is missing -> fails before even --version or search
+    list_file = _set_exclusions(tmp_path, sessions=["codex:abc-123"])
+    list_file.unlink()
+    with pytest.raises(exclusions.ExclusionError):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    with pytest.raises(exclusions.ExclusionError):
+        slimetrail.start_index(("codex",), binary=stub)
+    with pytest.raises(exclusions.ExclusionError):
+        slimetrail.forget(binary=stub)
+    assert not version_log.exists()
+    assert not ran.exists()
+
+    # 2. Materialized state file cannot be written -> fails before search/index/forget
+    _set_exclusions(tmp_path, sessions=["codex:abc-123"])
+    monkeypatch.setattr(
+        slimetrail.stateio,
+        "atomic_write_text",
+        lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("read-only state dir")),
+    )
+    with pytest.raises(SlimetrailUnavailable, match="could not write slimetrail exclusion list"):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    with pytest.raises(SlimetrailUnavailable, match="could not write slimetrail exclusion list"):
+        slimetrail.start_index(("codex",), binary=stub)
+    with pytest.raises(SlimetrailUnavailable, match="could not write slimetrail exclusion list"):
+        slimetrail.forget(binary=stub)
+    assert not ran.exists()
+
+    # 3. Materialized file missing, non-regular, symlink, or wrong mode -> fails before search
+    monkeypatch.setattr(slimetrail, "prepare_exclude_file", lambda _e, **_kw: tmp_path / "gone")
+    with pytest.raises(SlimetrailUnavailable, match="missing"):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    bad_dir = tmp_path / "not-a-file"
+    bad_dir.mkdir()
+    monkeypatch.setattr(slimetrail, "prepare_exclude_file", lambda _e, **_kw: bad_dir)
+    with pytest.raises(SlimetrailUnavailable, match="not a regular file"):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    world_file = tmp_path / "world-readable.json"
+    world_file.write_text('{"version":1,"sessions":[],"paths":[]}', encoding="utf-8")
+    world_file.chmod(0o644)
+    monkeypatch.setattr(slimetrail, "prepare_exclude_file", lambda _e, **_kw: world_file)
+    with pytest.raises(SlimetrailUnavailable, match="mode 0600"):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    sym = tmp_path / "sym.json"
+    sym.symlink_to(world_file)
+    monkeypatch.setattr(slimetrail, "prepare_exclude_file", lambda _e, **_kw: sym)
+    with pytest.raises(SlimetrailUnavailable, match="not a regular file"):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    assert not ran.exists()
+
+
+def test_sessions_excluded_is_informational_and_never_leaks_entries(tmp_path):
+    from ringleader import jsonout, searchview
+    from ringleader.picker import transcripts
+
+    secret_id = "secret-session-9999"
+    secret_path = "/Users/private/secret-folder/transcript.jsonl"
+    raw_msg = (
+        "Sessions or files on the exclusion list were left out. "
+        f"List entries that matched nothing: claude:{secret_id}, {secret_path}"
+    )
+    stdout = _envelope(
+        [_raw_hit()],
+        diagnostics=[_diag("sessions_excluded", message=raw_msg)],
+        incomplete=False,
+    )
+    outcome = slimetrail.parse_search(RunResult(0, stdout), limit=50)
+    assert outcome.incomplete is False
+    assert outcome.problems == ()
+    assert outcome.excluded is True
+    assert outcome.diagnostics[0].message == "sessions on the exclusion list were left out"
+
+    rendered = searchview.render_content_search(
+        [], outcome, SearchRequest("q", ("codex",)), "2026-12-11T12:00:00+00:00"
+    )
+    assert "(sessions on the exclusion list were left out)" in rendered
+    assert secret_id not in rendered
+    assert secret_path not in rendered
+
+    payload = json.dumps(jsonout.content_search_json([], outcome, "2026-12-11T12:00:00+00:00"))
+    assert '"sessions_excluded"' in payload
+    assert secret_id not in payload
+    assert secret_path not in payload
+
+    line = transcripts.summary(
+        transcripts.Found(), outcome, "q", transcripts.KeyHints("names", "ctrl+a", ())
+    )
+    assert "excluded sessions left out" in line
+    assert secret_id not in line
+    assert secret_path not in line
+
+
+def test_error_texts_and_diagnostics_redact_excluded_names_and_paths(tmp_path):
+    from ringleader import exclusions
+
+    secret_id = "deadbeef-1111-2222-3333-444455556666"
+    secret_path = tmp_path / "secret-dir" / "session.jsonl"
+    excluded = exclusions.Exclusions(
+        sessions=(("codex", secret_id), ("claude-code", "t1")),
+        paths=(secret_path.parent,),
+    )
+    fatal_stdout = json.dumps(
+        {
+            "version": 1,
+            "incomplete": True,
+            "diagnostics": [
+                _diag(
+                    "fatal",
+                    message=f"I/O failure at {secret_path} for codex:{secret_id}: denied",
+                )
+            ],
+            "data": None,
+        }
+    )
+    with pytest.raises(SlimetrailError) as exc_info:
+        slimetrail.parse_search(RunResult(2, fatal_stdout), limit=50, excluded=excluded)
+    assert (
+        str(exc_info.value)
+        == "slimetrail search failed: I/O failure at <excluded> for <excluded>: denied"
+    )
+
+    stderr_only = RunResult(2, "", f"fatal: session codex:{secret_id} at {secret_path} failed\n")
+    with pytest.raises(SlimetrailError) as exc_info2:
+        slimetrail.parse_search(stderr_only, limit=50, excluded=excluded)
+    assert (
+        str(exc_info2.value)
+        == "slimetrail search failed: fatal: session <excluded> at <excluded> failed"
+    )
+
+    diag_stdout = _envelope(
+        [],
+        diagnostics=[_diag("source_unavailable", "codex", f"unreadable {secret_path}")],
+        incomplete=True,
+    )
+    outcome = slimetrail.parse_search(RunResult(1, diag_stdout), limit=50, excluded=excluded)
+    assert outcome.problems[0].message == "unreadable <excluded>"
+
+    # Real slimetrail prefixed "invalid argument: invalid exclude file ..." is replaced cleanly
+    for raw_err in (
+        'invalid argument: invalid exclude file /state/list.json: invalid session: "codex:abc"',
+        "fatal: invalid argument: invalid exclude file /state/list.json: bad JSON",
+    ):
+        with pytest.raises(SlimetrailError) as exc_inv:
+            slimetrail.parse_search(RunResult(2, "", raw_err + "\n"), limit=50, excluded=excluded)
+        assert (
+            str(exc_inv.value)
+            == "slimetrail search failed: slimetrail rejected the exclusion list file"
+        )
+
+    # Direct Exclusions.redact checks: spaces under excluded dir, NFD/NFC, short IDs, aliases, backref-safe
+    cafe_dir = tmp_path / "caf\u00e9-dir"
+    ex_extra = exclusions.Exclusions(
+        sessions=(("claude-code", "t1"),),
+        paths=(cafe_dir,),
+    )
+    assert ex_extra.redact(f"err at {tmp_path}/cafe\u0301-dir/My Project/a.jsonl: denied") == (
+        "err at <excluded>: denied"
+    )
+    assert ex_extra.redact("claude:t1 and claude-code:t1 and rollout-t1.jsonl keep status") == (
+        "<excluded> and <excluded> and rollout-<excluded>.jsonl keep status"
+    )
+    assert ex_extra.redact("claude:t1", replacement=r"\1-safe") == r"\1-safe"
+
+
+def test_expand_for_tool_and_moved_handle_edge_cases():
+    from ringleader import exclusions
+
+    uid_upper = "3F2A7C1E-5B7D-4E55-9D0A-6F1F0F6F2B11"
+    payload = {
+        "version": 1,
+        "sessions": [],
+        "paths": [
+            f"/work/proj/{uid_upper}.JSONL",
+            "/work/proj/rollout-3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b12.jsonl.zst",
+            "/work/proj/.jsonl",
+            "/work/proj.jsonl.bak/file.txt",
+            "/work/proj/plain-name.jsonl",
+            "/work/proj/straße.jsonl",
+        ],
+    }
+    widened = exclusions.expand_for_tool(payload)
+    assert f"/work/proj/{uid_upper}" in widened["paths"]
+    assert "/work/proj/rollout-3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b12" in widened["paths"]
+    assert "/work/proj/plain-name" in widened["paths"]
+    assert "/work/proj/straße" in widened["paths"]
+    # Basename-only: must NOT widen /.jsonl to parent dir or ancestor .jsonl.bak dir
+    assert "/work/proj" not in widened["paths"]
+    assert "/work/proj/" not in widened["paths"]
+    assert "/work/proj.jsonl.bak" not in widened["paths"]
+    assert f"claude:{uid_upper}" in widened["sessions"]
+    assert f"claude:{uid_upper.lower()}" in widened["sessions"]
+    assert "droid:3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b12" in widened["sessions"]
+
+    with pytest.raises(TypeError):
+        exclusions.expand_for_tool({"version": 1, "sessions": "not-a-list", "paths": []})
+
+    # _moved preserves original case in archived companion paths
+    moved = exclusions._moved(
+        Path("/Users/Alice/Projects/MyApp/sess-1/subagents/agent-1.jsonl"),
+        {
+            "originalPath": "/Users/Alice/Projects/MyApp/sess-1.jsonl",
+            "archivePath": "/Users/Alice/Archive/MyApp/sess-1.jsonl",
+        },
+    )
+    assert moved == Path("/Users/Alice/Archive/MyApp/sess-1/subagents/agent-1.jsonl")
+
+
+def test_exclusions_busy_exit_2_becomes_try_again_message():
+    busy = (
+        "excluded sessions could not be removed from the index because another slimetrail "
+        "process is using it"
+    )
+    fatal_stdout = json.dumps(
+        {
+            "version": 1,
+            "incomplete": True,
+            "diagnostics": [_diag("fatal", message=busy)],
+            "data": None,
+        }
+    )
+    for fn in (
+        lambda r: slimetrail.parse_search(r, limit=50),
+        slimetrail.parse_forget,
+    ):
+        with pytest.raises(SlimetrailError, match="try again"):
+            fn(RunResult(2, fatal_stdout))
+        with pytest.raises(SlimetrailError, match="try again"):
+            fn(RunResult(2, "", f"fatal: {busy}\n"))
+
+
+def test_second_line_of_defence_drops_excluded_hits_multihop_and_registry_blocked(tmp_path):
+    from ringleader import contentsearch, exclusions
+
+    _set_exclusions(tmp_path, sessions=["codex:secret-1"])
+    stdout = _envelope(
+        [
+            _raw_hit(id="open-1", ref="codex:open-1"),
+            _raw_hit(id="secret-1", ref="codex:secret-1"),
+            _raw_hit(id="child-1", ref="codex:child-1", parent_ref="codex:secret-1"),
+            _raw_hit(id="grand-1", ref="codex:grand-1", parent_ref="codex:child-1"),
+        ],
+        diagnostics=[_diag("sessions_excluded", message="left out codex:secret-1")],
+    )
+
+    def runner(argv):
+        if argv[1] == "--version":
+            return RunResult(0, "slimetrail 0.5.0\n")
+        return RunResult(0, stdout)
+
+    outcome = slimetrail.search(SearchRequest("q", ("codex",)), binary=Path(BINARY), runner=runner)
+    assert [h.id for h in outcome.hits] == ["open-1"]
+    assert outcome.excluded is True
+    # Does not duplicate an already-present sessions_excluded diagnostic
+    assert [d.code for d in outcome.diagnostics].count("sessions_excluded") == 1
+
+    # contentsearch.join drops multi-hop subagents AND hits blocked via registry record paths/buckets
+    path_only = exclusions.Exclusions(paths=(Path("/secret/custom-dir"),))
+    raw_hits = slimetrail.parse_search(
+        RunResult(
+            0,
+            _envelope(
+                [
+                    _raw_hit(id="open-1", ref="codex:open-1"),
+                    _raw_hit(id="PATH-BLOCKED", ref="codex:PATH-BLOCKED"),
+                    _raw_hit(id="sub-a", ref="codex:sub-a", parent_ref="codex:path-blocked"),
+                    _raw_hit(id="sub-b", ref="codex:sub-b", parent_ref="codex:sub-a"),
+                    _raw_hit(id="del-blocked", ref="codex:del-blocked"),
+                ]
+            ),
+        ),
+        limit=50,
+    ).hits
+    reg = {
+        "threads": [
+            {"sessionId": "path-blocked", "source": "codex", "file": "/secret/custom-dir/x.jsonl"},
+        ],
+        "archived": [
+            {"sessionId": "path-blocked", "source": "codex", "archivePath": "/other/x.jsonl"},
+        ],
+        "deleted": [
+            {"sessionId": "del-blocked", "source": "codex", "file": "/secret/custom-dir/d.jsonl"},
+        ],
+    }
+    joined = contentsearch.join(reg, raw_hits, max_snippets=3, excluded=path_only)
+    assert [m.hit.id for m in joined] == ["open-1"]
+
+
+def test_prepare_exclude_file_serializes_passed_snapshot_and_consulted_registry_uses_ephemeral(
+    tmp_path,
+):
+    from ringleader import exclusions
+    from ringleader import paths as rl_paths
+
+    _set_exclusions(tmp_path, sessions=["codex:ambient-1"])
+    snap = exclusions.Exclusions(sessions=(("codex", "snapshot-only-99"),))
+    out_path = slimetrail.prepare_exclude_file(snap)
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["sessions"] == ["codex:snapshot-only-99"]
+
+    # Consulted custom registry uses an ephemeral 0600 file and cleans it up after search
+    custom_reg = tmp_path / "custom-reg.json"
+    custom_reg.write_text('{"version": 2, "threads": [], "archived": [], "deleted": []}')
+    seen_files: list[Path] = []
+
+    def runner(argv):
+        if argv[1] == "--version":
+            return RunResult(0, "slimetrail 0.5.0\n")
+        seen_files.append(Path(argv[argv.index("--exclude-file") + 1]))
+        assert seen_files[-1].is_file()
+        return RunResult(0, _envelope([]))
+
+    with exclusions.consulting(custom_reg):
+        slimetrail.search(SearchRequest("q", ("codex",)), binary=Path(BINARY), runner=runner)
+    assert len(seen_files) == 1
+    assert seen_files[0] != rl_paths.slimetrail_exclusions_path()
+    assert not seen_files[0].exists()
+
+
+def test_stale_exclude_file_cleanup_with_pending_start_index_and_dead_pid(tmp_path):
+    from ringleader import paths as rl_paths
+
+    import cleanup_world as world
+
+    _set_exclusions(tmp_path, sessions=["codex:abc-123"])
+    stub = _write_stub(
+        tmp_path / "bin" / "slimetrail",
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "slimetrail 0.5.0"; exit 0; fi\n'
+        'echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"results":[]}}\'\n',
+    )
+    slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    state_file = rl_paths.slimetrail_exclusions_path()
+    assert state_file.is_file()
+
+    # Refuses to remove while exclusion list is still active
+    assert slimetrail.cleanup_exclude_file() is False
+    assert state_file.is_file()
+
+    # Clear list -> next search removes stale slimetrail-exclusions.json immediately
+    world.set_config(exclude_file=None)
+    slimetrail.search(SearchRequest("q", ("codex",)), binary=stub)
+    assert not state_file.exists()
+
+    # Drive real pending-marker creation through start_index(..., settle=0) with live PID
+    _set_exclusions(tmp_path, sessions=["codex:abc-123"])
+
+    class _FakeProc:
+        def __init__(self, pid: int, rc: int | None = None):
+            self.pid = pid
+            self._rc = rc
+
+        def poll(self) -> int | None:
+            return self._rc
+
+    slimetrail.start_index(
+        ("codex",),
+        binary=stub,
+        spawn=lambda _argv: _FakeProc(slimetrail.os.getpid()),
+        settle=0.0,
+    )
+    assert state_file.is_file()
+    world.set_config(exclude_file=None)
+    assert slimetrail.cleanup_exclude_file() is False
+    assert state_file.is_file()
+    assert slimetrail.cleanup_exclude_file(now=time.time() + 60.0) is True
+    assert not state_file.exists()
+
+    # Dead PID within grace window is cleaned up immediately
+    _set_exclusions(tmp_path, sessions=["codex:abc-123"])
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait(timeout=10)
+    slimetrail.start_index(
+        ("codex",),
+        binary=stub,
+        spawn=lambda _argv: _FakeProc(dead.pid),
+        settle=0.0,
+    )
+    world.set_config(exclude_file=None)
+    assert slimetrail.cleanup_exclude_file() is True
+    assert not state_file.exists()
+
+
+def test_forget_and_cli_exclusions_forget_cover_success_failure_and_unrecognized_files(
+    tmp_path, monkeypatch, capsys
+):
+    import cleanup_world as world
+    from cleanup_world import rl, rl_json
+
+    # forget() returns None without needing a binary when no list is active
+    assert slimetrail.forget() is None
+
+    # parse_forget rejects incomplete, problem diagnostics, bool counts, non-list unrecognized_files
+    for bad in (
+        json.dumps(
+            {
+                "version": 1,
+                "incomplete": True,
+                "diagnostics": [],
+                "data": {"removed": 0, "indexes_removed": 0, "unrecognized_files": []},
+            }
+        ),
+        json.dumps(
+            {
+                "version": 1,
+                "incomplete": False,
+                "diagnostics": [_diag("source_unavailable", "codex", "bad")],
+                "data": {"removed": 0, "indexes_removed": 0, "unrecognized_files": []},
+            }
+        ),
+        json.dumps(
+            {
+                "version": 1,
+                "incomplete": False,
+                "diagnostics": [],
+                "data": {"removed": True, "indexes_removed": 0, "unrecognized_files": []},
+            }
+        ),
+        json.dumps(
+            {
+                "version": 1,
+                "incomplete": False,
+                "diagnostics": [],
+                "data": {"removed": 0, "indexes_removed": 0, "unrecognized_files": "oops"},
+            }
+        ),
+    ):
+        with pytest.raises(SlimetrailError):
+            slimetrail.parse_forget(RunResult(0, bad))
+
+    # Timeout and OSError in forget()
+    _set_exclusions(tmp_path, sessions=["codex:secret-1"])
+
+    def timeout_runner(argv):
+        if argv[1] == "--version":
+            return RunResult(0, "slimetrail 0.5.0\n")
+        raise subprocess.TimeoutExpired(argv, 120)
+
+    with pytest.raises(slimetrail.SlimetrailTimeout, match="timed out"):
+        slimetrail.forget(binary=Path(BINARY), runner=timeout_runner)
+
+    def oserr_runner(argv):
+        if argv[1] == "--version":
+            return RunResult(0, "slimetrail 0.5.0\n")
+        raise OSError("boom")
+
+    with pytest.raises(SlimetrailUnavailable, match="could not run"):
+        slimetrail.forget(binary=Path(BINARY), runner=oserr_runner)
+
+    # Stub-based `rl data exclusions --forget` when search index dir exists:
+    idx_dir = slimetrail.index_dir()
+    idx_dir.mkdir(parents=True)
+    monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
+
+    # 1. Success (singular & plural)
+    ok_stub = _write_stub(
+        tmp_path / "bin-ok" / "slimetrail",
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "slimetrail 0.5.0"; exit 0; fi\n'
+        'echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"removed":1,"indexes_removed":0,"unmatched":["codex:secret-1"],"unrecognized_files":[]}}\'\n',
+    )
+    monkeypatch.setenv("PATH", str(ok_stub.parent))
+    code, out, err = rl(capsys, "data", "exclusions", "--forget")
+    assert code == 0
+    assert f"scrubbed search index: {idx_dir} (1 session removed)" in out
+    assert "no analysis index to scrub" not in out
+    assert "secret-1" not in out and "secret-1" not in err
+
+    # 2. Unrecognized files -> redacted, NOT reported as scrubbed, exits 1
+    unrec_stub = _write_stub(
+        tmp_path / "bin-unrec" / "slimetrail",
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "slimetrail 0.5.0"; exit 0; fi\n'
+        'echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"removed":0,"indexes_removed":0,"unmatched":[],"unrecognized_files":["backup-secret-1.db"]}}\'\n',
+    )
+    monkeypatch.setenv("PATH", str(unrec_stub.parent))
+    code_u, doc_u = rl_json(capsys, "data", "exclusions", "--forget")
+    assert code_u == 1
+    assert doc_u["scrubbedSearchIndex"] is None
+    assert doc_u["removedSearchSessions"] == 0
+    assert len(doc_u["failedIndexes"]) == 1
+    assert "secret-1" not in json.dumps(doc_u)
+    assert "<excluded>" in doc_u["failedIndexes"][0]["error"]
+
+    # 3. Binary unavailable/old -> exits 1 with failedIndexes
+    old_stub = _write_stub(
+        tmp_path / "bin-old" / "slimetrail",
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "slimetrail 0.4.0"; exit 0; fi\n',
+    )
+    monkeypatch.setenv("PATH", str(old_stub.parent))
+    code_f, doc_f = rl_json(capsys, "data", "exclusions", "--forget")
+    assert code_f == 1
+    assert doc_f["scrubbedSearchIndex"] is None
+    assert "0.5.0" in doc_f["failedIndexes"][0]["error"]
+    world.set_config(exclude_file=None)
+
+
+def test_exclusion_error_handled_in_after_timeout_and_picker_transcripts(tmp_path):
+    from ringleader import exclusions
+    from ringleader.picker import transcripts
+
+    def broken(_agents):
+        raise exclusions.ExclusionError("exclusion list missing")
+
+    note = slimetrail.after_timeout(slimetrail.SlimetrailTimeout("timed out"), ("codex",), broken)
+    assert note == "timed out; exclusion list missing"
+
+    seam = transcripts.TranscriptSearch(
+        search=lambda _req, _r: (_ for _ in ()).throw(exclusions.ExclusionError("bad list")),
+        start_index=lambda _agents, *, settle=0.5: (_ for _ in ()).throw(
+            exclusions.ExclusionError("bad list")
+        ),
+    )
+    assert transcripts.run(seam, SearchRequest("q", ("codex",)), slimetrail.KillableRunner(5)) == (
+        "bad list"
+    )
+    transcripts.build_index(seam, ("codex",))
+
+
+def test_doctor_works_with_0_5_0_and_warns_on_older_binary_with_exclusions(tmp_path):
+    _stage(tmp_path / "_vendor")
+    list_file = _set_exclusions(tmp_path, sessions=["codex:abc-123"])
+    ok_rows = _rows(tmp_path, runner=lambda argv: RunResult(0, "slimetrail 0.5.0\n"))
+    assert ok_rows[0]["state"] == "ok"
+    assert "0.5.0" in ok_rows[0]["detail"]
+
+    warn_rows = _rows(tmp_path, runner=lambda argv: RunResult(0, "slimetrail 0.4.0\n"))
+    assert warn_rows[0]["state"] == "warn"
+    assert "0.5.0" in warn_rows[0]["detail"]
+
+    # Broken exclusion file must not break rl doctor, and still warns for < 0.5.0
+    list_file.unlink()
+    still_ok = _rows(tmp_path, runner=lambda argv: RunResult(0, "slimetrail 0.5.0\n"))
+    assert still_ok[0]["state"] == "ok"
+    still_warn = _rows(tmp_path, runner=lambda argv: RunResult(0, "slimetrail 0.4.0\n"))
+    assert still_warn[0]["state"] == "warn"

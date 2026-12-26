@@ -184,7 +184,6 @@ def _content(args: argparse.Namespace, reg: dict[str, Any], scope: search.Scope,
     if sys.stderr.isatty():
         print("searching transcripts…", file=sys.stderr)
     try:
-        slimetrail.refuse_with_exclusions()
         executable = slimetrail.resolve_binary().path
         outcome = slimetrail.search(request, binary=executable)
     except slimetrail.SlimetrailTimeout as e:

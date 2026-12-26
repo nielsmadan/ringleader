@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from . import exclusions, registry
+from . import exclusions, registry, slimetrail
 from .analysis import ingest, store
 from .paths import analysis_dir, analysis_lock_path
 
@@ -38,6 +38,8 @@ class Stored:
     scrubbed_indexes: tuple[str, ...] = ()
     removed_sidecars: tuple[str, ...] = ()
     failed_indexes: tuple[IndexScrubFailure, ...] = ()
+    scrubbed_search_index: str | None = None
+    removed_search_sessions: int | None = None
 
 
 def _copies(row: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -142,6 +144,40 @@ def _remove_orphan_sidecars(
     return removed, failed
 
 
+def _forget_search_index(
+    excluded: exclusions.Exclusions,
+) -> tuple[str | None, int | None, list[IndexScrubFailure]]:
+    if not excluded:
+        slimetrail.cleanup_exclude_file(excluded=excluded)
+        return None, None, []
+    search_dir = slimetrail.index_dir()
+    if slimetrail.index_state(search_dir) == "absent":
+        return None, None, []
+    try:
+        forgotten = slimetrail.forget(excluded=excluded)
+    except (
+        slimetrail.SlimetrailUnavailable,
+        slimetrail.SlimetrailError,
+        exclusions.ExclusionError,
+    ) as error:
+        return None, None, [IndexScrubFailure(str(search_dir), str(error))]
+    if forgotten is None:
+        return None, None, []
+    if forgotten.unrecognized_files:
+        names = ", ".join(forgotten.unrecognized_files)
+        return (
+            None,
+            forgotten.removed,
+            [
+                IndexScrubFailure(
+                    str(search_dir),
+                    f"unrecognized files remain in search index directory: {names}",
+                )
+            ],
+        )
+    return str(search_dir), forgotten.removed, []
+
+
 def forget(registry_path: str) -> Stored:
     excluded = exclusions.current()
     registry_ids: tuple[str, ...] = ()
@@ -190,6 +226,10 @@ def forget(registry_path: str) -> Stored:
 
     removed_sidecars, sidecar_failed = _remove_orphan_sidecars(index_dir)
     failed.extend(sidecar_failed)
+
+    scrubbed_search_index, removed_search_sessions, search_failed = _forget_search_index(excluded)
+    failed.extend(search_failed)
+
     return Stored(
         registry_ids=registry_ids,
         index_transcripts=removed_transcripts,
@@ -197,4 +237,6 @@ def forget(registry_path: str) -> Stored:
         scrubbed_indexes=tuple(scrubbed),
         removed_sidecars=tuple(removed_sidecars),
         failed_indexes=tuple(failed),
+        scrubbed_search_index=scrubbed_search_index,
+        removed_search_sessions=removed_search_sessions,
     )

@@ -118,6 +118,7 @@ def render_search(
 _COMPACT_NOTE = (
     "compact coverage: reasoning, and tool output before its last 2 KB, were not searched"
 )
+_EXCLUDED_NOTE = "sessions on the exclusion list were left out"
 
 
 def _snippet_span(text: str, query: str, regex: bool) -> tuple[int, int] | None:
@@ -187,4 +188,6 @@ def render_content_search(
         lines.append("search incomplete: some sessions could not be read")
     if outcome.compact:
         lines.append(f"({_COMPACT_NOTE})")
+    if outcome.excluded:
+        lines.append(f"({_EXCLUDED_NOTE})")
     return "\n".join(lines)

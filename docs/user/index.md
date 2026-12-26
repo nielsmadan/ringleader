@@ -24,7 +24,7 @@ with [Agent setup](agent-setup.md).
 - [Archives and retention](archives-and-retention.md) — what archiving does, how to undo it by
   hand, compacting old archives into digests, and the cutoff after which you can't.
 - [Unattended clean-up](unattended-cleanup.md) — `rl cleanup` for sessions you name, the
-  exclusion list, and what is off while it is in use.
+  exclusion list, and how exclusions are scrubbed from stored text and indexes.
 - [Usage analytics](usage-analytics.md) — where your tokens went, subscription windows, and
   combining several machines.
 

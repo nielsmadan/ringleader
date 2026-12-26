@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import overview, registry, search
+from . import exclusions, overview, registry, search
+from .agents import canonical_agent
 from .slimetrail import Hit, Snippet
 
 NO_STORES = "no agent session stores found to search"
@@ -38,14 +40,31 @@ type _Key = tuple[str, str]
 type _Known = dict[_Key, tuple[dict[str, Any], bool]]
 
 
-def _known(reg: dict[str, Any]) -> _Known:
+def _norm_key(agent: str, sid: str) -> _Key:
+    return canonical_agent(agent), unicodedata.normalize("NFC", sid).casefold()
+
+
+def _known(reg: dict[str, Any], excluded: exclusions.Exclusions) -> tuple[_Known, frozenset[_Key]]:
+    archived_rows = reg.get("archived") or []
+    live_rows = reg.get("threads") or []
+    deleted_rows = reg.get("deleted") or []
+    blocked = frozenset(
+        _norm_key(*registry.identity(rec))
+        for rec in (*archived_rows, *live_rows, *deleted_rows)
+        if excluded.covers_record(rec)
+    )
     archived = {
         registry.identity(rec): (search.archived_thread(rec), True)
-        for rec in reg.get("archived") or []
+        for rec in archived_rows
+        if _norm_key(*registry.identity(rec)) not in blocked
     }
     # a session in both buckets is an unarchive in progress; the live thread is current
-    live = {registry.identity(t): (t, False) for t in reg.get("threads") or []}
-    return {**archived, **live}
+    live = {
+        registry.identity(t): (t, False)
+        for t in live_rows
+        if _norm_key(*registry.identity(t)) not in blocked
+    }
+    return {**archived, **live}, blocked
 
 
 def _cleaned(hit: Hit, *, child: bool) -> tuple[Snippet, ...]:
@@ -96,14 +115,46 @@ def _merged(a: ContentMatch, b: ContentMatch, *, max_snippets: int) -> ContentMa
     )
 
 
-def join(reg: dict[str, Any], hits: Sequence[Hit], *, max_snippets: int) -> list[ContentMatch]:
+def _is_excluded_chain(
+    key: _Key,
+    all_parents: dict[_Key, _Key | None],
+    excluded: exclusions.Exclusions,
+    blocked: frozenset[_Key],
+) -> bool:
+    seen: set[_Key] = set()
+    current: _Key | None = key
+    while current is not None and current not in seen:
+        seen.add(current)
+        if current in blocked or excluded.covers_session(*current):
+            return True
+        current = all_parents.get(current)
+    return False
+
+
+def join(
+    reg: dict[str, Any],
+    hits: Sequence[Hit],
+    *,
+    max_snippets: int,
+    excluded: exclusions.Exclusions | None = None,
+) -> list[ContentMatch]:
     """One row per session, in slimetrail's order. A subagent's hit folds into the session
     that spawned it when ringleader tracks that session or it matched too; any other hit
     ringleader does not track keeps a row of its own."""
-    known = _known(reg)
-    parents = {(hit.agent, hit.id): hit.parent for hit in hits}
+    active = exclusions.current() if excluded is None else excluded
+    known, blocked = _known(reg, active)
+    all_parents: dict[_Key, _Key | None] = {
+        _norm_key(hit.agent, hit.id): _norm_key(*hit.parent) if hit.parent is not None else None
+        for hit in hits
+    }
+    visible = [
+        hit
+        for hit in hits
+        if not _is_excluded_chain(_norm_key(hit.agent, hit.id), all_parents, active, blocked)
+    ]
+    parents = {(hit.agent, hit.id): hit.parent for hit in visible}
     rows: dict[_Key, ContentMatch] = {}
-    for hit in hits:
+    for hit in visible:
         own_key = (hit.agent, hit.id)
         key = _session_for(own_key, known, parents)
         row = _match(hit, known.get(key), child=key != own_key)

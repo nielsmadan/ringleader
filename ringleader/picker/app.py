@@ -26,12 +26,14 @@ from textual.widgets.option_list import Option
 from .. import (
     contract,
     errorlog,
+    exclusions,
     overview,
     refresh,
     registry,
     resume,
     revalidate,
     scanner,
+    search,
     slimetrail,
 )
 from ..agents import source_of
@@ -889,7 +891,13 @@ class PickerScreen(Screen[Choice | None]):
     def _joined(self) -> transcripts.Found:
         if self._last is None or self._last.outcome is None:
             return transcripts.Found()
-        return transcripts.join(self._reg, self._last.outcome, scope=self._scope, cwd=self.cwd)
+        try:
+            return transcripts.join(self._reg, self._last.outcome, scope=self._scope, cwd=self.cwd)
+        except exclusions.ExclusionError as error:
+            self._last = transcripts.Searched(
+                self._last.query, search.clean(str(error)) or transcripts.FAILED
+            )
+            return transcripts.Found()
 
     def _render_transcript_rows(self) -> None:
         keep = self._highlighted_id()
