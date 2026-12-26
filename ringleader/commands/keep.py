@@ -5,7 +5,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import guard_args, lifecycle, registry, stateio
+from .. import archive_paths, exclusions, guard_args, lifecycle, paths, registry, stateio
 from . import default_registry, unarchive
 
 
@@ -36,6 +36,17 @@ def cmd_keep(argv: list[str]) -> int:
 
     reg = registry.load_registry(args.registry)
     t = registry.find_session(reg, args.id)
+    if t is not None and t.get("file") and archive_paths.existing_live(t.get("file")) is None:
+        try:
+            archive_paths.check_not_unrecorded_archive(reg, t, paths.archive_root())
+        except exclusions.SessionExcluded:
+            raise
+        except RuntimeError:
+            print(
+                f"rl-keep: {args.id} is in the archive — run `rl session unarchive {args.id}` first",
+                file=sys.stderr,
+            )
+            return 1
 
     if t is None:
         ts = _archived_tombstone(reg, args.id)

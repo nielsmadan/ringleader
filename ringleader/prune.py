@@ -9,8 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import exclusions, overview, registry, revalidate, scanner
-from .archive_paths import archive_file, lifecycle_thread
+from . import exclusions, overview, paths, registry, revalidate, scanner
+from .archive_paths import archive_file, check_not_unrecorded_archive, lifecycle_thread
 from .batch import Txn, apply_batch, no_presence, run_batch
 from .compaction.apply import (
     archived_digest,
@@ -90,6 +90,7 @@ def _delete_candidate(
             return skip("session changed since selection")
         if changed := _disk_reason(candidate, file):
             return skip(changed)
+        check_not_unrecorded_archive(txn.reg, thread, paths.archive_root())
         reason = guard(thread, txn.live) if guard is not None else None
         if reason:
             return skip(reason)

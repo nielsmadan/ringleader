@@ -4,7 +4,7 @@ import argparse
 import sys
 from datetime import UTC, datetime
 
-from .. import guard_args, registry, scanner
+from .. import archive_paths, guard_args, paths, registry, scanner
 from . import default_registry
 
 
@@ -31,6 +31,7 @@ def cmd_delete(argv: list[str]) -> int:
 
     try:
         f = scanner.filesystem_path(t, "delete")
+        archive_paths.check_not_unrecorded_archive(reg, t, paths.archive_root())
         companions = scanner.companion_paths(t.get("source"), f)
         scanner.hide_from_picker(t)
     except RuntimeError as e:

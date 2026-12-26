@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from . import (
+    archive_paths,
     enrichment,
     export,
     harvesting,
     lifecycle,
+    paths,
     registry,
     revalidate,
     roundup,
@@ -309,6 +311,7 @@ def _delete_in(txn: Txn, op: DeleteOp, ctx: OpContext) -> Outcome:
         return thread
     try:
         transcript = scanner.filesystem_path(thread, "delete")
+        archive_paths.check_not_unrecorded_archive(txn.reg, thread, paths.archive_root())
         companions = scanner.companion_paths(thread.get("source"), transcript)
         scanner.hide_for_good(thread, ctx.last_look)
         transcript.unlink(missing_ok=True)
