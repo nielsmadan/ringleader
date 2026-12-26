@@ -973,3 +973,143 @@ def test_usage_code_classification_covers_every_slugline_code():
     assert whole.isdisjoint(missing)
     assert gaps.isdisjoint(missing)
     assert whole | gaps | missing == set(UsageCode)
+
+
+@pytest.mark.parametrize("totals", [False, True])
+@pytest.mark.parametrize("other_facts", [False, True])
+@pytest.mark.parametrize("code", [UsageCode.SOURCE_CHANGED, UsageCode.SOURCE_UNAVAILABLE])
+def test_dropped_file_makes_day_incomplete(
+    tmp_path, monkeypatch, capsys, totals, other_facts, code
+):
+    from slugline.usage import UsageDiagnostic
+
+    root = tmp_path.resolve() / "claude"
+    path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
+    path.parent.mkdir(parents=True)
+    if code == UsageCode.SOURCE_CHANGED:
+        path.write_text("", encoding="utf-8")
+    if other_facts:
+        _jsonl(
+            root / "project" / "22222222-2222-4222-8222-222222222222.jsonl",
+            {
+                "type": "assistant",
+                "sessionId": "22222222-2222-4222-8222-222222222222",
+                "timestamp": "2026-07-02T10:00:00Z",
+                "message": {"id": "ok", "model": "synthetic", "usage": {"input_tokens": 3}},
+            },
+        )
+    real_read = daily_cli.read_usage
+
+    def dropped(sources, *, exclude_file=None):
+        result = real_read(sources, exclude_file=exclude_file)
+        diagnostic = UsageDiagnostic(code, path, None, None)
+        coverage = replace(result.coverage[0], complete=False, diagnostics=(diagnostic,))
+        return replace(result, complete=False, coverage=(coverage, *result.coverage[1:]))
+
+    monkeypatch.setattr(daily_cli, "read_usage", dropped)
+    args = ["usage", "daily", "--source", "claude", "exclusive", str(root), *DAY_ARGS]
+    if totals:
+        args.append("--totals")
+    assert main(args) == 1
+    doc = json.loads(capsys.readouterr().out)
+    row = doc["coverage"][0]
+    assert (doc["version"], doc["complete"], doc["day_complete"]) == (1, False, False)
+    assert (row["complete"], row["day_complete"], row["undated_gaps"]) == (False, False, 1)
+    if totals:
+        assert (row["reason"], row["gaps"]) == (code.value, {code.value: 1})
+    else:
+        assert (doc["undated_gaps"], row["diagnostics"][0]["code"]) == (1, code.value)
+
+
+def test_unavailable_excluded_path_is_not_probed(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    from ringleader.exclusions import Exclusions
+    from slugline.usage import UsageDiagnostic
+
+    root = tmp_path.resolve() / "claude"
+    path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
+    source = UsageSource(Agent.CLAUDE, root, UsageAdmission.EXCLUSIVE)
+    diagnostic = UsageDiagnostic(UsageCode.SOURCE_UNAVAILABLE, path, None, None)
+    exclusions = Exclusions(sessions=(("claude", path.stem),))
+    real_stat = Path.stat
+
+    def guarded_stat(self, *args, **kwargs):
+        assert self != path
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", guarded_stat)
+    coverage = daily_cli._classify_diagnostics(
+        source,
+        [diagnostic],
+        complete=False,
+        day=date(2026, 7, 2),
+        zone=ZoneInfo("UTC"),
+        excluded=(exclusions, frozenset()),
+    )
+    assert (coverage.day_complete, coverage.undated_gaps) == (True, 1)
+
+
+def test_unavailable_existing_session_keeps_day_complete(tmp_path):
+    from zoneinfo import ZoneInfo
+
+    from ringleader.exclusions import Exclusions
+    from slugline.usage import UsageDiagnostic
+
+    root = tmp_path.resolve() / "claude"
+    path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("", encoding="utf-8")
+    coverage = daily_cli._classify_diagnostics(
+        UsageSource(Agent.CLAUDE, root, UsageAdmission.EXCLUSIVE),
+        [UsageDiagnostic(UsageCode.SOURCE_UNAVAILABLE, path, None, None)],
+        complete=False,
+        day=date(2026, 7, 2),
+        zone=ZoneInfo("UTC"),
+        excluded=(Exclusions(), frozenset()),
+    )
+    assert (coverage.day_complete, coverage.undated_gaps) == (True, 1)
+
+
+@pytest.mark.parametrize("totals", [False, True])
+def test_undated_damaged_line_in_both_forms(tmp_path, totals):
+    root = tmp_path.resolve() / "claude"
+    path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "type": "assistant",
+                "sessionId": path.stem,
+                "timestamp": "2026-07-02T10:00:00Z",
+                "message": {"id": "ok", "usage": {"input_tokens": 3}},
+            }
+        )
+        + "\n{broken\n",
+        encoding="utf-8",
+    )
+    args = ["--source", "claude", "exclusive", str(root), *DAY_ARGS]
+    if totals:
+        args.append("--totals")
+    doc = _json(_run(*args), 1)
+    assert (doc["day_complete"], doc["coverage"][0]["day_complete"]) == (True, True)
+    assert doc["coverage"][0]["undated_gaps"] == 1
+
+
+def test_other_harness_exclusion_does_not_hide_missing_file(tmp_path):
+    from zoneinfo import ZoneInfo
+
+    from ringleader.exclusions import Exclusions
+    from slugline.usage import UsageDiagnostic
+
+    root = tmp_path.resolve() / "claude"
+    path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
+    coverage = daily_cli._classify_diagnostics(
+        UsageSource(Agent.CLAUDE, root, UsageAdmission.EXCLUSIVE),
+        [UsageDiagnostic(UsageCode.SOURCE_UNAVAILABLE, path, None, None)],
+        complete=False,
+        day=date(2026, 7, 2),
+        zone=ZoneInfo("UTC"),
+        excluded=(Exclusions(sessions=(("codex", path.stem),)), frozenset()),
+    )
+    assert (coverage.day_complete, coverage.undated_gaps) == (False, 1)

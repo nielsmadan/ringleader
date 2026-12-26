@@ -443,7 +443,9 @@ def _classify_diagnostics(
     complete: bool,
     day: date,
     zone: tzinfo,
+    excluded: tuple[exclusion_list.Exclusions, frozenset[Path]],
 ) -> _DayCoverage:
+    exclusions, mixed_excluded_sources = excluded
     day_complete = complete or bool(diagnostics)
     undated_gaps = 0
     day_missing_usage = 0
@@ -465,6 +467,22 @@ def _classify_diagnostics(
             continue
         if stamp is None:
             undated_gaps += 1
+            path = diagnostic.source
+            if diagnostic.code == UsageCode.SOURCE_CHANGED:
+                day_complete = False
+            elif (
+                diagnostic.code == UsageCode.SOURCE_UNAVAILABLE
+                and path is not None
+                and _is_session_file(source, path)
+                and path not in mixed_excluded_sources
+                and not _agent_exclusions(exclusions, source.agent).covers(path)
+            ):
+                try:
+                    path.stat()
+                except (FileNotFoundError, NotADirectoryError):
+                    day_complete = False
+                except OSError:
+                    pass
         elif timestamp_on_day(stamp, day=day, zone=zone):
             day_complete = False
     return _DayCoverage(
@@ -734,6 +752,7 @@ def _prepare_source_coverage(
     *,
     day: date,
     zone: tzinfo,
+    exclusions: exclusion_list.Exclusions,
 ) -> tuple[bool, tuple[UsageDiagnostic, ...], _DayCoverage, SourceCoverageInput]:
     saw_excluded = scanned.saw_list_excluded
     kept: list[UsageDiagnostic] = []
@@ -744,7 +763,12 @@ def _prepare_source_coverage(
             kept.append(diagnostic)
     complete = scanned.report.complete or (not kept and saw_excluded)
     day_coverage = _classify_diagnostics(
-        scanned.source, kept, complete=complete, day=day, zone=zone
+        scanned.source,
+        kept,
+        complete=complete,
+        day=day,
+        zone=zone,
+        excluded=(exclusions, filtered.mixed_excluded_sources),
     )
     coverage_input = SourceCoverageInput(
         harness=scanned.source.agent.value,
@@ -854,7 +878,16 @@ def _document(request: _DailyRequest) -> tuple[dict[str, object], bool]:
         if all_excluded is not None:
             all_excluded.add(key)
     prepared = [
-        (item, *_prepare_source_coverage(item, filtered, day=request.day, zone=request.zone))
+        (
+            item,
+            *_prepare_source_coverage(
+                item,
+                filtered,
+                day=request.day,
+                zone=request.zone,
+                exclusions=effective,
+            ),
+        )
         for item in scanned
     ]
     day_facts = _select_day_facts(
