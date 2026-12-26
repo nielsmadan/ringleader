@@ -508,6 +508,33 @@ def test_edits_apply_where_pi_applies_them(
     assert "edited_messages" in result["omitted_setup"]
 
 
+@pytest.mark.parametrize(
+    ("target", "first", "last", "expected"),
+    [
+        (1, None, {"content": "SRC_NEW"}, ["SRC_NEW", "Ran", "SRC_CAME_BACK", "SRC_A"]),
+        (1, {"content": "SRC_NEW"}, None, ["Ran", "SRC_CAME_BACK", "SRC_A"]),
+        (2, None, {"content": "SRC_NEW"}, ["SRC_ASKED", "Ran", "SRC_CAME_BACK", "SRC_A"]),
+        (2, {"content": "SRC_NEW"}, None, ["SRC_ASKED", "SRC_CAME_BACK", "SRC_A"]),
+        (3, None, {"content": "SRC_NEW"}, ["SRC_ASKED", "Ran", "SRC_CAME_BACK", "SRC_A"]),
+        (3, {"content": "SRC_NEW"}, None, ["SRC_ASKED", "Ran", "SRC_A"]),
+    ],
+)
+def test_the_last_edit_of_an_entry_counts(
+    convert: Callable[..., Rows], target: int, first: Any, last: Any, expected: list[str]
+) -> None:
+    rows = convert(
+        _user("SRC_ASKED"),
+        {"role": "bashExecution", "command": "x", "output": "", "exitCode": 0},
+        {"type": "branch_summary", "fromId": "root", "summary": "SRC_CAME_BACK"},
+        _edited(target, first),
+        _edited(target, last),
+        _answer("SRC_A"),
+    )
+    words = ("SRC_ASKED", "SRC_NEW", "Ran", "SRC_CAME_BACK", "SRC_A")
+    spoken = [next(word for word in words if word in text) for _, text in _spoken(rows)]
+    assert spoken == expected
+
+
 def _compaction(first: int, summary: str) -> dict[str, Any]:
     kept = f"{first:08d}"
     return {
@@ -541,6 +568,64 @@ def test_an_older_compaction_in_the_kept_range_is_left_out(world: World, fork: C
         [_said("SRC_KEPT")],
     )
     assert "superseded_summaries" in result["omitted_setup"]
+
+
+def test_an_edit_can_remove_an_image(convert: Callable[..., Rows]) -> None:
+    old, kept = (
+        {"type": "image", "mimeType": "image/png", "data": base64.b64encode(data).decode()}
+        for data in (b"SRC_old image", b"SRC_kept image")
+    )
+    rows = convert(
+        {"role": "user", "content": [_said("SRC_OLD"), old]},
+        _answer("SRC_A"),
+        {"role": "user", "content": [_said("SRC_KEPT"), kept]},
+        _edited(1, {"content": "SRC_NEW"}),
+        _answer("SRC_B"),
+    )
+    assert [text for _, text in _spoken(rows)] == ["SRC_NEW", "SRC_A", "SRC_KEPT", "SRC_B"]
+    images = [
+        block["data"]
+        for row in rows
+        if row["type"] == "message"
+        for block in row["message"]["content"]
+        if block["type"] == "image"
+    ]
+    assert images == [kept["data"]]
+
+
+def test_edits_of_rows_that_pi_does_not_send_change_nothing(convert: Callable[..., Rows]) -> None:
+    rows = convert(
+        _user("SRC_OLD"),
+        _answer("SRC_A"),
+        {"type": "custom", "customType": "state", "data": 1},
+        _compaction(1, "SRC_OLDER_SUMMARY"),
+        _user("SRC_ASKED"),
+        _compaction(1, "SRC_SUMMARY"),
+        _edited(3, {"content": "SRC_NEW"}),
+        _edited(4, None),
+        _edited(9, None),
+        {"role": "system", "content": "SRC_PROMPT"},
+        _answer("SRC_DONE"),
+    )
+    assert _spoken(rows) == [
+        ("user", "SRC_OLD"),
+        ("assistant", "SRC_A"),
+        ("user", "SRC_ASKED"),
+        ("compaction", "SRC_SUMMARY"),
+        ("assistant", "SRC_DONE"),
+    ]
+
+
+def test_refuses_a_session_whose_summary_was_removed(world: World, refuse: Call) -> None:
+    entries = (
+        _user("SRC_OLD"),
+        _answer("SRC_A"),
+        _compaction(1, "SRC_SUMMARY"),
+        _edited(3, None),
+        _answer("SRC_DONE"),
+    )
+    world.seal(jsonl(_session(*entries)))
+    refuse("unsupported_history")
 
 
 def test_separate_compactions_are_all_kept(convert: Callable[..., Rows]) -> None:
@@ -613,6 +698,20 @@ def test_a_call_that_an_earlier_turn_left_open_gets_pis_own_result(
         True,
         [_said("No result provided")],
     )
+
+
+def test_pis_own_result_before_a_custom_message_stays_a_result(world: World, fork: Call) -> None:
+    note = {"type": "custom_message", "customType": "note", "content": "SRC_NOTE", "display": False}
+    world.seal(jsonl(_session(_user("SRC_ASKED"), _calls("open"), note, _answer("SRC_DONE"))))
+    result = fork()
+    assert _spoken(records(Path(result["native_path"]).read_bytes())) == [
+        ("user", "SRC_ASKED"),
+        ("assistant", ""),
+        ("toolResult", "No result provided"),
+        ("custom_message", "SRC_NOTE"),
+        ("assistant", "SRC_DONE"),
+    ]
+    assert result["hidden_context"] == [{"kind": "custom_message:note", "count": 1}]
 
 
 def _pairs(rows: Rows) -> list[tuple[str, str]]:
@@ -1250,7 +1349,8 @@ def test_an_operation_of_the_former_writer_is_refused_with_its_stand(
     message = refuse("operation_conflict")
     assert stand.format(session=session) in message
     assert "new operation ID" in message
-    assert (str(world.copy().parent) in message) == ("before it published" in stand)
+    assert str(world.copy().parent) in message
+    assert f".ringleader-{OPERATION}-*.pending" in message
     error = discard(exit_code=1)["error"]
     assert (error["code"], stand.format(session=session) in error["message"]) == (
         "operation_conflict",
@@ -1269,7 +1369,9 @@ def test_an_unreadable_operation_of_the_former_writer_may_have_a_session(
         with pytest.raises(KeyboardInterrupt):
             main(_argv("fork-checkpoint", world.flags()))
     (world.journal / OPERATION / "journal.json").write_text("{SRC_")
-    assert "its session may already exist" in refuse("operation_conflict")
+    message = refuse("operation_conflict")
+    assert "its session may already exist" in message
+    assert f".ringleader-{OPERATION}-*.pending" in message
     assert world.children() == []
 
 

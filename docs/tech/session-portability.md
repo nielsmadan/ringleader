@@ -67,8 +67,9 @@ There are no default stores, fuzzy IDs, or writer fallbacks.
   be `.pi` or `sessions`.
 - The provider and the complete model ID are exact, and both are bound to the operation.
 - Content the Pi reader refuses in an ordinary conversion refuses here with
-  `unsupported_history`, apart from the rows below. That includes unfamiliar row types and a
-  tool call that is answered only after a later message.
+  `unsupported_history`, apart from the rows below. That includes unfamiliar row types, a
+  tool call that is answered only after a later message, and a compaction with no message
+  before it.
 
 How the fork treats rows that Pi itself treats specially:
 
@@ -81,7 +82,8 @@ How the fork treats rows that Pi itself treats specially:
 | tool call without a result in an earlier turn | Pi's own result `No result provided` |
 | failed tool result with an image | kept, with the image |
 | custom message, also a hidden one | kept, with its type, and hidden if it was hidden |
-| context edit | applied: the fork holds the edited text |
+| context edit | applied: the fork holds the edited text, and the last edit of an entry counts |
+| context edit that removes the summary of the latest compaction | refused with `unsupported_history` |
 | compaction | kept, with the history before it |
 | compaction inside the range that a later one keeps | its summary is left out, because Pi ignores it; the messages stay |
 | context edit in a compacted session, if it changes what follows the summary or was kept | the fork holds only what the model sees: summary, kept messages and later turns. `omitted_setup` then names `summarized_history` |
@@ -120,8 +122,9 @@ what a forced end can leave behind are described there.
 An operation that an earlier version of this command started for Pi has no private journal. Its
 ID refuses with `operation_conflict`, and so does a discard. The message says whether its session
 was published, may exist, or was never published. Look for the session in the destination before
-you fork again with a new operation ID, or the conversation can end up there twice. Such an
-operation keeps its copy of the conversation in `artifacts.json`, as described for
+you fork again with a new operation ID, or the conversation can end up there twice. The message
+also names the two places that can still hold a copy of the conversation: the operation's folder,
+and a `.pending` file in the destination. Both are described for
 [Codex](#detached-codex-checkpoint-handoff).
 
 ### Pi launch

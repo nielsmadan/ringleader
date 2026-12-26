@@ -198,18 +198,27 @@ def _message(row: Row, message: Row, names: dict[str, str]) -> Row:
 
 def _editable(path: list[Row]) -> dict[str, bool]:
     """Entries whose context an edit can change, and whether Pi also accepts new content for them."""
-    kinds = {row["id"]: _role(row) or row.get("type") for row in path}
-    excluded = {
-        row["id"]
+    summaries = [row["id"] for row in path if row.get("type") == "compaction"]
+    messages = {
+        row["id"]: message.get("role") in EDITABLE
         for row in path
-        if (message := message_of(row)) is not None and message.get("excludeFromContext")
+        if (message := message_of(row)) is not None
+        and message.get("role") in (*EDITABLE, "bashExecution")
+        and not message.get("excludeFromContext")
     }
-    return {
-        key: kind in EDITABLE or kind == "custom_message"
-        for key, kind in kinds.items()
-        if key not in excluded
-        and kind in (*EDITABLE, "custom_message", "branch_summary", "bashExecution", "compaction")
+    others = {
+        row["id"]: row["type"] == "custom_message"
+        for row in path
+        if row.get("type") in ("custom_message", "branch_summary") or row["id"] in summaries[-1:]
     }
+    return messages | others
+
+
+def _overridden(path: list[Row]) -> set[str]:
+    """Edits that a later edit of the same entry replaces."""
+    edits = [row for row in path if row.get("type") == "context_edit"]
+    last = {str(row.get("targetId")): row["id"] for row in edits}
+    return {row["id"] for row in edits} - set(last.values())
 
 
 def _edit(row: Row, editable: dict[str, bool], calls: dict[str, dict[str, str]]) -> Row:
@@ -227,14 +236,15 @@ def _edit(row: Row, editable: dict[str, bool], calls: dict[str, dict[str, str]])
 def readable(path: list[Row]) -> list[Row]:
     """The branch for Pi's ordinary reader; it takes hidden messages out of the history, so all
     of them are shown here and the writer hides them again."""
-    superseded, calls, editable = _superseded(path), _call_ids(path), _editable(path)
+    calls, editable = _call_ids(path), _editable(path)
+    without_effect = _superseded(path) | _overridden(path)
 
     def change(row: Row) -> Row:
         message = message_of(row)
         if message is not None:
             return _message(row, message, calls.get(row["id"], {}))
         kind = row.get("type")
-        if row["id"] in superseded:
+        if row["id"] in without_effect:
             return _state(row)
         if kind == "context_edit":
             return _edit(row, editable, calls)

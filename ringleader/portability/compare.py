@@ -68,7 +68,7 @@ def flattened_checkpoint(profile: str) -> Normalization:
     )
 
 
-def _attachment_ids(messages: tuple[Message, ...]) -> set[str]:
+def attachment_ids(messages: tuple[Message, ...]) -> set[str]:
     return {
         part.attachment_id
         for message in messages
@@ -81,7 +81,7 @@ def _attachment_ids(messages: tuple[Message, ...]) -> set[str]:
 def flattened(conversation: Conversation) -> Conversation:
     if not conversation.checkpoints:
         return conversation
-    used = _attachment_ids(conversation.context)
+    used = attachment_ids(conversation.context)
     return model_view(
         replace(
             conversation,

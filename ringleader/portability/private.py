@@ -67,25 +67,24 @@ def _load(store: OperationStore, operation_id: str) -> tuple[Operation, Receipt 
 def _foreign(store: OperationStore, operation_id: str) -> str:
     """How an operation without a receipt stands; it cannot be continued on the private path."""
     start = "Operation ID belongs to another command or an earlier version, which cannot continue"
+    look = "Look for it in the destination before you use a new operation ID"
+    copies = (
+        f"The conversation may also be in {store.directory(operation_id)} and in a file "
+        f".ringleader-{operation_id}-*.pending in the destination"
+    )
     try:
         operation = store.load(operation_id)
     except UNREADABLE:
-        return (
-            f"{start}: its journal is unreadable, so its session may already exist. "
-            "Look for it in the destination before you use a new operation ID"
-        )
+        stand = f"its journal is unreadable, so its session may already exist. {look}"
+        return f"{start}: {stand}. {copies}"
     session = operation.target.native_id
     if operation.state == "complete":
-        return f"{start}: it published session {session}. Use a new operation ID for another one"
-    if any(not step.name.startswith("prepare:") for step in operation.steps):
-        return (
-            f"{start}: it was interrupted and session {session} may already exist. "
-            "Look for it in the destination before you use a new operation ID"
-        )
-    return (
-        f"{start}: it was interrupted before it published session {session}. Use a new operation "
-        f"ID; {store.directory(operation_id)} still holds its copy of the conversation"
-    )
+        stand = f"it published session {session}. Use a new operation ID for another one"
+    elif any(not step.name.startswith("prepare:") for step in operation.steps):
+        stand = f"it was interrupted and session {session} may already exist. {look}"
+    else:
+        stand = f"it was interrupted before it published session {session}. Use a new operation ID"
+    return f"{start}: {stand}. {copies}"
 
 
 def _not_deleted(store: OperationStore, operation_id: str, error: OSError) -> str:

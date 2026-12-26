@@ -29,7 +29,7 @@ from .checkpoint import (
     hiding_content,
     publish_checkpoint,
 )
-from .compare import flattened
+from .compare import attachment_ids, flattened, model_view
 from .launch import ProbeRunner
 from .model import Checkpoint, Conversation, Identity, PreservationError
 from .operations import ContextCount, digest, encode
@@ -113,10 +113,18 @@ def _expressible(checkpoint: Checkpoint, positions: dict[str, int]) -> bool:
     )
 
 
+def _viewed(conversation: Conversation) -> Conversation:
+    """The history as the model sees it, without images that an edit took out."""
+    viewed = model_view(conversation, hides=False)
+    used = attachment_ids(viewed.history)
+    kept = tuple(item for item in viewed.attachments if item.id in used)
+    return replace(viewed, attachments=kept)
+
+
 def _expressed(conversation: Conversation) -> Conversation:
     """The conversation with only checkpoints that a Pi file can hold; Pi reads the last one only."""
     if not conversation.checkpoints:
-        return conversation
+        return _viewed(conversation)
     positions = {message.id: index for index, message in enumerate(conversation.history)}
     *older, latest = conversation.checkpoints
     if not _expressible(latest, positions):
@@ -247,7 +255,8 @@ def _published_row(row: dict[str, Any], projection: PiProjection) -> dict[str, A
         origin = projection.origins[key]
         message |= {"api": origin.api, "provider": origin.provider, "model": origin.model}
     custom = projection.customs.get(key)
-    if custom is None:
+    # Pi's own result for an open call carries the locator of the row that came next
+    if custom is None or message["role"] == "toolResult":
         return {**row, "message": message}
     entry = {name: value for name, value in row.items() if name != "message"}
     entry |= {
