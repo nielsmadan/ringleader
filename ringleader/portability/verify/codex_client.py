@@ -58,6 +58,7 @@ class Client:
             text=True,
         )
         self.queue: queue.Queue[dict[str, Any] | VerificationFailed] = queue.Queue()
+        self.reader_failure: VerificationFailed | None = None
         self.notified: list[str] = []
         self.counter = 0
         self.reader = threading.Thread(target=self._receive, daemon=True)
@@ -86,14 +87,14 @@ class Client:
                 try:
                     parsed = json.loads(line)
                 except ValueError as exc:
-                    self.queue.put(
+                    self._fail(
                         VerificationFailed(
                             f"self-verification failed: codex app-server returned invalid JSON: {exc}"
                         )
                     )
                     return
                 if not isinstance(parsed, dict):
-                    self.queue.put(
+                    self._fail(
                         VerificationFailed(
                             "self-verification failed: codex app-server returned non-object JSON: "
                             f"{type(parsed).__name__}"
@@ -102,16 +103,22 @@ class Client:
                     return
                 self.queue.put(parsed)
         except (OSError, UnicodeDecodeError) as exc:
-            self.queue.put(
+            self._fail(
                 VerificationFailed(f"self-verification failed: codex app-server pipe error: {exc}")
             )
             return
-        self.queue.put(
+        with suppress(subprocess.TimeoutExpired):
+            self.process.wait(timeout=0.2)
+        self._fail(
             VerificationFailed(
                 "self-verification failed: codex app-server closed stdout before responding "
                 f"(exit={self.process.poll()}, stderr tail: {self._stderr_tail()!r})"
             )
         )
+
+    def _fail(self, error: VerificationFailed) -> None:
+        self.reader_failure = error
+        self.queue.put(error)
 
     def _send(self, value: dict[str, Any]) -> None:
         stdin = self._pipe(self.process.stdin)
@@ -119,6 +126,9 @@ class Client:
             stdin.write(json.dumps(value) + "\n")
             stdin.flush()
         except OSError as exc:
+            self.reader.join(timeout=1)
+            if self.reader_failure is not None:
+                raise self.reader_failure from exc
             raise VerificationFailed(
                 f"self-verification failed: codex app-server stdin closed: {exc}"
             ) from exc
