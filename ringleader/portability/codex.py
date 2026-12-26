@@ -1071,6 +1071,45 @@ def _provider_configuration(provider: str) -> tuple[tuple[str, str], ...]:
     return () if provider == DEFAULT_PROVIDER else (("model_provider", provider),)
 
 
+def rollout_ref(thread_id: str, now: datetime) -> str:
+    return now.strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-") + thread_id + ".jsonl"
+
+
+def registration_payload(
+    request: TargetRequest,
+    ref: str,
+    now: datetime,
+    provider: str,
+    version: str,
+    preview: str,
+) -> dict[str, Any]:
+    epoch, epoch_ms = int(now.timestamp()), int(now.timestamp() * 1000)
+    return {
+        "id": request.identity.native_id,
+        "rollout_path": str(request.roots.store / ref),
+        "created_at": epoch,
+        "updated_at": epoch,
+        "created_at_ms": epoch_ms,
+        "updated_at_ms": epoch_ms,
+        "recency_at": epoch,
+        "recency_at_ms": epoch_ms,
+        "source": "cli",
+        "model_provider": provider,
+        "cwd": str(request.roots.cwd),
+        "title": request.title,
+        "name": request.title,
+        "preview": preview,
+        "first_user_message": preview,
+        "sandbox_policy": '{"type":"read-only"}',
+        "approval_mode": "on-request",
+        "has_user_event": 1,
+        "history_mode": "legacy",
+        "cli_version": version,
+        "tokens_used": 0,
+        "originator": "ringleader",
+    }
+
+
 def _session_meta(
     conversation: Conversation,
     request: TargetRequest,
@@ -1250,8 +1289,7 @@ class CodexAdapter:
         schema = codex_state.inspect_database(request.roots, self.schemas)
         version = cli_version(request.runtime_version) if request.runtime_version else PINNED[0]
         now = datetime.now(UTC)
-        target = request.identity.native_id
-        ref = now.strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-") + target + ".jsonl"
+        ref = rollout_ref(request.identity.native_id, now)
         applied = self.normalizations(PROFILE)
         provider = dict(request.target_configuration).get("model_provider") or _configured_provider(
             request.roots
@@ -1262,31 +1300,7 @@ class CodexAdapter:
             conversation = flattened(conversation)
             rows, preview = self._rows(conversation, request, now, version, provider)
             applied = (*applied, flattened_checkpoint(PROFILE.name), FLATTENED_VIEW)
-        epoch = int(now.timestamp())
-        payload = {
-            "id": target,
-            "rollout_path": str(request.roots.store / ref),
-            "created_at": epoch,
-            "updated_at": epoch,
-            "created_at_ms": int(now.timestamp() * 1000),
-            "updated_at_ms": int(now.timestamp() * 1000),
-            "recency_at": epoch,
-            "recency_at_ms": int(now.timestamp() * 1000),
-            "source": "cli",
-            "model_provider": provider,
-            "cwd": str(request.roots.cwd),
-            "title": request.title,
-            "name": request.title,
-            "preview": preview,
-            "first_user_message": preview,
-            "sandbox_policy": '{"type":"read-only"}',
-            "approval_mode": "on-request",
-            "has_user_event": 1,
-            "history_mode": "legacy",
-            "cli_version": version,
-            "tokens_used": 0,
-            "originator": "ringleader",
-        }
+        payload = registration_payload(request, ref, now, provider, version, preview)
         return NativeStage(
             request.identity,
             PROFILE,

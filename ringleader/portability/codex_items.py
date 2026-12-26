@@ -26,9 +26,8 @@ PHASE = "codex.phase"
 BASE_INSTRUCTIONS = "codex.base_instructions"
 COMPACTION = "codex.compaction"
 OPAQUE_KINDS = frozenset({("codex", PHASE), ("codex", BASE_INSTRUCTIONS), ("codex", COMPACTION)})
-COMPACTION_FIELDS = frozenset(
-    {"type", "id", "encrypted_content", "internal_chat_message_metadata_passthrough"}
-)
+PASSTHROUGH = "internal_chat_message_metadata_passthrough"
+COMPACTION_FIELDS = frozenset({"type", "id", "encrypted_content", PASSTHROUGH})
 PHASES = ("commentary", "final_answer")
 DEFAULT_DETAIL = "high"
 SCRIPT_FAILED = "Script failed\nWall time "
@@ -287,7 +286,7 @@ def check_metadata(
                 skipped_metadata[key] += 1
 
 
-def _marked(text: str, markers: tuple[tuple[str, str], ...]) -> bool:
+def marked(text: str, markers: tuple[tuple[str, str], ...]) -> bool:
     trimmed = text.strip().lower()
     return any(
         trimmed.startswith(start.lower()) and trimmed.endswith(end.lower())
@@ -296,7 +295,7 @@ def _marked(text: str, markers: tuple[tuple[str, str], ...]) -> bool:
 
 
 def _content_kinds(payload: dict[str, Any], count: int) -> list[str] | None:
-    passthrough = payload.get("internal_chat_message_metadata_passthrough")
+    passthrough = payload.get(PASSTHROUGH)
     kinds = as_object(passthrough).get("content_item_kinds") if passthrough is not None else None
     if kinds is None:
         return None
@@ -328,9 +327,9 @@ def _classify(
     text = block.get("text") if block.get("type") == "input_text" else None
     if role not in ("user", "developer") or not isinstance(text, str):
         return "authored"
-    if _marked(text, CARRIED_MARKERS):
+    if marked(text, CARRIED_MARKERS):
         return "carry"
-    if role == "developer" or _marked(text, BOOTSTRAP_MARKERS):
+    if role == "developer" or marked(text, BOOTSTRAP_MARKERS):
         return "drop"
     return "authored"
 

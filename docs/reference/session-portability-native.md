@@ -585,6 +585,30 @@ Observed offline against the installed CLI with a loopback provider:
   rollout.
 - The TUI starts a background app-server daemon unless given `--no-daemon`. The
   offline sandbox blocked that daemon, so the TUI checks used the flag.
+- `developer_instructions` is recorded by the launch that sends a session's first request. Later
+  launches with another text or none keep sending the recorded one. A compaction records the text
+  of the launch it happens in; after one without a text, a later launch does not restore it.
+  Measured with `codex exec resume`, the app-server and the interactive `codex resume`, which all
+  reach the same line in `core/src/session/mod.rs`, function `publish_step_context`:
+  `let should_inject_full_context = previous.is_none();`. A launch that was killed after its
+  first request had set the text; one that was closed without a turn had not.
+- A session whose header and turns have no `multi_agent_version` resumes with the first version of
+  the sub-agent tools. The checkpoint fork therefore carries that field.
+- Taking turns back starts a new rollout with a `history_base` that points into the older one.
+
+The checkpoint fork case (`verify/codex_fork.py`) drives the installed app-server. Codex writes the
+source: tool calls, two of them in one turn, reasoning, a turn that is taken back, a compaction and
+a later turn that the sealed copy leaves out. The check joins the two rollouts, forks the copy,
+retries, and continues the fork and the source from the same point with the same questions. The
+requests must be equal without reasoning, instructions and item IDs, and must offer the same
+tools, at three moments: the first turn after a resume, the first turn after a compaction in the
+same process, and the first turn after another resume. Each time the fork's own
+`developer_instructions` must be in the request once, and nothing of the source's instructions.
+
+Measured 2026-12-26 with 0.179.0 on 390 random synthetic sessions forked through the command
+and resumed beside their raw copies: all requests were equal, over 13,000 model items. They mixed
+tool calls, structured and encrypted results, images, sub-agent messages, interrupted turns, open
+calls, readable and encrypted compactions, model changes and turns taken back.
 
 ### Registration and recovery boundary
 
@@ -972,8 +996,8 @@ Conversion journals under `conversion/` are never pruned. Each operation keeps i
 the source snapshot, the staged target bytes, and the publication intents, so one converted
 session accumulates three to four full copies of its content on disk, indefinitely. This is a
 known gap, not an oversight: nothing currently calls for it to be bounded, and recovery depends
-on the journal being present until a human or `rl data transaction` acts on it. A Claude Code or
-Pi `fork-checkpoint` is the exception: see its
+on the journal being present until a human or `rl data transaction` acts on it. A
+`fork-checkpoint` is the exception: see its
 [private journal](../tech/session-portability.md#private-journal-and-recovery).
 
 ## Final pairwise conversion sweep

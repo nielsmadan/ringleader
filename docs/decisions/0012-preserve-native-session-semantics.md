@@ -65,5 +65,11 @@ journal keeps the converted copy only until publication is confirmed and then on
 IDs, digests and paths. Recovery then rests on the published file's inode and digest. The caller
 can discard an unfinished operation by its ID. Ordinary conversions keep their full copies.
 
+*Amended 2026-12-26:* a checkpoint fork from Codex to Codex does not go through the canonical
+conversation. That form drops what only Codex can read again, such as an encrypted compaction,
+and refuses shapes that need no translation. The fork copies the rows it knows, and the finished
+file is replayed and compared with the source: every difference must be named in the result, or
+the fork is refused.
+
 Current contracts live in [session portability internals](../tech/session-portability.md)
 and [registry concurrency](../tech/registry.md#concurrent-mutations).

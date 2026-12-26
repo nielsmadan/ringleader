@@ -949,7 +949,8 @@ def _codex_env(base: Path) -> dict[str, str]:
 
 @pytest.mark.skipif(shutil.which("codex") is None, reason="needs the codex executable")
 def test_converted_target_survives_codex_migrate_rollouts(tmp_path):
-    from ringleader.portability.verify.codex import initialize, probe
+    from ringleader.portability.verify.codex import probe
+    from ringleader.portability.verify.codex_client import initialize
 
     executable = shutil.which("codex") or "codex"
     version, schema = probe(executable, tmp_path / "probe")

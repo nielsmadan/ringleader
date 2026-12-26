@@ -15,7 +15,7 @@ Tier = Literal["model-request-capture", "cli-acceptance", "user-override"]
 USER_OVERRIDE: Tier = "user-override"
 HARNESS_VERSION: dict[str, int] = {
     "claude-code": 6,
-    "codex": 5,
+    "codex": 6,
     "pi": 3,
     "opencode": 3,
     "droid": 3,
@@ -62,11 +62,14 @@ _AGENT_FILES: dict[str, frozenset[str]] = {
             "checkpoint.py",
             "codex.py",
             "codex_checkpoint.py",
+            "codex_history.py",
             "codex_items.py",
             "codex_paginated.py",
             "codex_state.py",
             "private.py",
             "verify/codex.py",
+            "verify/codex_client.py",
+            "verify/codex_fork.py",
         }
     ),
     "pi": frozenset(

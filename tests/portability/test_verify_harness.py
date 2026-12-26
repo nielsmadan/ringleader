@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
 
 import pytest
 from ringleader.portability.verify.claude import retried_messages
-from ringleader.portability.verify.codex import Client, client, with_base_instructions
+from ringleader.portability.verify.codex import with_base_instructions
+from ringleader.portability.verify.codex_client import Client, client
 from ringleader.portability.verify.common import VerificationFailed, require_outside_checkout
 
 FAKE_CODEX = """#!/usr/bin/env python3
@@ -381,3 +383,114 @@ def test_the_pi_fork_check_detects_what_a_wrong_fork_would_send(monkeypatch):
     for problem, body in wrong.items():
         with pytest.raises(VerificationFailed, match=problem):
             fork._require_history(checked, body, fork.CARRIED)
+
+
+def _codex_request(fork, said, mark="a", role=None, **changes):
+    texts = [fork.CHILD_RULE, role or fork.CHILD_ROLE]
+    setup = {"type": "message", "role": "developer", "content": [{"text": " ".join(texts)}]}
+    messages = [
+        {
+            "type": "message",
+            "id": f"msg_{mark}{index}",
+            "role": "user",
+            "content": [{"type": "input_text", "text": text}],
+        }
+        for index, text in enumerate(said)
+    ]
+    return {
+        "model": fork.MODEL,
+        "tools": [{"name": "exec_command"}],
+        "input": [setup, *messages],
+        **changes,
+    }
+
+
+def test_the_codex_fork_check_detects_what_a_wrong_fork_would_send():
+    from ringleader.portability.verify import codex_fork as fork
+
+    said = ("one", "two")
+    source = _codex_request(fork, said, "b", fork.SOURCE_ROLE)
+    right = _codex_request(fork, said)
+    fork._require_same(right, source, "now")
+    wrong = {
+        "model": {**right, "model": "another"},
+        "tools": {**right, "tools": []},
+        "continues alike": _codex_request(fork, said[:1]),
+        "names its items anew": _codex_request(fork, said, "b"),
+        "items have IDs": {
+            **right,
+            "input": [
+                {key: value for key, value in item.items() if key != "id"}
+                for item in right["input"]
+            ],
+        },
+        "times that the fork's role text is sent": _codex_request(fork, said, role="none"),
+        "stays out of the fork": _codex_request(fork, said, instructions=fork.SOURCE_BASE),
+        f"{fork.SOURCE_ROLE} stays out": _codex_request(
+            fork, said, role=f"{fork.CHILD_ROLE} {fork.SOURCE_ROLE}"
+        ),
+        f"{fork.AFTER_CUT} stays out": _codex_request(fork, said, metadata=fork.AFTER_CUT),
+        f"{fork.SOURCE_RULE} stays out": _codex_request(fork, said, metadata=fork.SOURCE_RULE),
+        f"{fork.WITHDRAWN} stays out": _codex_request(fork, said, metadata=fork.WITHDRAWN),
+        f"{fork.CHILD_RULE} reaches": json.loads(
+            json.dumps(right).replace(fork.CHILD_RULE, "none")
+        ),
+        r"tools \(now\)": {
+            **right,
+            "input": [
+                {"type": "additional_tools", "role": "developer", "tools": [{"name": "more"}]},
+                *right["input"],
+            ],
+        },
+    }
+    for problem, body in wrong.items():
+        with pytest.raises(VerificationFailed, match=problem):
+            fork._require_same(body, source, "now")
+    twice = _codex_request(fork, said, role=f"{fork.CHILD_ROLE} {fork.CHILD_ROLE}")
+    with pytest.raises(VerificationFailed, match="role text"):
+        fork._require_same(twice, source, "now")
+    toolless = {**source, "tools": []}
+    with pytest.raises(VerificationFailed, match="declares tools"):
+        fork._require_same({**right, "tools": []}, toolless, "now")
+
+
+def _rollout(store, name, said, base=None):
+    header = {"type": "session_meta", "payload": {"history_base": base} if base else {}}
+    rows = [header, *({"type": "event_msg", "payload": {"text": text}} for text in said)]
+    path = store / "sessions" / f"rollout-{name}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps(row).encode() + b"\n" for row in rows]
+    path.write_bytes(b"".join(lines))
+    return path, lines
+
+
+def test_the_codex_fork_check_joins_a_session_from_all_its_files(tmp_path):
+    from ringleader.portability.verify import codex_fork as fork
+
+    names = [str(number) * 36 for number in range(3)]
+    _, first = _rollout(tmp_path, names[0], ["a", "withdrawn"])
+    base = {"thread_id": names[0], "end_byte_offset": len(b"".join(first[:2]))}
+    _, second = _rollout(tmp_path, names[1], ["b", "withdrawn"], base)
+    base = {"thread_id": names[1], "end_byte_offset": len(b"".join(second[:2]))}
+    path, third = _rollout(tmp_path, names[2], ["c"], base)
+    assert fork.joined(tmp_path, path) == b"".join([*first[:2], *second[:2], *third])
+    (tmp_path / "sessions" / f"rollout-{names[0]}.jsonl").unlink()
+    with pytest.raises(VerificationFailed, match="older file"):
+        fork.joined(tmp_path, path)
+
+
+def test_the_codex_fork_check_cuts_after_the_turn_that_gives_the_answer():
+    from ringleader.portability.verify import codex_fork as fork
+
+    rows = [
+        {"payload": {"text": "ANSWER"}},
+        {"payload": {"type": "task_complete", "last_agent_message": "ANSWER"}},
+        {"payload": {"text": "ANSWER"}},
+        {"payload": {"type": "task_complete", "last_agent_message": "ANSWER"}},
+        {"payload": {"text": "later"}},
+        {"payload": {"type": "task_complete", "last_agent_message": "later"}},
+    ]
+    lines = [json.dumps(row).encode() + b"\n" for row in rows]
+    assert fork._until(b"".join(lines), "ANSWER") == b"".join(lines[:4])
+    with pytest.raises(VerificationFailed, match="answers MISSING"):
+        fork._until(b"".join(lines), "MISSING")

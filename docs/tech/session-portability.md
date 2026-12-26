@@ -113,19 +113,14 @@ Refusal (nonzero) is `{ "version": 1, "status": "refused", "error": {
 "code": "…", "message": "…" } }`. Branch on `code`, not the explanatory
 message: `invalid_request`, `unsupported_harness`, `unsafe_path`, `unsafe_source`,
 `source_changed`, `source_identity_mismatch`, `unfinished_turn`, `unsupported_history`,
-`unsupported_writer`, `writer_changed`, `operation_conflict`, `operation_discarded`,
-`cleanup_failed` or `publication_failed`.
+`unsupported_writer`, `unsupported_destination` (Claude Code and Codex), `writer_changed`,
+`operation_conflict`, `operation_discarded`, `cleanup_failed` or `publication_failed`.
 
 The fork uses the [private journal](#private-journal-and-recovery): retries, discarding, and
 what a forced end can leave behind are described there.
 
-An operation that an earlier version of this command started for Pi has no private journal. Its
-ID refuses with `operation_conflict`, and so does a discard. The message says whether its session
-was published, may exist, or was never published. Look for the session in the destination before
-you fork again with a new operation ID, or the conversation can end up there twice. The message
-also names the two places that can still hold a copy of the conversation: the operation's folder,
-and a `.pending` file in the destination. Both are described for
-[Codex](#detached-codex-checkpoint-handoff).
+An operation that an earlier version of this command started for Pi refuses with
+`operation_conflict`; see [operations of earlier versions](#operations-of-earlier-versions).
 
 ### Pi launch
 
@@ -145,27 +140,12 @@ On a Mac Studio, a synthetic 128 MiB session with 42,000 rows and 15 compactions
 
 ## Detached Codex checkpoint handoff
 
-`rl session fork-checkpoint --source-agent codex` takes the same flags, result,
-refusal shape, path rules and retry key as the
-[Pi handoff](#detached-pi-checkpoint-handoff). It is verified for Codex 0.179.0
-only. This version gate is separate from the pinned versions `rl session convert`
-and `fork` accept.
-
-The producer's artifact is the leading bytes of a native paginated rollout, from
-offset 0 through the newline of a successful turn's `task_complete`. The file rules are
-those of Pi, except that any read-only mode is accepted and the size is at most 16 MiB. No
-staging path component may be `.codex`, `sessions` or `archived_sessions`. Pass the native
-thread UUID and the artifact's SHA-256 out of band. Nothing here captures or stages that
-artifact, and the writer has not been checked against a capture from a running agent session.
-
-Every turn in the prefix must be exactly one authored text input and one successful
-text answer. A turn with reasoning, a tool call, an image, compaction, an error or an
-abort refuses the whole checkpoint, as do forked or subagent history and any row or
-context kind the writer does not list. A turn in which the model returned reasoning
-or used a tool is therefore refused. The harness context Codex generates (permissions, skills,
-base, multi-agent and deferred-tool instructions, `AGENTS.md` and environment
-context) is omitted and reported by category, as is per-turn bookkeeping. The child
-takes its instructions from the destination configuration and project.
+`rl session fork-checkpoint --source-agent codex` takes the same flags, refusal shape, path
+rules and retry key as the [Pi handoff](#detached-pi-checkpoint-handoff). Like that one it
+carries a full working session: tool calls and results, images, compactions and interrupted
+turns. Turns that were taken back stay out, as they do in Codex. `codex_checkpoint.py` holds
+the rules for the sealed copy, the destination model and the installed executable;
+`codex_history.py` decides row by row what a fork keeps.
 
 ```sh
 rl doctor --verify-conversion codex --verified "$verification_file"
@@ -177,71 +157,168 @@ rl session fork-checkpoint \
   --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
 ```
 
-`codex` on `PATH` must be the executable that passed verification, byte for byte;
-the record and the operation both bind its digest. On 0.179.0 Codex verification runs
-an extra checkpoint fork case. If only that case fails, verification still passes for
-conversion, `rl doctor` prints why, and this command refuses with `unsupported_writer`.
-`--destination-home` is exactly
-`CODEX_HOME`, already initialized by Codex 0.179.0: its `state_5.sqlite` must have
-the verified schema and a completed backfill, otherwise the command refuses with
-`unsupported_destination`. `CODEX_SQLITE_HOME` and `sqlite_home` overrides refuse
-too. To find them the writer reads `config.toml` in the destination home, `/etc/codex`
-and `.codex/` in the destination cwd and its ancestors.
+**Codex must be verified again after every update.** The record binds the SHA-256 of the
+`codex` executable on `PATH`, so an updated Codex refuses with `unsupported_writer` until `rl
+doctor --verify-conversion codex` has passed for it. The same holds after a Ringleader build
+that changes the conversion code. There is no fixed version. The check lets the installed Codex
+write a session offline, forks it, and compares the fork's next requests with those that Codex
+sends when it continues the source from the same point. If only that case fails, conversion
+stays verified, `rl doctor` prints why, and this command refuses.
 
-The child is a new thread: a rollout under `sessions/`, a name in
-`session_index.jsonl`, and a `threads` row carrying the destination provider and
-model. Launch it only after a success result, with the returned home and cwd:
+`--destination-home` is exactly `CODEX_HOME`, initialized by the installed Codex: its
+`state_5.sqlite` must have the schema that passed verification and a completed backfill,
+otherwise the command refuses with `unsupported_destination`. `CODEX_SQLITE_HOME` and
+`sqlite_home` overrides refuse too. To find them the writer reads `config.toml` in the
+destination home, `/etc/codex` and `.codex/` in the destination cwd and its ancestors.
+
+### Codex input
+
+- The copy holds the session's unedited rows in the `paginated` format, from the first row
+  through the newline of a completed turn's `task_complete` without an error. The names
+  `turn_started` and `turn_complete`, which older versions wrote, count as well. Rows that Codex
+  only keeps books with may follow it. A turn that is running, interrupted or failed at the end
+  refuses with `unfinished_turn`. Interrupted turns and calls without a result further up are
+  kept as they are, and Codex treats them as it does in the source.
+- The file mode is exactly 0400 and the size at most 128 MiB. No staging path component may be
+  `.codex`, `sessions` or `archived_sessions`.
+- The provider and the complete model ID are exact, and both are bound to the operation.
+- A sub-agent's own thread refuses with `unsupported_history`; fork the main session. What
+  sub-agents reported to the main session stays in it. Their threads are not copied.
+- A model item, field or content block that this version does not know refuses, because leaving
+  it out would change what the model knows. The message names its kind, never its content.
+- If a session that is [excluded](../user/unattended-cleanup.md#sessions-that-must-never-be-opened)
+  wrote part of the copy, or is named in one of its headers, the command refuses with
+  `publication_failed`, as for a source that is excluded itself, and does not say which session
+  it is. Repeating the command does not help.
+
+**Joining the files of one session.** When turns are taken back, Codex 0.179.0 starts a new file
+whose first row, a `session_meta`, has a `history_base`: the older rollout (`thread_id`) and where
+to stop reading it (`end_ordinal_exclusive`, `end_byte_offset`). Such a file is only the end of
+the session. Put the older file's bytes up to `end_byte_offset` before it, and do the same again
+if the older file has a `history_base` too. The writer checks each seam by session, row number and
+byte offset, and refuses a copy that lacks its older part.
+
+- The current file is the `rollout_path` of the session's row in `threads` in
+  `state_5.sqlite`. That file name is a constant in Codex 0.179.0; another version may use
+  another one, and a `sqlite_home` setting moves it.
+- An older file is named `rollout-<time>-<session ID>.jsonl` or
+  `rollout-<time>-<session ID>_<rollout ID>.jsonl`, optionally with `.zst`. Decompress such a
+  file first: `end_byte_offset` counts the uncompressed bytes. The rollout ID is the
+  part after `_`, or else the session ID. Codex looks in `sessions` first and then in
+  `archived_sessions`, and ignores symlinks.
+- The older file can belong to **another session**: a session made with Codex's own fork starts
+  in its parent's file. That is accepted, and the result still belongs to the session you asked
+  for. Check such a file against your own rules before you open it.
+- To choose the end, only the first row and the `task_started`, `task_complete` and
+  `turn_aborted` rows are needed.
+- A `thread_rolled_back` row refuses with `unsupported_history`. It takes turns back in Codex's
+  former format, and Codex 0.179.0 removes such rows when it converts a session to `paginated`.
+  Do not cut before such a row: the copy would bring back the turns that it takes back.
+
+How the fork treats rows that need more than a copy:
+
+| Row | In the fork |
+|---|---|
+| reasoning | left out |
+| instructions, `AGENTS.md`, permissions, skills and environment context | left out; the fork gets its own when it starts |
+| context added during the conversation (hooks, chosen skills, sub-agent reports, goals) | kept, and counted in `hidden_context` |
+| compaction with a readable summary | kept, with the history before it |
+| encrypted compaction | see below |
+| encrypted text in a tool call or result, or in a sub-agent's message | kept for the same provider and model, otherwise left out |
+| encrypted copy beside a plain text | left out, and not listed: the text says the same |
+| records about a message or a compaction that only the source needs, IDs of context windows | left out, and not listed |
+| item IDs | new, the same ones in a repeat |
+| token usage | totals start at zero; the size of the last request is kept, so that Codex compacts in time |
+
+**Encrypted compactions.** Codex can store a compaction as an encrypted block that only the
+provider can read. The fork keeps it if the turn that wrote it ran on exactly the destination's
+provider and model. That includes a compaction that Codex made at the start of the turn with
+the model of the turn before, because Codex itself sends it on to the new model. Otherwise, or
+if the copy does not show the model of that turn, the fork gets the messages that the
+compaction had replaced, and `omitted_setup` names `encrypted_compaction`. If they are not in
+the copy, or do not fit the context window recorded in it, the command refuses.
+
+Whether a provider accepts an encrypted block from another account cannot be checked offline.
+OpenAI documents the error `organization_mismatch` for it: "You reuse an item from another
+organization, or from a different workspace under a different user." If `hidden_context` lists
+`encrypted_compaction` or `encrypted_content`, start the fork only with the account that wrote
+the source.
+
+The context window of the destination model is not known to Ringleader and may be smaller than
+the recorded one. Codex then compacts at the first turn, or its request fails.
+
+### Codex result
+
+The fields are those of the Pi handoff with `harness: "codex"`. The new session's title is
+`Fork of <source UUID>`. It is a new thread: a rollout under `sessions/`, a name in
+`session_index.jsonl`, and a `threads` row with the destination provider and model.
+
+- `omitted_setup` names what was left out: `reasoning`, `base_instructions`, `harness_context`,
+  `tool_declarations`, `dynamic_tools`, `reasoning_effort`, `thread_settings`, `turn_context`,
+  `world_state`, `token_usage`, `goal_state`, `review_records` (what Codex's automatic approval
+  review keeps for itself), `response_records` (raw responses of the provider),
+  `encrypted_compaction`, `encrypted_content`, `unrecognized_context` (developer or system text
+  of a kind this version does not know, or without a kind and a known marker) and
+  `unrecognized_records` (rows, or records about a message, that this version does not know and
+  that do not reach the model).
+- `hidden_context` lists what the model sees and the user may not, as `kind` and `count`:
+  `user_message:<kind>`, `developer_message:<kind>`, `system_message:<kind>`, `agent_message`,
+  `encrypted_compaction` and `encrypted_content`. A kind that does not look like an identifier
+  is listed as `unrecognized`.
+
+Before anything is published, the finished file is read again as Codex would replay it and
+compared with the copy, piece by piece. A difference that `omitted_setup` does not name refuses.
+
+These rules differ from those of an ordinary conversion from Codex, which reads the same file
+with a reader of its own: that one skips some unknown records with a warning, and refuses some
+sessions that a fork carries.
+
+**Known limit: excluded sessions and a second home.** Each destination home keeps its own record
+of which session a fork came from. A fork of a fork is refused with `unsupported_history` if the
+first source is excluded, but only if both forks are in the same destination home.
+
+### Codex launch
 
 ```sh
-CODEX_HOME="$codex_home" codex resume "$session_id" -m "$model_id" -c "model_provider=$provider"
+cd "$cwd" && CODEX_HOME="$destination_home" codex resume "$session_id" \
+  -m "$destination_model" -c "model_provider=$destination_provider" \
+  -c "developer_instructions=$notice_as_toml_string"
 ```
 
-Codex refuses an unconfigured provider before sending anything. It only warns about
-an unknown model and sends the request anyway, so the consumer must check the exact
-model against the destination catalog first.
+- Codex refuses an unconfigured provider before it sends anything. It only warns about an unknown
+  model and sends the request anyway, so check the exact model first.
+- Text such as "you are a fork" belongs in `developer_instructions`. Pass the **same** text on
+  **every** launch, from the first one on. Codex records the text of the launch that sends the
+  first request and keeps sending it; later launches do not change it. The text counts from that
+  request on, even if Codex is killed before the answer; opening the session without a turn does
+  not use it up. At a compaction Codex records the text of the launch that is running then. If
+  that one had none, the text is gone, and passing it again has no effect until the next
+  compaction. The source's own text never reaches the fork.
 
-After an interruption, retry before anything else touches the destination home.
-Codex indexes a rollout that has no row, without a model; a retry claims that row
-while the rollout is still the published bytes. Resuming a half-published child
-instead records the configured default model and appends to it, after which the
-operation can no longer succeed. As with Pi, a retry after the child has run turns
-returns `operation_conflict`.
+### Codex recovery
 
-**Leftover files after a forced end.** Always retry with the same bound inputs and
-`--operation-id` first, before deleting anything and before Codex touches the destination
-home. If the process is killed (for example with `SIGKILL`), these owner-only files and folders
-can remain — unlike the [private journal](#private-journal-and-recovery) of Claude and Pi forks,
-Codex uses the ordinary journal and keeps the projected conversation in `artifacts.json`:
+The fork uses the [private journal](#private-journal-and-recovery). It becomes visible in three
+steps: the name in `session_index.jsonl`, the rollout, the `threads` row.
 
-- `.initializing-<random>/` in `--operations` (`0700`): staging folder created while
-  initializing the operation directory. If killed before the atomic rename, it holds
-  `operation/` (`0700`) with `journal.json` (`0600`, metadata) and `artifacts.json`
-  (`0600`, contains the projected conversation text); if killed right after the rename,
-  the folder is empty. Retries ignore it, and neither `rl doctor --operations` nor
-  `rl data transaction list --operations` shows it. It stays indefinitely until deleted
-  by hand; it is safe to delete once no `rl` process is using `--operations`.
-- `<operations>/<operation_id>/` (`0700`): holds `journal.json` (`0600`, metadata) and
-  `artifacts.json` (`0600`, contains the projected conversation text). While the
-  operation is unfinished (`prepared` or `running`), both `rl doctor --operations` and
-  `rl data transaction list --operations` list the operation ID. After a retry completes
-  it, `rl doctor` drops it and `rl data transaction list` reports `complete`, while
-  `artifacts.json` remains indefinitely until the operation directory is removed (or
-  rolled back with `rl data transaction rollback` before external visibility).
-- `.ringleader-<operation_id>-<index>.pending` (or `...-<token>.pending` on a retry
-  generation) beside the target rollout under
-  `<destination-home>/sessions/YYYY/MM/DD/` (`0600`; parent directories `0700`): holds
-  the converted conversation text once writing starts, or is empty (0 bytes) if killed
-  immediately after creation before its inode was journaled. Neither `rl doctor` nor
-  `rl data transaction list` prints the `.pending` filename (they show only the
-  unfinished operation ID while `running`). On retry with the same operation ID, a
-  recorded `.pending` file is reused to finish linking and then unlinked; an empty
-  `.pending` file created before its inode was recorded cannot be proved owned, so retry
-  abandons it (recording its path in `journal.json`'s `abandoned_private`), publishes
-  through a new `-<token>.pending` file, and leaves the empty file behind indefinitely.
-  Never delete a `.pending` file before retrying — removing a recorded `.pending` file
-  before the target is linked causes retry to refuse (`publication_failed` or
-  `operation_conflict`). Delete any remaining `.pending` file only after retry succeeds
-  (`complete`), or after you decide not to retry and no `rl` process is running.
+| Interrupted | A repeat | A discard |
+|---|---|---|
+| before the rollout is in place | finishes the same session | returns no session; a line in `session_index.jsonl` can stay, with the ID of a session that does not exist and no text of the conversation |
+| rollout in place, no row | adds the row | keeps the session and returns its ID and path |
+| rollout in place, row made by Codex itself | completes that row if the rollout is unchanged | keeps the session and returns its ID and path |
+| all three in place | checks them and finishes | keeps the session and returns its ID and path |
+
+Codex makes a row without a model for a rollout that has none, as soon as it lists its sessions.
+Repeat an interrupted command before you start Codex in that home: resuming a half-published
+session adds to it, and from then on a repeat returns `operation_conflict`. So does a session that
+was archived, moved, or given another model or provider. Nothing in the destination is ever
+deleted.
+
+An operation that an earlier version of this command started for Codex refuses with
+`operation_conflict`; see
+[operations of earlier versions](#operations-of-earlier-versions).
+
+On a Mac Studio, a synthetic 128 MiB session with 134,000 rows forked in about 15 s with a peak
+of 2.6 GiB of memory. Both grow with the size and the number of rows.
 
 ## Detached Claude Code checkpoint handoff
 
@@ -318,15 +395,15 @@ Pass all of these on **every** launch and resume, not only the first:
 
 ### Private journal and recovery
 
-Session content can hold anything a tool printed, so Claude and Pi forks use
+Session content can hold anything a tool printed, so checkpoint forks use
 `PrivateConversionService` (`private.py`), which any checkpoint writer can use by returning
 a `PrivateProjection`. Ordinary conversions keep their full copy in the journal as before.
 
 - `journal.json` and `receipt.json` hold IDs, digests, sizes, paths and kinds. They are
   written before any content.
 - `artifacts.json` holds the converted session, never the raw source. It is deleted once
-  the published file has been checked by inode, size and digest. `created` is returned
-  only after that.
+  the published file has been checked by inode, size and digest, and for Codex also its
+  `threads` row. `created` is returned only after that.
 - Refusals name an error type and a function in our code, never the message of the
   underlying error, which may quote the session. `last_error` holds the type only.
 
@@ -347,7 +424,7 @@ operation:
 | session visible but unfinished | `discarded`; the session stays, its ID and path are returned |
 | finished | `already_created` with the fork's receipt; the session stays |
 | repeated | `already_discarded` |
-| ordinary or Codex operation, or a Pi fork that an earlier version started | refused with `operation_conflict` |
+| ordinary conversion, or a Pi or Codex fork that an earlier version started | refused with `operation_conflict` |
 
 The operations directory must exist. Pass the same one as for the fork: with another folder
 the answer is `discarded` too, because an ID can be blocked before its first use, and the
@@ -370,8 +447,23 @@ directory initialization can also leave an
 `rl data transaction list` ignore it, and it stays until deleted by hand once no `rl`
 process is using `--operations`.
 
-On a Mac Studio, a synthetic 127 MiB session with 15 compactions forked in about 11 s with
-a peak of 1.0 GiB of memory.
+On a Mac Studio, a synthetic 127 MiB Claude Code session with 15 compactions forked in about
+11 s with a peak of 1.0 GiB of memory.
+
+#### Operations of earlier versions
+
+Before they used the private journal, Pi and Codex forks were ordinary operations, which keep the
+converted conversation. Their IDs refuse with `operation_conflict`, and so does a discard. The
+message says whether the session was published, may exist, or was never published. Look for it in
+the destination before you fork again with a new operation ID, or the conversation can end up
+there twice. Two places can still hold a copy of the conversation, both readable only by the
+owner:
+
+- `<operations>/<operation_id>/artifacts.json`;
+- `.ringleader-<operation_id>-*.pending` beside the target file in the destination, if the
+  command was killed before it finished.
+
+Delete both by hand once you have looked for the session and no `rl` process is running.
 
 ## Self-verification
 
@@ -460,7 +552,8 @@ subtypes and unrendered attachments, and carries unfamiliar attachments that inc
 `rendered` text as hidden harness messages; Codex skips unfamiliar `response_item`
 metadata keys and `developer` content kinds; Droid skips unfamiliar message envelope
 keys. `SourceRequest.strict` restores rejection of all unknown types, and staged
-read-back (`read_stage()`) is always strict on every adapter. Source snapshots carry
+read-back (`read_stage()`) is always strict on every adapter. A Codex checkpoint fork is read
+back [row by row](#codex-result) instead. Source snapshots carry
 aggregated warnings into result diagnostics and persisted artifacts, including reuse and
 recovery. Older snapshots decode with empty warnings. Snapshot identity continues
 to include all original file bytes, including skipped records.

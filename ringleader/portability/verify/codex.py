@@ -2,23 +2,19 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import queue
 import sqlite3
 import subprocess
-import threading
 import time
-from collections.abc import Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 from uuid import uuid4
 
 from .. import codex_checkpoint, codex_state, native
 from ..capabilities import NativeRoots, NativeStage, TargetRequest
-from ..checkpoint import CheckpointRefusal, CheckpointRequest
 from ..codex import PROFILE, CodexAdapter, cli_version, read_rollout
 from ..compare import compare
 from ..model import (
@@ -34,11 +30,11 @@ from ..model import (
     ToolOmission,
     ToolResult,
 )
-from ..operations import digest
-from ..verification import HARNESS_VERSION, VerificationRecord, harness_inputs, record_verified
+from ..verification import HARNESS_VERSION, VerificationRecord
 from ..versions import parse_version
+from .codex_client import RPC_TIMEOUT, client, initialize
+from .codex_fork import verify_checkpoint_fork
 from .common import (
-    REPR_LIMIT,
     Capture,
     HarnessResult,
     VerificationFailed,
@@ -67,204 +63,6 @@ PIXEL = (
 )
 ERROR = {"error": {"message": "offline capture complete", "type": "invalid_request_error"}}
 BOOTSTRAP_ITEMS = 3
-RPC_TIMEOUT = 60
-
-
-class Client:
-    def __init__(self, executable: str, base: Path, url: str | None = None) -> None:
-        self.roots = NativeRoots(
-            base / "home", base / "store", base / "cwd", base / "config", base / "cache"
-        )
-        for directory in ("home", "store", "cwd", "config", "cache", "tmp", "data", "state"):
-            (base / directory).mkdir(parents=True, exist_ok=True)
-        config = 'model_provider="smoke"\n' if url else ""
-        config += "[analytics]\nenabled=false\n"
-        if url:
-            config += (
-                f'\n[model_providers.smoke]\nname="smoke"\nbase_url="{url}"\nwire_api="responses"\n'
-                "requires_openai_auth=false\nsupports_websockets=false\n"
-            )
-        (base / "store" / "config.toml").write_text(config)
-        env = {
-            "PATH": os.environ.get("PATH", os.defpath),
-            "HOME": str(base / "home"),
-            "CODEX_HOME": str(base / "store"),
-            "XDG_CONFIG_HOME": str(base / "config"),
-            "XDG_CACHE_HOME": str(base / "cache"),
-            "XDG_DATA_HOME": str(base / "data"),
-            "XDG_STATE_HOME": str(base / "state"),
-            "TMPDIR": str(base / "tmp"),
-            "OTEL_SDK_DISABLED": "true",
-            "RUST_LOG": "codex_rollout=trace",
-        }
-        self.stderr_path = base / "stderr.log"
-        self.stderr = self.stderr_path.open("ab")
-        self.process = subprocess.Popen(
-            [executable, "app-server"],
-            cwd=base / "cwd",
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self.stderr,
-            text=True,
-        )
-        self.queue: queue.Queue[dict[str, Any] | VerificationFailed] = queue.Queue()
-        self.notified: list[str] = []
-        self.counter = 0
-        self.reader = threading.Thread(target=self._receive, daemon=True)
-        self.reader.start()
-        try:
-            self.call(
-                "initialize",
-                {
-                    "clientInfo": {"name": "ringleader-verify", "version": "1"},
-                    "capabilities": {"experimentalApi": True},
-                },
-            )
-            self._send({"method": "initialized"})
-        except Exception:
-            self._terminate()
-            raise
-
-    def _pipe(self, stream: IO[str] | None) -> IO[str]:
-        if stream is None:
-            raise VerificationFailed("self-verification failed: codex app-server pipe is closed")
-        return stream
-
-    def _receive(self) -> None:
-        try:
-            for line in self._pipe(self.process.stdout):
-                try:
-                    parsed = json.loads(line)
-                except ValueError as exc:
-                    self.queue.put(
-                        VerificationFailed(
-                            f"self-verification failed: codex app-server returned invalid JSON: {exc}"
-                        )
-                    )
-                    return
-                if not isinstance(parsed, dict):
-                    self.queue.put(
-                        VerificationFailed(
-                            "self-verification failed: codex app-server returned non-object JSON: "
-                            f"{type(parsed).__name__}"
-                        )
-                    )
-                    return
-                self.queue.put(parsed)
-        except (OSError, UnicodeDecodeError) as exc:
-            self.queue.put(
-                VerificationFailed(f"self-verification failed: codex app-server pipe error: {exc}")
-            )
-            return
-        self.queue.put(
-            VerificationFailed(
-                "self-verification failed: codex app-server closed stdout before responding "
-                f"(exit={self.process.poll()}, stderr tail: {self._stderr_tail()!r})"
-            )
-        )
-
-    def _send(self, value: dict[str, Any]) -> None:
-        stdin = self._pipe(self.process.stdin)
-        try:
-            stdin.write(json.dumps(value) + "\n")
-            stdin.flush()
-        except OSError as exc:
-            raise VerificationFailed(
-                f"self-verification failed: codex app-server stdin closed: {exc}"
-            ) from exc
-
-    def call(self, method: str, params: dict[str, Any]) -> Any:
-        self.counter += 1
-        self._send({"id": self.counter, "method": method, "params": params})
-        deadline = time.monotonic() + RPC_TIMEOUT
-        while time.monotonic() < deadline:
-            try:
-                result = self.queue.get(timeout=max(0.01, deadline - time.monotonic()))
-            except queue.Empty:
-                break
-            if isinstance(result, VerificationFailed):
-                raise result
-            if result.get("id") == self.counter:
-                if "error" in result:
-                    raise VerificationFailed(
-                        f"self-verification failed: codex {method}: {result['error']}"
-                    )
-                if "result" not in result:
-                    raise VerificationFailed(
-                        f"self-verification failed: codex {method} response missing result"
-                    )
-                return result["result"]
-            self.notified.append(result.get("method", ""))
-        raise VerificationFailed(
-            f"self-verification failed: codex {method} timed out "
-            f"(exit={self.process.poll()}, stderr tail: {self._stderr_tail()!r})"
-        )
-
-    def turn(self, thread: str, text: str) -> None:
-        """Start a turn and wait until Codex reports that it finished."""
-        self.notified.clear()
-        self.call("turn/start", {"threadId": thread, "input": [{"type": "text", "text": text}]})
-        deadline = time.monotonic() + RPC_TIMEOUT
-        while "turn/completed" not in self.notified:
-            try:
-                message = self.queue.get(timeout=max(0.01, deadline - time.monotonic()))
-            except queue.Empty as exc:
-                raise VerificationFailed(
-                    "self-verification failed: codex turn did not complete"
-                ) from exc
-            if isinstance(message, VerificationFailed):
-                raise message
-            self.notified.append(message.get("method", ""))
-
-    def _stderr_tail(self, limit: int = REPR_LIMIT) -> str:
-        try:
-            data = self.stderr_path.read_bytes()
-        except OSError:
-            return ""
-        return data[-limit:].decode(errors="replace").strip()
-
-    def _terminate(self) -> None:
-        with suppress(OSError):
-            self.process.terminate()
-        try:
-            self.process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            with suppress(OSError):
-                self.process.kill()
-            with suppress(subprocess.TimeoutExpired):
-                self.process.wait(timeout=10)
-        self.reader.join(timeout=10)
-        for stream in (self.process.stdin, self.process.stdout, self.stderr):
-            with suppress(OSError):
-                if stream is not None:
-                    stream.close()
-
-    def close(self) -> None:
-        self._terminate()
-
-
-@contextmanager
-def client(executable: str, base: Path, url: str | None = None) -> Iterator[Client]:
-    session = Client(executable, base, url)
-    try:
-        yield session
-    finally:
-        session.close()
-
-
-def initialize(executable: str, base: Path, url: str | None = None) -> NativeRoots:
-    with client(executable, base, url) as session:
-        session.call("thread/list", {"limit": 10})
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                codex_state.inspect_database(session.roots, None)
-                return session.roots
-            except PreservationError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.05)
 
 
 @dataclass(frozen=True)
@@ -754,116 +552,6 @@ def _plain(item: dict[str, Any]) -> str | None:
     return "".join(part["text"] for part in content) if isinstance(content, list) else None
 
 
-def _drain(capture: Capture) -> None:
-    with suppress(queue.Empty):
-        while True:
-            capture.requests.get_nowait()
-
-
-def _native_checkpoint(executable: str, base: Path, url: str) -> tuple[str, bytes]:
-    """Let Codex write two completed turns and cut its rollout after the first."""
-    roots = initialize(executable, base, url)
-    (roots.cwd / "AGENTS.md").write_text("SOURCE_ONLY_PROJECT_RULE\n")
-    with client(executable, base, url) as session:
-        started = session.call(
-            "thread/start",
-            {"cwd": str(roots.cwd), "baseInstructions": "SOURCE_ONLY_BASE_INSTRUCTIONS"},
-        )
-        thread = started["thread"]["id"]
-        session.turn(thread, "CHECKPOINT_QUESTION_A")
-        session.turn(thread, "LATER_QUESTION_B")
-    (rollout,) = (roots.store / "sessions").rglob("*.jsonl")
-    lines = rollout.read_bytes().splitlines(keepends=True)
-    end = next(
-        (
-            index
-            for index, line in enumerate(lines)
-            if json.loads(line)["payload"].get("type") == "task_complete"
-        ),
-        None,
-    )
-    require(end is not None, "native rollout records a completed turn")
-    return thread, b"".join(lines[: (end or 0) + 1])
-
-
-def verify_checkpoint_fork(executable: str, base: Path, target: Candidate) -> None:
-    model = "ringleader-recorded-model"
-    with loopback(ERROR, answer="CHECKPOINT_ANSWER") as capture:
-        thread, data = _native_checkpoint(executable, base / "checkpoint-source", capture.url)
-        detached = base / "checkpoint-detached"
-        detached.mkdir()
-        (detached / "checkpoint.jsonl").write_bytes(data)
-        (detached / "checkpoint.jsonl").chmod(0o400)
-        fork_base = base / "checkpoint-fork"
-        roots = initialize(executable, fork_base, capture.url)
-        (roots.cwd / "AGENTS.md").write_text("DESTINATION_PROJECT_RULE\n")
-        verified = base / "checkpoint-verified.json"
-        record_verified(
-            verified,
-            VerificationRecord(
-                "codex",
-                codex_checkpoint.TARGET_VERSION,
-                HARNESS_VERSION["codex"],
-                "model-request-capture",
-                datetime.now(UTC).isoformat(timespec="seconds"),
-                codex_state.inspect_database(roots, None),
-                harness_inputs("codex"),
-                codex_checkpoint.executable_identity(executable),
-            ),
-        )
-        request = CheckpointRequest(
-            detached,
-            "checkpoint.jsonl",
-            "codex",
-            thread,
-            digest(data),
-            roots.store,
-            roots.cwd,
-            "smoke",
-            model,
-            uuid4().hex,
-            verified,
-            base / "checkpoint-operations",
-        )
-        created = codex_checkpoint.fork_checkpoint(request, executable)
-        repeated = codex_checkpoint.fork_checkpoint(request, executable)
-        require_equal(
-            (repeated.status, repeated.session_id),
-            ("already_created", created.session_id),
-            "checkpoint retry",
-        )
-        _drain(capture)
-        with client(executable, fork_base, capture.url) as session:
-            resumed = session.call("thread/resume", {"threadId": created.session_id})
-            require_equal(
-                (resumed["model"], resumed["modelProvider"]),
-                (model, "smoke"),
-                "recorded checkpoint model selection",
-            )
-            session.turn(created.session_id, "CAPTURE_ONLY")
-        body = _model_body(capture)
-        (fork_base / "model.json").write_text(json.dumps(body, indent=2))
-        sent = json.dumps(body)
-        require_equal(body["model"], model, "checkpoint child request model")
-        require_equal(
-            _actual_model(body["input"][:2]),
-            [
-                ("message", "user", (("text", "CHECKPOINT_QUESTION_A"),)),
-                ("message", "assistant", (("text", "CHECKPOINT_ANSWER"),)),
-            ],
-            "checkpoint child history",
-        )
-        require("LATER_QUESTION_B" not in sent, "later turn stays out of the checkpoint child")
-        require("SOURCE_ONLY" not in sent, "source instructions stay out of the checkpoint child")
-        require("DESTINATION_PROJECT_RULE" in sent, "destination project instructions")
-        try:
-            codex_checkpoint.fork_checkpoint(request, executable)
-        except CheckpointRefusal as exc:
-            require_equal(exc.code, "operation_conflict", "retry after the child changed")
-        else:
-            raise VerificationFailed("self-verification failed: changed child was accepted")
-
-
 def originals() -> list[Conversation]:
     pixel = base64.b64decode(PIXEL)
     cases = [
@@ -994,13 +682,19 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     verify_cold_reads(executable, workdir, target, cases)
     verify_resumes(executable, workdir, target, cases)
     proven, warning = None, None
-    if version == codex_checkpoint.TARGET_VERSION:
-        # a failure here withholds fork-checkpoint only, never ordinary conversion
-        try:
-            verify_checkpoint_fork(executable, workdir, target)
-            proven = installation
-        except (PreservationError, OSError, sqlite3.Error) as exc:
-            warning = f"fork-checkpoint stays refused, its check did not pass: {exc}"
+    # a failure here withholds fork-checkpoint only, never ordinary conversion
+    try:
+        verify_checkpoint_fork(executable, workdir / "fork", version, schema)
+        proven = installation
+    except (
+        PreservationError,
+        OSError,
+        sqlite3.Error,
+        subprocess.SubprocessError,
+        ValueError,
+        LookupError,
+    ) as exc:
+        warning = f"fork-checkpoint stays refused, its check did not pass: {exc}"
     require_equal(
         codex_checkpoint.executable_identity(executable), installation, "unchanged Codex executable"
     )
@@ -1015,7 +709,9 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         "retained messages; destination project instructions. "
         "No external inference or tool execution."
         + (
-            " Detached checkpoint fork: natively written prefix, recorded model, retry and"
+            " Detached checkpoint fork: a cut copy of a natively written session with tools,"
+            " reasoning, a turn taken back and a compaction; the fork's request equals the one Codex"
+            " sends for the source, also after a compaction; fresh role text; retry and"
             " changed-child refusal."
             if proven
             else ""
