@@ -317,12 +317,9 @@ def test_verify_conversion_with_version_echo_wrapper_has_no_traceback(
     [
         ("#!/bin/sh\necho 0.0.1\n", "invalid JSON"),
         ("#!/bin/sh\necho 123\n", "non-object JSON"),
-        ("#!/bin/sh\nexit 0\n", "closed stdout"),
+        ("#!/bin/sh\necho early-failure >&2\nexit 7\n", "exit=7, stderr tail: 'early-failure'"),
         (
-            (
-                '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli 0.118.0"; exit 0; fi\n'
-                "printf '\\377\\376\\n'\n"
-            ),
+            "#!/bin/sh\nprintf '\\377\\376\\n'\n",
             "pipe error",
         ),
     ],
@@ -334,17 +331,24 @@ def test_codex_rpc_client_turns_bad_wrapper_output_into_verification_failed(
     body: str,
     expected: str,
 ) -> None:
+    from ringleader.portability.verify.codex_client import Client
+
+    original_send = Client._send
+
+    def send_after_exit(self, value):
+        self.process.wait(timeout=5)
+        original_send(self, value)
+
+    monkeypatch.setattr(Client, "_send", send_after_exit)
+    version = 'if [ "$1" = "--version" ]; then echo "codex-cli 0.118.0"; exit 0; fi\n'
+    body = body.replace("#!/bin/sh\n", "#!/bin/sh\n" + version, 1)
     wrapper = _make_executable(tmp_path / "wrap" / "codex", body.encode())
     monkeypatch.setenv("PATH", str(wrapper.parent))
     code = doctor.verify_conversion("codex", tmp_path / "verified.json")
     captured = capsys.readouterr()
     assert code == 1
     assert "✖ codex:" in captured.out
-    assert (
-        expected in captured.out
-        or "codex --version" in captured.out
-        or "closed stdout" in captured.out
-    )
+    assert expected in captured.out, f"stdout:\n{captured.out}\nstderr:\n{captured.err}"
     assert str(wrapper) in captured.out
     assert "may be a wrapper script" in captured.out
     assert "Traceback" not in captured.err

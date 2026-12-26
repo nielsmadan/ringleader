@@ -90,9 +90,9 @@ def test_codex_handshake_failure_terminates_the_app_server(tmp_path):
 
 @pytest.mark.filterwarnings("ignore::ResourceWarning")
 def test_codex_rpc_timeout_message_includes_exit_code_and_stderr_tail(tmp_path, monkeypatch):
-    from ringleader.portability.verify import codex as verify_codex
+    from ringleader.portability.verify import codex_client
 
-    monkeypatch.setattr(verify_codex, "RPC_TIMEOUT", 2.0)
+    monkeypatch.setattr(codex_client, "RPC_TIMEOUT", 2.0)
     executable = install_fake_codex(tmp_path, "hang")
     base = tmp_path / "work"
 
