@@ -593,7 +593,11 @@ Observed offline against the installed CLI with a loopback provider:
   `let should_inject_full_context = previous.is_none();`. A launch that was killed after its
   first request had set the text; one that was closed without a turn had not.
 - A session whose header and turns have no `multi_agent_version` resumes with the first version of
-  the sub-agent tools. The checkpoint fork therefore carries that field.
+  the sub-agent tools (`v1`), even when a freshly started session on the same Codex version and
+  default model gets a newer one (for example `v2` on 0.155.1, 0.157.0 and 0.179.0). The checkpoint
+  fork carries the source's `multi_agent_version`, and ordinary conversions stamp the value observed
+  on a fresh session of the target Codex version (pinned for 0.155.1/0.157.0, recorded during
+  self-verification for other versions, omitted when a fresh session emits none).
 - Taking turns back starts a new rollout with a `history_base` that points into the older one.
 
 The checkpoint fork case (`verify/codex_fork.py`) drives the installed app-server. Codex writes the

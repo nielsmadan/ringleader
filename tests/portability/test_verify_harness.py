@@ -494,3 +494,83 @@ def test_the_codex_fork_check_cuts_after_the_turn_that_gives_the_answer():
     assert fork._until(b"".join(lines), "ANSWER") == b"".join(lines[:4])
     with pytest.raises(VerificationFailed, match="answers MISSING"):
         fork._until(b"".join(lines), "MISSING")
+
+
+def test_codex_assert_model_checks_v2_multi_agent_bootstrap():
+    import base64
+    from copy import deepcopy
+    from dataclasses import replace
+
+    from ringleader.portability.verify import codex as codex_verify
+    from ringleader.portability.verify.fixtures import conversation as verify_conversation
+
+    body = json.loads(Path("tests/portability/codex-smoke-payload.json").read_text())
+    raw = verify_conversation()
+    original = replace(
+        raw, attachments=(replace(raw.attachments[0], data=base64.b64decode(codex_verify.PIXEL)),)
+    )
+    role = {
+        "type": "message",
+        "id": "msg_role",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": "<multi_agent_role>root</multi_agent_role>"}],
+    }
+    mode = {
+        "type": "message",
+        "id": "msg_mode",
+        "role": "developer",
+        "content": [
+            {"type": "input_text", "text": "<multi_agent_mode>explicit</multi_agent_mode>"}
+        ],
+    }
+    v2_body = deepcopy(body)
+    v2_body["input"][-2:-2] = [role, mode]
+    codex_verify.assert_model(
+        v2_body, original, Path("/native-probe/cwd"), multi_agent_version="v2"
+    )
+    with pytest.raises(VerificationFailed, match="model request item count"):
+        codex_verify.assert_model(
+            body, original, Path("/native-probe/cwd"), multi_agent_version="v2"
+        )
+    broken = deepcopy(v2_body)
+    broken["input"][-4]["content"][0]["text"] = "not a role block"
+    with pytest.raises(VerificationFailed, match="multi-agent role bootstrap"):
+        codex_verify.assert_model(
+            broken, original, Path("/native-probe/cwd"), multi_agent_version="v2"
+        )
+
+
+def test_codex_tool_surface_distinguishes_v1_and_v2():
+    from ringleader.portability.verify.codex import _tool_surface
+
+    v1 = {
+        "tools": [],
+        "input": [
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": "<tools>\n- goals\n- multi_agent_v1\n</tools>",
+                    }
+                ],
+            }
+        ],
+    }
+    v2 = {
+        "tools": [],
+        "input": [
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [
+                    {"type": "input_text", "text": "<tools>\n- goals\n</tools>"},
+                    {"type": "input_text", "text": "<multi_agent_role>root"},
+                    {"type": "input_text", "text": "<multi_agent_mode>explicit"},
+                ],
+            }
+        ],
+    }
+    assert _tool_surface(v1) != _tool_surface(v2)
+    assert _tool_surface(v2)[2] == ("<multi_agent_role>", "<multi_agent_mode>")

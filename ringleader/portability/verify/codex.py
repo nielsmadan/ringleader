@@ -69,9 +69,12 @@ BOOTSTRAP_ITEMS = 3
 class Candidate:
     adapter: CodexAdapter
     runtime_version: str
+    multi_agent_version: str | None = None
 
 
-def candidate(executable: str, version: str, schema: str) -> Candidate:
+def candidate(
+    executable: str, version: str, schema: str, multi_agent_version: str | None = None
+) -> Candidate:
     record = VerificationRecord(
         "codex",
         version,
@@ -79,8 +82,19 @@ def candidate(executable: str, version: str, schema: str) -> Candidate:
         "model-request-capture",
         datetime.now(UTC).isoformat(timespec="seconds"),
         schema,
+        multi_agent_version=multi_agent_version,
     )
-    return Candidate(CodexAdapter(executable, (record,)), f"codex-cli {version}")
+    return Candidate(
+        CodexAdapter(executable, (record,)), f"codex-cli {version}", multi_agent_version
+    )
+
+
+def _uses_v2_runtime(multi_agent_version: str | None) -> bool:
+    return multi_agent_version not in (None, "v1", "disabled")
+
+
+def _suffix_count(multi_agent_version: str | None) -> int:
+    return BOOTSTRAP_ITEMS + (2 if _uses_v2_runtime(multi_agent_version) else 0)
 
 
 def stage(target: Candidate, original: Conversation, roots: NativeRoots) -> NativeStage:
@@ -207,20 +221,28 @@ def _actual_model(items: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
 
 
 def assert_model(
-    body: dict[str, Any], original: Conversation, cwd: Path, *, project_instructions: bool = True
+    body: dict[str, Any],
+    original: Conversation,
+    cwd: Path,
+    *,
+    project_instructions: bool = True,
+    multi_agent_version: str | None = None,
 ) -> None:
     items = body["input"]
     expected = _expected_model(original)
-    require_equal(len(items), len(expected) + BOOTSTRAP_ITEMS, "model request item count")
-    require_equal(_actual_model(items[:-BOOTSTRAP_ITEMS]), expected, "historical model prefix")
-    bootstrap, environment, prompt = items[-BOOTSTRAP_ITEMS:]
+    extra = 2 if _uses_v2_runtime(multi_agent_version) else 0
+    suffix_count = BOOTSTRAP_ITEMS + extra
+    require_equal(len(items), len(expected) + suffix_count, "model request item count")
+    require_equal(_actual_model(items[:-suffix_count]), expected, "historical model prefix")
+    suffix = items[-suffix_count:]
+    bootstrap, *middle, environment, prompt = suffix
     require_equal(
-        [item["role"] for item in items[-BOOTSTRAP_ITEMS:]],
-        ["developer", "user", "user"],
+        [item["role"] for item in suffix],
+        ["developer", *(["developer"] * extra), "user", "user"],
         "fresh request suffix roles",
     )
     require(
-        all(item["type"] == "message" and item.get("id") for item in items[-BOOTSTRAP_ITEMS:]),
+        all(item["type"] == "message" and item.get("id") for item in suffix),
         "fresh request suffix messages",
     )
     skill_block, permission_block = bootstrap["content"]
@@ -229,6 +251,20 @@ def assert_model(
     )
     require(skill_block["text"].startswith("<skills_instructions>"), "skills bootstrap")
     require(permission_block["text"].startswith("<permissions instructions>"), "permissions")
+    if middle:
+        role_block, mode_block = middle[0]["content"], middle[1]["content"]
+        require(
+            len(role_block) == 1
+            and role_block[0]["type"] == "input_text"
+            and role_block[0]["text"].startswith("<multi_agent_role>"),
+            "multi-agent role bootstrap",
+        )
+        require(
+            len(mode_block) == 1
+            and mode_block[0]["type"] == "input_text"
+            and mode_block[0]["text"].startswith("<multi_agent_mode>"),
+            "multi-agent mode bootstrap",
+        )
     if project_instructions:
         require_equal(
             environment["content"][0],
@@ -331,7 +367,7 @@ def assert_visible(thread: dict[str, Any], original: Conversation) -> None:
     require_equal(_actual_visible(thread), _expected_visible(original), "visible history")
 
 
-def _model_body(capture: Capture) -> dict[str, Any]:
+def _raw_model_body(capture: Capture) -> dict[str, Any]:
     try:
         _path, headers, raw = capture.requests.get(timeout=RPC_TIMEOUT)
     except queue.Empty as exc:
@@ -340,7 +376,14 @@ def _model_body(capture: Capture) -> dict[str, Any]:
         raw = subprocess.run(
             ["zstd", "-d", "-c"], input=raw, capture_output=True, check=True
         ).stdout
-    return with_base_instructions(json.loads(raw))
+    loaded = json.loads(raw)
+    if not isinstance(loaded, dict):
+        raise VerificationFailed("self-verification failed: codex model request JSON object")
+    return loaded
+
+
+def _model_body(capture: Capture) -> dict[str, Any]:
+    return with_base_instructions(_raw_model_body(capture))
 
 
 # Codex 0.172 sends base instructions as a leading developer message instead of `instructions`.
@@ -448,7 +491,13 @@ def verify_distinct_mcp_streams(executable: str, base: Path, target: Candidate) 
             )
             body = _model_body(capture)
         (mcp_base / "model.json").write_text(json.dumps(body, indent=2))
-        assert_model(body, source, roots.cwd, project_instructions=False)
+        assert_model(
+            body,
+            source,
+            roots.cwd,
+            project_instructions=False,
+            multi_agent_version=target.multi_agent_version,
+        )
 
 
 def verify_paginated_source(executable: str, base: Path, target: Candidate) -> None:
@@ -483,7 +532,7 @@ def verify_paginated_source(executable: str, base: Path, target: Candidate) -> N
         [item["type"] for item in items], ["userMessage", "agentMessage"], "paginated visible"
     )
     require_equal(body.get("instructions"), CODEX_BASE_INSTRUCTIONS, "carried base instructions")
-    history = body["input"][:-BOOTSTRAP_ITEMS]
+    history = body["input"][: -_suffix_count(target.multi_agent_version)]
     require_equal(
         [(item["type"], item.get("role"), item.get("phase")) for item in history],
         [
@@ -531,7 +580,7 @@ def verify_encrypted_compaction(executable: str, base: Path, target: Candidate) 
             )
             body = _model_body(capture)
         (source_base / "model.json").write_text(json.dumps(body, indent=2))
-    history = body["input"][:-BOOTSTRAP_ITEMS]
+    history = body["input"][: -_suffix_count(target.multi_agent_version)]
     require_equal(
         [
             (item["type"], item.get("role"), item.get("encrypted_content"), _plain(item))
@@ -658,7 +707,112 @@ def verify_resumes(
                 )
                 body = _model_body(capture)
             (base / f"model-{index}.json").write_text(json.dumps(body, indent=2))
-            assert_model(body, original, roots.cwd)
+            assert_model(body, original, roots.cwd, multi_agent_version=target.multi_agent_version)
+
+
+def _rollout_multi_agent_version(path: Path) -> str | None:
+    rows = native.records(path.read_bytes())
+    versions = (
+        row["payload"].get("multi_agent_version")
+        for row in reversed(rows)
+        if row.get("type") in ("turn_context", "session_meta")
+        and isinstance(row.get("payload"), dict)
+    )
+    return next((value for value in versions if isinstance(value, str)), None)
+
+
+def _tool_surface(body: dict[str, Any]) -> tuple[Any, ...]:
+    tools = tuple(
+        (
+            "namespace",
+            tool.get("name"),
+            tuple(sub.get("name") for sub in tool.get("tools") or () if isinstance(sub, dict)),
+        )
+        if tool.get("type") == "namespace"
+        else (tool.get("type"), tool.get("name"))
+        for tool in body.get("tools") or ()
+        if isinstance(tool, dict)
+    )
+    developer_texts = [
+        part["text"]
+        for item in body.get("input") or ()
+        if isinstance(item, dict)
+        and item.get("type") == "message"
+        and item.get("role") == "developer"
+        for part in item.get("content") or ()
+        if isinstance(part, dict)
+        and part.get("type") == "input_text"
+        and isinstance(part.get("text"), str)
+    ]
+    deferred = next((text for text in developer_texts if text.startswith("<tools>")), None)
+    tags = tuple(
+        tag
+        for tag in ("<multi_agent_role>", "<multi_agent_mode>")
+        if any(text.startswith(tag) for text in developer_texts)
+    )
+    return tools, deferred, tags
+
+
+def probe_fresh(executable: str, base: Path) -> tuple[str | None, dict[str, Any]]:
+    with loopback(ERROR) as capture:
+        roots = initialize(executable, base, capture.url)
+        with client(executable, base, capture.url) as session:
+            started = session.call(
+                "thread/start", {"modelProvider": "smoke", "cwd": str(roots.cwd)}
+            )
+            session.call(
+                "turn/start",
+                {
+                    "threadId": started["thread"]["id"],
+                    "input": [{"type": "text", "text": "CAPTURE_ONLY"}],
+                },
+            )
+            body = _raw_model_body(capture)
+        rollouts = sorted((roots.store / "sessions").rglob("*.jsonl"))
+        require_equal(len(rollouts), 1, "fresh session rollout count")
+        version = _rollout_multi_agent_version(rollouts[0])
+    (base / "fresh-model.json").write_text(json.dumps(body, indent=2))
+    return version, body
+
+
+def verify_multi_agent_version(
+    executable: str,
+    base: Path,
+    target: Candidate,
+    fresh_version: str | None,
+    fresh_body: dict[str, Any],
+) -> None:
+    with loopback(ERROR) as capture:
+        case_base = base / "multi-agent-version"
+        roots = initialize(executable, case_base, capture.url)
+        published = publish(target, originals()[0], roots)
+        with client(executable, case_base, capture.url) as session:
+            session.call(
+                "thread/resume",
+                {
+                    "threadId": published.identity.native_id,
+                    "modelProvider": "smoke",
+                    "cwd": str(roots.cwd),
+                },
+            )
+            session.call(
+                "turn/start",
+                {
+                    "threadId": published.identity.native_id,
+                    "input": [{"type": "text", "text": "CAPTURE_ONLY"}],
+                },
+            )
+            body = _raw_model_body(capture)
+        resumed_version = _rollout_multi_agent_version(roots.store / published.source_ref)
+    (case_base / "resumed-model.json").write_text(json.dumps(body, indent=2))
+    require_equal(
+        resumed_version, fresh_version, "resumed multi_agent_version matches fresh session"
+    )
+    require_equal(
+        _tool_surface(body),
+        _tool_surface(fresh_body),
+        "resumed sub-agent tool surface matches fresh session",
+    )
 
 
 def probe(executable: str, base: Path) -> tuple[str, str]:
@@ -673,7 +827,9 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     workdir = require_outside_checkout(workdir)
     installation = codex_checkpoint.executable_identity(executable)
     version, schema = probe(executable, workdir / "probe")
-    target = candidate(executable, version, schema)
+    multi_agent_version, fresh_body = probe_fresh(executable, workdir / "fresh")
+    target = candidate(executable, version, schema, multi_agent_version)
+    verify_multi_agent_version(executable, workdir, target, multi_agent_version, fresh_body)
     verify_native_sources(executable, workdir, target)
     verify_distinct_mcp_streams(executable, workdir, target)
     verify_paginated_source(executable, workdir, target)
@@ -703,6 +859,7 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         f"PASS Codex {version}: native exec/patch/completed-output parser probes; "
         "initialized-home DB registration; cold list/read and restart; visible messages, tools, "
         "errors, image bytes, title, cwd/source filters; historical turns and fresh recency; "
+        "sub-agent tool version parity with a fresh session; "
         "native resume and six loopback model request captures including distinct MCP UI/model "
         "names, identical success/failure output, and a paginated source's carried base "
         "instructions and message phase, and an encrypted compaction replayed verbatim after its "
@@ -719,4 +876,5 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         schema,
         proven,
         warning,
+        multi_agent_version,
     )

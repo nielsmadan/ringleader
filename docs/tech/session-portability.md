@@ -498,7 +498,9 @@ refuses `fork-checkpoint` with `excluded_session` without opening the file.
 list (`PINNED` in `claude.py`/`codex.py`/`pi.py`; empty for `droid.py`, which pins
 nothing) or a version recorded in a local `verified-targets.json` after an offline
 harness pass. A record may also carry the digest of the executable that passed, which the
-checkpoint writers require. Harnesses live in `portability/verify/` — a loopback-HTTP model-request
+checkpoint writers require, and for Codex the `multi_agent_version` observed on a freshly
+started session so ordinary conversions stamp the target's sub-agent tool version (rather
+than falling back to `v1` on resume) without claiming a version an older target cannot parse. Harnesses live in `portability/verify/` — a loopback-HTTP model-request
 capture for Claude Code/Codex/Pi/Droid (tier `model-request-capture`), a CLI-acceptance
 and schema check for OpenCode (tier `cli-acceptance`) — and run via
 `rl doctor --verify-conversion [AGENT]` or automatically, interactively only, from

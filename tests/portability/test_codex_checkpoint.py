@@ -1160,6 +1160,7 @@ def test_a_failed_checkpoint_check_withholds_only_the_checkpoint_writer(
     verified = tmp_path / "verified.json"
     for name in (
         "candidate",
+        "verify_multi_agent_version",
         "verify_native_sources",
         "verify_distinct_mcp_streams",
         "verify_paginated_source",
@@ -1170,6 +1171,7 @@ def test_a_failed_checkpoint_check_withholds_only_the_checkpoint_writer(
     ):
         monkeypatch.setattr(verify_codex, name, lambda *_: None)
     monkeypatch.setattr(verify_codex, "probe", lambda *_: ("0.179.0", "schema"))
+    monkeypatch.setattr(verify_codex, "probe_fresh", lambda *_: ("v2", {}))
 
     def checkpoint(*_: object) -> None:
         if broken is not None:

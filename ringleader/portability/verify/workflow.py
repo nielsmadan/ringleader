@@ -70,6 +70,7 @@ def self_verify(
         harness_inputs(agent),
         result.installation,
         result.warning,
+        result.multi_agent_version,
     )
 
 

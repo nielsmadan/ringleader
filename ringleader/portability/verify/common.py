@@ -26,6 +26,7 @@ class HarnessResult:
     schema_identity: str | None = None
     installation: str | None = None
     warning: str | None = None
+    multi_agent_version: str | None = None
 
 
 class VerificationFailed(PreservationError):

@@ -1141,3 +1141,65 @@ def test_a_conversion_made_under_another_provider_is_not_reused(tmp_path):
     assert service(tmp_path).reusable(conversion).target == first.target
     (conversion.target_roots.store / "config.toml").write_text('model_provider = "azure"\n')
     assert service(tmp_path).reusable(conversion) is None
+
+
+def test_stage_writes_multi_agent_version_for_pinned_and_verified_targets(tmp_path):
+    from ringleader.portability.codex_state import SCHEMA_ID
+    from ringleader.portability.verification import HARNESS_VERSION, VerificationRecord
+
+    target = initialized(tmp_path)
+    original = conversation()
+
+    pinned = CodexAdapter().stage(
+        original,
+        TargetRequest(
+            Identity("codex", str(uuid4())),
+            target,
+            PROFILE,
+            original.title,
+            runtime_version="codex-cli 0.155.1",
+        ),
+    )
+    assert native.records(pinned.files[0].data)[0]["payload"]["multi_agent_version"] == "v2"
+
+    future_record = VerificationRecord(
+        "codex",
+        "0.190.0",
+        HARNESS_VERSION["codex"],
+        "model-request-capture",
+        "2026-12-26T00:00:00+00:00",
+        SCHEMA_ID,
+        multi_agent_version="v3",
+    )
+    future = CodexAdapter(verified=(future_record,)).stage(
+        original,
+        TargetRequest(
+            Identity("codex", str(uuid4())),
+            target,
+            PROFILE,
+            original.title,
+            runtime_version="codex-cli 0.190.0",
+        ),
+    )
+    assert native.records(future.files[0].data)[0]["payload"]["multi_agent_version"] == "v3"
+
+    older_record = VerificationRecord(
+        "codex",
+        "0.140.0",
+        HARNESS_VERSION["codex"],
+        "model-request-capture",
+        "2026-12-26T00:00:00+00:00",
+        SCHEMA_ID,
+        multi_agent_version=None,
+    )
+    older = CodexAdapter(verified=(older_record,)).stage(
+        original,
+        TargetRequest(
+            Identity("codex", str(uuid4())),
+            target,
+            PROFILE,
+            original.title,
+            runtime_version="codex-cli 0.140.0",
+        ),
+    )
+    assert "multi_agent_version" not in native.records(older.files[0].data)[0]["payload"]
