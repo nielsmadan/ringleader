@@ -166,8 +166,8 @@ pane under the list shows the highlighted session's snippets with every occurren
 query highlighted, whatever its case. The status line counts what it could not list: sessions
 the registry files under another directory (`ctrl+a` shows them), and archived or untracked
 sessions, which only `rl session search --content` reaches. It also says when slimetrail stopped
-at its newest matches, read only some stores, or searched a compact index that leaves out
-reasoning and older tool output.
+at its newest matches, read only some stores, left out excluded sessions (without naming any
+entries), or searched a compact index that leaves out reasoning and older tool output.
 
 `ctrl+t` and `ctrl+a` search the same text again in the wider scope; with the input cleared they
 reuse the last search's text. The key of the scope already shown searches nothing. slimetrail decides scope by the directory recorded in each

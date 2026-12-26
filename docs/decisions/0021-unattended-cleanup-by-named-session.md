@@ -33,9 +33,11 @@ paths assume a person: `rl triage` scans every transcript, the skill asks about 
 - An outcome does not survive a copy or a restore of the file, and the session is judged again.
 - Forks and children with their own ID must be named in either list, except that a fork ringleader
   made of an excluded session is excluded with it.
-- Features that hand whole stores to another tool are off while the exclusion list has entries.
-  Each refusal goes through `exclusions.whole_store_refusal()` and can be removed once the tool
-  takes the list.
+- Features that hand whole stores to another tool pass the expanded exclusion list (`exclusions.full_list()`,
+  widened with `exclusions.expand_for_tool()` where the tool does not derive subagent folders or UUID refs
+  from `.jsonl` paths) and refuse older tool versions that do not support it. Slimetrail 0.5.0+ takes the
+  list via `--exclude-file` on every search, detached index build and `forget` run, so transcript search
+  and `rl resume --content` work while a list is in use.
 
 ## Alternatives considered
 

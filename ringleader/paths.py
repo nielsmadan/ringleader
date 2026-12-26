@@ -109,6 +109,14 @@ def config_path() -> Path:
     return state_dir() / "config.json"
 
 
+def slimetrail_exclusions_path() -> Path:
+    return state_dir() / "slimetrail-exclusions.json"
+
+
+def slimetrail_pending_index_path() -> Path:
+    return state_dir() / "slimetrail-exclusions.pending"
+
+
 def error_log_path() -> Path:
     return state_dir() / "errors.log"
 

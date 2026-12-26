@@ -165,13 +165,16 @@ rl config set session.exclude_file ~/excluded-sessions.json      # `none` turns 
 - A harvest of an excluded session, or of such a memory, leaves the queue: `rl harvests` does not
   show it and no publication takes it. One that was begun earlier can no longer be committed. A
   commit that already exists is yours to remove. The file stays in place.
-- Excluded sessions are not scanned, exported, harvested, analyzed, counted in usage, resumed,
+- Excluded sessions are not scanned, exported, harvested, analyzed, searched, counted in usage, resumed,
   renamed, moved or deleted. While a list is in use, the JSON of `rl usage`, `rl usage local` and
   `rl usage daily` says how many sessions of the stores they read were left out, as
   `excluded_sessions` (for `rl usage daily`, `null` when a listed folder cannot be listed to count
   its sessions). Moving a workspace that holds one is refused.
-- Lists such as `rl overview`, `rl triage`, `rl inbox` and `rl session search` leave excluded
-  sessions out, archived ones too.
+- Lists such as `rl overview`, `rl triage`, `rl inbox` and `rl session search` (including
+  `--content`, `rl resume --content`, and the picker's transcript search) leave excluded
+  sessions out, archived ones too. Transcript search passes the expanded exclusion list
+  (including forks, archived copies, and `.jsonl` companion/UUID expansions) to slimetrail 0.5.0
+  or newer, and refuses to run with an older slimetrail while a list is active.
 - With `--registry FILE`, the forks and archives recorded in that registry count as well as those
   in ringleader's own.
 - If the configured file is missing or malformed, or a key appears twice in it, or
@@ -193,39 +196,31 @@ rl data exclusions --check claude:3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b11 [--path /
 - Exits 0 for both answers (`excluded` is `true` or `false` in `--json`, or one plain line without it). Writes nothing and does not touch the analysis index.
 - A malformed ref, unknown agent, shortened UUID, combining `--check` with `--forget`, or passing an orphan/invalid `--path` exits 2. If the list is missing or malformed, or a registry it needs cannot be read (including an explicitly passed `--registry` that does not exist while a non-empty list is in use; the default registry may be absent), the command exits 1 (with an `error` document under `--json`) and never reports `excluded: false`. With no list in use, the answer is `false`. **A caller must refuse to open the session whenever the command fails (exits non-zero).**
 
-### Commands that are off while the list has entries
-
-Some features hand whole session stores to another tool, which cannot yet leave a session out.
-They refuse to run while the list has an entry:
-
-| Off | Use instead |
-|---|---|
-| `rl session search --content` | `rl session search`, which searches names and cached summaries |
-| `rl resume --content`, and transcript search (ctrl+f) in the picker | the picker's normal search |
-
-Emptying the list, or `rl config set session.exclude_file none`, turns them back on.
-
 ### Text stored before the exclusion
 
 Earlier scans copied titles, last prompts and summaries into ringleader's registry and analysis
-index. Excluding a session keeps its registry record, so its lifecycle is not lost, and leaves
-that text in place until you remove it. `rl analyze` removes it from the index by itself, before it
-reads anything, with `--no-refresh` too.
+index, and earlier transcript searches may have indexed them in slimetrail's search index.
+Excluding a session keeps its registry record, so its lifecycle is not lost, and leaves
+that text in place until you remove it. `rl analyze` removes it from the analysis index by itself,
+before it reads anything, with `--no-refresh` too, and slimetrail 0.5.0 clears newly listed
+sessions from its search index on the next search.
 
 ```sh
 rl data exclusions             # what is stored; opens no session
-rl data exclusions --forget    # remove it
+rl data exclusions --forget    # remove it from registry, analysis index, and search index
 ```
 
 A later scan does not bring the text back while the exclusion stands. Run `rl data exclusions --forget`
-once after adding an exclusion so any text already copied into the registry or analysis index
-(including a transcript whose rows were dropped before it was excluded) is scrubbed from disk.
+once after adding an exclusion so any text already copied into the registry, analysis index
+(including a transcript whose rows were dropped before it was excluded), or slimetrail's search
+index (and any queued background refresh jobs) is scrubbed from disk.
 If removing excluded rows from the analysis index is interrupted or another process holds the
 index before `VACUUM` and WAL truncation finish, the command says so and the next command that
 opens the index (`rl analyze`, `rl analyze --no-refresh`, or `rl data exclusions --forget`)
 finishes it, even if the exclusion list has been emptied in the meantime. If you used an older
 version of `rl` that already removed excluded rows without recording an unfinished scrub, run
 `rl data exclusions --forget` once to vacuum and truncate the WAL of every analysis index file.
-This does not delete a
-saved harvest or a handoff export (remove its file), and does not reach the summaries `rl analyze` generated for issues
-that span sessions, or the bundled Slimetrail's own search index.
+When a slimetrail search index exists, `--forget` runs `slimetrail forget` with the expanded
+exclusion list (requiring slimetrail 0.5.0 or newer).
+This does not delete a saved harvest or a handoff export (remove its file), and does not reach the
+summaries `rl analyze` generated for issues that span sessions.

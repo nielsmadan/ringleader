@@ -216,29 +216,6 @@ def _temp_exclude_file(payload: dict[str, object]) -> Iterator[Path]:
         path.unlink(missing_ok=True)
 
 
-def _expand_for_slugline(payload: dict[str, object]) -> dict[str, object]:
-    raw_sessions = payload["sessions"]
-    raw_paths = payload["paths"]
-    sessions = list(raw_sessions) if isinstance(raw_sessions, list) else []
-    paths = list(raw_paths) if isinstance(raw_paths, list) else []
-    extra_paths: list[str] = []
-    extra_sessions: list[str] = []
-    for raw_path in paths:
-        if isinstance(raw_path, str):
-            stem, dot, _ = raw_path.partition(".jsonl")
-            if dot and stem and stem != "/":
-                extra_paths.append(stem)
-                for uid in exclusion_list.ids_in_names((stem,)):
-                    extra_sessions.extend(
-                        f"{agent}:{uid}" for agent in ("claude", "codex", "pi", "antigravity")
-                    )
-    return {
-        "version": payload["version"],
-        "sessions": list(dict.fromkeys((*sessions, *extra_sessions))),
-        "paths": list(dict.fromkeys((*paths, *extra_paths))),
-    }
-
-
 def _source_index_for_fact(sources: Sequence[UsageSource], fact: NativeFact) -> int | None:
     matches = [
         (len(source.root.parts), idx)
@@ -719,7 +696,10 @@ def _document(
         if extra
         else configured
     )
-    payload = _expand_for_slugline(exclusion_list.full_list(extra))
+    payload = exclusion_list.expand_for_tool(
+        exclusion_list.full_list(extra, excluded=configured),
+        agents=("claude", "codex", "pi", "antigravity"),
+    )
     with _temp_exclude_file(payload) as exclude_path:
         result = read_usage(sources, exclude_file=exclude_path)
     scanned = [

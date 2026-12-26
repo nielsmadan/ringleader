@@ -11,7 +11,7 @@ from typing import Any, Literal, Protocol
 
 from rich.text import Text
 
-from .. import contentsearch, errorlog, resume, search, slimetrail
+from .. import contentsearch, errorlog, exclusions, resume, search, slimetrail
 from ..contentsearch import ContentMatch, query_pattern, split_label, subagent_line
 from ..presence import Runner, RunResult
 from ..resume import Scope
@@ -154,7 +154,11 @@ def run(seam: TranscriptSearch, request: SearchRequest, runner: Killable) -> Sea
             if runner.killed
             else slimetrail.after_timeout(e, request.agents, seam.start_index)
         )
-    except (slimetrail.SlimetrailUnavailable, slimetrail.SlimetrailError) as e:
+    except (
+        slimetrail.SlimetrailUnavailable,
+        slimetrail.SlimetrailError,
+        exclusions.ExclusionError,
+    ) as e:
         message = str(e)
     except Exception as e:  # noqa: BLE001 -- report in the UI, do not leave it searching
         errorlog.record("picker: transcript search", e)
@@ -167,7 +171,7 @@ def build_index(seam: TranscriptSearch, agents: Sequence[str]) -> None:
     waiting on it; a failure shows in the next search, which runs without one."""
     try:
         seam.start_index(agents, settle=0)
-    except slimetrail.SlimetrailUnavailable:
+    except (slimetrail.SlimetrailUnavailable, exclusions.ExclusionError):
         return
 
 
@@ -184,8 +188,15 @@ def _placement(match: ContentMatch, scope: Scope, cwd: str) -> _Placement:
     return "row" if resume.in_scope(thread, scope, cwd) else "elsewhere"
 
 
-def join(reg: dict[str, Any], outcome: SearchOutcome, *, scope: Scope, cwd: str) -> Found:
-    joined = contentsearch.join(reg, outcome.hits, max_snippets=MAX_SNIPPETS)
+def join(
+    reg: dict[str, Any],
+    outcome: SearchOutcome,
+    *,
+    scope: Scope,
+    cwd: str,
+    excluded: exclusions.Exclusions | None = None,
+) -> Found:
+    joined = contentsearch.join(reg, outcome.hits, max_snippets=MAX_SNIPPETS, excluded=excluded)
     placed = [(m, _placement(m, scope, cwd)) for m in joined]
     return Found(
         rows=tuple((m.thread, m) for m, where in placed if where == "row" and m.thread),
@@ -231,6 +242,8 @@ def summary(found: Found, outcome: SearchOutcome, query: str, keys: KeyHints) ->
         parts.append("partial: some sessions could not be read")
     if outcome.compact:
         parts.append("compact index: reasoning and older tool output not searched")
+    if outcome.excluded:
+        parts.append("excluded sessions left out")
     return " · ".join(parts)
 
 

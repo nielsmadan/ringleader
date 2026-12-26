@@ -573,22 +573,28 @@ def test_opencode_rows_of_an_excluded_session_are_not_read(tmp_path, capsys):
     assert "canary-hidden" not in err
 
 
-def test_content_search_refuses_and_names_the_way_out(store, tmp_path, capsys, monkeypatch):
+def test_content_search_refuses_older_slimetrail_with_exclusions(
+    store, tmp_path, capsys, monkeypatch
+):
     world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
-    marker = tmp_path / "slimetrail-ran"
+    marker = tmp_path / "slimetrail-subcommand"
     stub_dir = tmp_path / "bin"
     stub_dir.mkdir()
     stub = stub_dir / "slimetrail"
-    stub.write_text(f"#!/bin/sh\ntouch {marker}\necho 'slimetrail 0.4.0'\n")
+    stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "slimetrail 0.4.0"; exit 0; fi\n'
+        f'echo "$1" >> {marker}\n'
+    )
     stub.chmod(0o755)
     monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
     monkeypatch.setenv("PATH", f"{stub_dir}:{slimetrail.os.environ.get('PATH', '')}")
 
     code, _out, err = rl(capsys, "session", "search", "--content", "canary")
     assert code != 0
-    assert "cannot leave the excluded ones out" in err
-    assert "rl config set session.exclude_file none" in err
-    with pytest.raises(slimetrail.SlimetrailUnavailable, match="exclusion list has entries"):
+    assert "0.5.0" in err
+    assert "upgrade slimetrail" in err
+    with pytest.raises(slimetrail.SlimetrailUnavailable, match=r"0\.5\.0"):
         slimetrail.start_index(["codex"])
     assert not marker.exists()
 

@@ -176,6 +176,10 @@ def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_with
         "CODEX_HOME",
         "OPENCODE_DB",
         "RINGLEADER_USAGE_SECRET_FILE",
+        "SLIMETRAIL_CONFIG",
+        "DEVIN_SESSIONS_DIR",
+        "ANTIGRAVITY_DATA_DIR",
+        "PI_CODING_AGENT_SESSION_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
     _isolate_git_env(monkeypatch)
