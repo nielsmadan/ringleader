@@ -80,6 +80,42 @@ together. After interruption, retry with the same bound inputs rather than minti
 another ID. An incomplete file intent can be completed only from its recorded
 unchanged private inode; an already acknowledged missing child is not recreated.
 
+**Leftover files after a forced end.** Always retry with the same bound inputs and
+`--operation-id` first, before deleting anything. If the process is killed (for example
+with `SIGKILL`), these owner-only files and folders can remain — unlike Claude's
+[private journal](#private-journal-and-recovery), Pi uses the ordinary journal and keeps
+the projected conversation in `artifacts.json`:
+
+- `.initializing-<random>/` in `--operations` (`0700`): staging folder created while
+  initializing the operation directory. If killed before the atomic rename, it holds
+  `operation/` (`0700`) with `journal.json` (`0600`, metadata) and `artifacts.json`
+  (`0600`, contains the projected conversation text); if killed right after the rename,
+  the folder is empty. Retries ignore it, and neither `rl doctor --operations` nor
+  `rl data transaction list --operations` shows it. It stays indefinitely until deleted
+  by hand; it is safe to delete once no `rl` process is using `--operations`.
+- `<operations>/<operation_id>/` (`0700`): holds `journal.json` (`0600`, metadata) and
+  `artifacts.json` (`0600`, contains the projected conversation text). While the
+  operation is unfinished (`prepared` or `running`), both `rl doctor --operations` and
+  `rl data transaction list --operations` list the operation ID. After a retry completes
+  it, `rl doctor` drops it and `rl data transaction list` reports `complete`, while
+  `artifacts.json` remains indefinitely until the operation directory is removed (or
+  rolled back with `rl data transaction rollback` before external visibility).
+- `.ringleader-<operation_id>-<index>.pending` (or `...-<token>.pending` on a retry
+  generation) beside the target transcript under
+  `<destination-home>/sessions/<cwd-slug>/` (`0600`; parent directories `0700`): holds
+  the converted conversation text once writing starts, or is empty (0 bytes) if killed
+  immediately after creation before its inode was journaled. Neither `rl doctor` nor
+  `rl data transaction list` prints the `.pending` filename (they show only the
+  unfinished operation ID while `running`). On retry with the same operation ID, a
+  recorded `.pending` file is reused to finish linking and then unlinked; an empty
+  `.pending` file created before its inode was recorded cannot be proved owned, so retry
+  abandons it (recording its path in `journal.json`'s `abandoned_private`), publishes
+  through a new `-<token>.pending` file, and leaves the empty file behind indefinitely.
+  Never delete a `.pending` file before retrying — removing a recorded `.pending` file
+  before the target is linked causes retry to refuse (`publication_failed` or
+  `operation_conflict`). Delete any remaining `.pending` file only after retry succeeds
+  (`complete`), or after you decide not to retry and no `rl` process is running.
+
 ## Detached Codex checkpoint handoff
 
 `rl session fork-checkpoint --source-agent codex` takes the same flags, result,
@@ -143,6 +179,33 @@ while the rollout is still the published bytes. Resuming a half-published child
 instead records the configured default model and appends to it, after which the
 operation can no longer succeed. As with Pi, a retry after the child has run turns
 returns `operation_conflict`.
+
+**Leftover files after a forced end.** Codex uses the same ordinary journal and
+file-staging path as the [Pi handoff](#detached-pi-checkpoint-handoff) (see
+[Private journal and recovery](#private-journal-and-recovery) for Claude's separate
+handling), with the same owner-only permissions (`0700` directories, `0600` files),
+indefinite retention, and diagnostic visibility (`rl doctor --operations` lists only
+unfinished `<operation_id>` entries while `rl data transaction list --operations` lists
+journaled operations by ID; neither shows `.initializing-*` folders, and neither prints
+`.pending` paths while `running`):
+
+- `.initializing-<random>/` in `--operations` (`0700`) and
+  `<operations>/<operation_id>/` (`0700`): `artifacts.json` (`0600`) inside either can
+  hold the projected conversation text (or `.initializing-<random>/` may be empty if
+  killed right after the rename). Retries ignore `.initializing-*` and keep
+  `<operation_id>/artifacts.json` after completion.
+- `.ringleader-<operation_id>-<index>.pending` (or `...-<token>.pending` on a retry
+  generation) beside the target rollout under `<destination-home>/sessions/YYYY/MM/DD/`
+  (`0600`): holds the converted conversation text once writing starts, or 0 bytes if
+  killed before its inode was journaled.
+
+Always retry with the same bound inputs and `--operation-id` first (and before Codex
+touches the destination home). Retry reuses and unlinks a recorded `.pending` file, or
+abandons an unrecorded 0-byte `.pending` file into `journal.json`'s `abandoned_private`
+and publishes via a new `-<token>.pending` file. Do not delete a `.pending` file before
+retrying; delete leftover `.initializing-*` folders or abandoned `.pending` files only
+after retry completes (or after abandoning the operation) and no `rl` process is using
+those directories.
 
 ## Detached Claude Code checkpoint handoff
 
@@ -265,7 +328,12 @@ message names its folder.
 `rl doctor` and `rl data transaction list` show the command that ends an unfinished fork, or
 a finished one whose copy is still stored. A discarded operation disappears from both once
 no private file of it is left. If `unverified_files` names a `.pending` file, delete it by
-hand and repeat the discard; it can hold the converted session.
+hand and repeat the discard; it can hold the converted session. A forced end during directory initialization can also leave an
+`.initializing-<random>/` folder (`0700`) in `--operations` holding at most
+`operation/journal.json`, `operation/receipt.json`, or `operation/discarded.json`
+(`0600`) — never `artifacts.json` or conversation text; retries and `rl doctor` /
+`rl data transaction list` ignore it, and it stays until deleted by hand once no `rl`
+process is using `--operations`.
 
 On a Mac Studio, a synthetic 127 MiB session with 15 compactions forked in about 11 s with
 a peak of 1.0 GiB of memory.

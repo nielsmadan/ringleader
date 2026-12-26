@@ -382,6 +382,9 @@ UNSUPPORTED: dict[str, Change] = {
     "other-version": _meta(cli_version="0.172.0"),
     "subagent": _meta(source={"subagent": "review"}),
     "extra-row-field": lambda rows: rows[-1].update(extra=1),
+    "extra-assistant-payload-field": lambda rows: _spoken(rows, "assistant")["payload"].update(
+        extra=1
+    ),
 }
 
 

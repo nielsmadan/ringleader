@@ -442,6 +442,30 @@ def test_unsupported_history_refuses_before_writing(
     assert list(world.destination.iterdir()) == []
 
 
+@pytest.mark.parametrize("location", ["header", "assistant-row", "assistant-message"])
+def test_refuses_extra_fields_in_header_or_assistant_row(
+    world: World, capsys: pytest.CaptureFixture[str], location: str
+) -> None:
+    rows = _rows()
+    if location == "header":
+        rows[0]["extra"] = "unexpected"
+    elif location == "assistant-row":
+        rows[-1]["extra"] = "unexpected"
+    else:
+        rows[-1]["message"]["extra"] = "unexpected"
+    world.seal(rows)
+    _refuse(world, capsys, "unsupported_history")
+    assert list(world.destination.iterdir()) == []
+
+
+def test_refuses_missing_final_newline(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    world.source.unlink()
+    world.source.write_bytes(jsonl(_rows())[:-1])
+    world.source.chmod(0o400)
+    _refuse(world, capsys, "unsupported_history")
+    assert list(world.destination.iterdir()) == []
+
+
 def test_refuses_unsealed_aliases_and_wrong_identity(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -636,4 +660,61 @@ def test_refuses_changed_installation(
 
     monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
     _refuse(world, capsys, "writer_changed")
+    assert list(world.destination.iterdir()) == []
+
+
+def test_refuses_root_folder_replaced_during_preparation(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    moved = world.root / "replaced-destination"
+    once = True
+
+    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
+        nonlocal once
+        if once:
+            once = False
+            world.destination.rename(moved)
+            world.destination.mkdir()
+        return RunResult(0, b"1.11.0\n", b"")
+
+    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
+    _refuse(world, capsys, "unsafe_path")
+    assert list(world.destination.iterdir()) == []
+    assert list(moved.iterdir()) == []
+
+
+@pytest.mark.parametrize("retain_artifacts", [False, True])
+def test_retry_refuses_rolled_back_journal(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    retain_artifacts: bool,
+) -> None:
+    def interrupt(_: ConversionService, name: str, operation: Operation) -> None:
+        if name == "after:create":
+            raise OSError("interrupted before publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConversionService, "_point", interrupt)
+        _refuse(world, capsys, "publication_failed")
+    registry = world.destination / ".ringleader-checkpoints" / "registry.json"
+    rollback_args = [
+        "data",
+        "transaction",
+        "rollback",
+        OPERATION,
+        "--operations",
+        str(world.journal),
+        "--registry",
+        str(registry),
+    ]
+    if retain_artifacts:
+        with monkeypatch.context() as patch:
+            patch.setattr(OperationStore, "discard_artifacts", lambda *_: None)
+            assert main(rollback_args) == 0
+    else:
+        assert main(rollback_args) == 0
+    capsys.readouterr()
+    assert OperationStore(world.journal).load(OPERATION).state == "rolled_back"
+    _refuse(world, capsys, "operation_conflict")
     assert list(world.destination.iterdir()) == []
