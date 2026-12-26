@@ -9,7 +9,7 @@ from typing import Any
 
 from . import exclusions, registry, scanner
 from .agents import source_of
-from .archive_paths import archive_file
+from .archive_paths import archive_file, interrupted_restore_reason
 from .compaction.apply import archived_digest, digest_path
 from .compressed import other_form
 from .paths import archive_root
@@ -151,13 +151,18 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
     digest = digest_path(src) if ts.get("compactedAt") else None
     dest = Path(original)
     if taken := next((p for p in (dest, other_form(dest)) if p and p.exists()), None):
-        raise RuntimeError(f"{taken} already exists — not overwriting")
-    if not src.exists():
+        reason = interrupted_restore_reason(ts, archive_file(ts, root, recorded_only=True))
+        raise RuntimeError(f"{taken} already exists — {reason or 'not overwriting'}")
+    if not src.is_file():
         raise RuntimeError(f"archived transcript is gone: {src}")
 
+    exclusions.check(src)
+    scanner.check_companions(scanner.companion_paths(thread.get("source"), src))
     companions = scanner.companion_moves(thread.get("source"), src, dest)
-    if blocked := next((d for c, d in companions if c.exists() and d.exists()), None):
-        raise RuntimeError(f"{blocked} already exists — not overwriting")
+    for _, companion_dest in companions:
+        exclusions.check(companion_dest)
+        if companion_dest.exists(follow_symlinks=False):
+            raise RuntimeError(f"{companion_dest} already exists — not overwriting")
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dest))

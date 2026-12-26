@@ -221,8 +221,7 @@ def filesystem_path(thread: dict[str, Any], operation: Operation) -> Path:
     path = Path(file_path)
     exclusions.check_record(thread)
     if operation not in ("revalidate", "sweep"):
-        for companion in companion_paths(source_name, path):
-            exclusions.check_tree(companion)
+        check_companions(companion_paths(source_name, path))
     if operation in _CONFINED_OPERATIONS and (stray := _outside_store(source, path)) is not None:
         raise RuntimeError(
             f"cannot {operation} {source_name} session {thread.get('sessionId')}: "
@@ -251,7 +250,7 @@ def companion_paths(source_name: str | None, file_path: str | Path) -> tuple[Pat
 def companion_moves(
     source_name: str | None, file_path: str | Path, destination: str | Path
 ) -> tuple[tuple[Path, Path], ...]:
-    """Each companion of the transcript at `file_path`, paired with where it goes
+    """Each existing companion of the transcript at `file_path`, paired with where it goes
     when the transcript moves to `destination`."""
     src = source_by_name(source_name or "claude-code")
     if not supports(src, "companion_files", CompanionFileSource):
@@ -260,7 +259,14 @@ def companion_moves(
     return tuple(
         (companion, source.companion_destination(companion, str(destination)))
         for companion in source.companion_paths(str(file_path))
+        if companion.exists(follow_symlinks=False)
     )
+
+
+def check_companions(paths: Iterable[Path]) -> None:
+    for path in paths:
+        exclusions.check(path)
+        exclusions.check_tree(path)
 
 
 def remove_companions(paths: Iterable[Path]) -> None:

@@ -36,6 +36,18 @@ def existing_live(raw: str | None) -> Path | None:
     return next((p for p in (dest, other_form(dest)) if p is not None and p.exists()), None)
 
 
+def interrupted_restore_reason(record: dict[str, Any], archived: Path | None) -> str | None:
+    if archived is not None or record.get("originalsRemovedAt") or not record.get("archivePath"):
+        return None
+    live = existing_live(record.get("originalPath"))
+    if live is None:
+        return None
+    return (
+        f"kept the transcript at {live} and any companions beside {record['archivePath']}. "
+        "See Restoring after an interrupted unarchive in docs/user/archives-and-retention.md"
+    )
+
+
 def lifecycle_thread(record: dict[str, Any]) -> dict[str, Any]:
     return record.get("thread") or {
         "sessionId": record.get("sessionId"),
@@ -65,15 +77,19 @@ def _existing(path: Path, archive_root: Path) -> Path | None:
     found = [
         p
         for p in (path, other_form(path))
-        if p is not None and p.exists() and under(p, archive_root) and is_transcript(p)
+        if p is not None and p.is_file() and under(p, archive_root) and is_transcript(p)
     ]
     return prefer_plain(found)[0] if found else None
 
 
-def archive_file(record: dict[str, Any], archive_root: Path) -> Path | None:
+def archive_file(
+    record: dict[str, Any], archive_root: Path, *, recorded_only: bool = False
+) -> Path | None:
     for location in recorded_locations(record, archive_root):
         if (found := _existing(location, archive_root)) is not None:
             return found
+    if recorded_only:
+        return None
     matches = session_transcripts(record, archive_root)
     if len({uncompressed_path(m) for m in matches}) != 1:
         return None

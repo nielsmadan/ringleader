@@ -492,8 +492,8 @@ def _remove_grace(
         if registry.identity(row) not in wanted:
             continue
         try:
-            files = remove_originals(row, root, _warn)
-        except OSError as error:
+            files = remove_originals(row, root, _warn, reg=fresh)
+        except (OSError, RuntimeError) as error:
             _warn(f"kept originals of {row['sessionId']}: {error}")
             continue
         if files is None:
@@ -917,8 +917,9 @@ def _run_phases(
     port: CompletionPort | None,
     cancelled: Callable[[], bool],
 ) -> int:
-    deleted = _delete(plan, args.registry, root)
-    removed = _remove_grace(plan, args.registry, root, cancelled)
+    with stateio.publish_lock():
+        deleted = _delete(plan, args.registry, root)
+        removed = _remove_grace(plan, args.registry, root, cancelled)
     totals = _CompactTotals(cancelled=cancelled())
     if port is not None and not totals.cancelled:
         cache = FileNotesCache(state_dir() / "compaction" / "notes")
