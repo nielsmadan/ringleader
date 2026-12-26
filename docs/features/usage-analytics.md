@@ -40,8 +40,10 @@ windows` likewise does not cover droid: those figures exist only behind Factory'
 `rl usage windows` reports 5-hour and weekly consumption.
 
 - **Codex** writes its window state to disk — nothing to set up.
-- **Claude Code** provides rate limits to the status line. `rl install statusline` captures
-  them for Claude Code **v2.1.80+** on Pro/Max after the first API response in a session.
+- **Claude Code** provides rate limits and `prompt_cache` to the status line. `rl install statusline`
+  captures them for Claude Code **v2.1.251+** on Pro/Max after the first API response in a session
+  (earlier versions send no `prompt_cache`, so nothing is saved; subagent requests do not move
+  `prompt_cache`).
 
 ## On-demand reports
 
