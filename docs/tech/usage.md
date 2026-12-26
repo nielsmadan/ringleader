@@ -31,7 +31,7 @@ its reader, and is the authority for `--source`'s valid values.
 `daily_cli.py` expands the configured exclusion list (including registry forks, moved archives and
 known transcript paths) plus any `--exclude-id` entries via `exclusions.full_list()`, writes it to
 a temporary mode `0600` JSON file (unlinked on exit, error, `KeyboardInterrupt` and `SIGTERM`), and
-sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.3.0`)
+sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.4.0`)
 in one call. Entries rejected by Slugline's stricter format stop the run without echoing configured
 paths or IDs. It adapts native facts (including `parent_session_id` and resolved `root_session_id`) to the day partition in
 `export_core.py`, drops any fact whose session ID or source path is covered by the configured
@@ -53,6 +53,8 @@ and path selection, and classifies each source's diagnostics for the asked day u
 subagent, and a fork made in the agent need their own entries on the exclusion list if Slugline
 should not open their files at all. See [Daily export](../user/usage-analytics.md#daily-export) for
 source admission requirements and invocations.
+
+`rl usage daily` does not count agents of Claude workflows (`<uuid>/subagents/workflows/<run>/agent-*.jsonl`) or report them as a gap, while `rl usage local` does count them.
 
 ### Daily export JSON v1
 
