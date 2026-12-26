@@ -1,29 +1,34 @@
 from __future__ import annotations
 
+import base64
 import json
+import os
+import re
 import sqlite3
+import subprocess
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from ringleader.cli import main
-from ringleader.portability import codex_checkpoint
+from ringleader.portability import checkpoint, codex_checkpoint, codex_history
 from ringleader.portability.capabilities import (
     AdapterRegistry,
     NativeStage,
     RunRequest,
     RunResult,
 )
-from ringleader.portability.checkpoint import CheckpointRequest
 from ringleader.portability.codex import CodexAdapter
 from ringleader.portability.codex_state import inspect_database
+from ringleader.portability.model import Identity, PreservationError
 from ringleader.portability.native import jsonl, records
-from ringleader.portability.operations import Operation, OperationStore, digest
+from ringleader.portability.operations import OperationStore, digest
+from ringleader.portability.private import PrivateConversionService
 from ringleader.portability.service import ConversionService
 from ringleader.portability.verification import (
     HARNESS_VERSION,
@@ -38,62 +43,33 @@ from ringleader.portability.verify import codex as verify_codex
 from ringleader.portability.verify.common import VerificationFailed
 from ringleader.portability.verify.workflow import verify_and_record
 from tests.portability.test_codex import initialized
+from tests.portability.test_pi_checkpoint import _argv, _crash_at
 
-FIXTURE = Path(__file__).parent.parent / "fixtures" / "codex-0.179.0-checkpoint.jsonl"
-SOURCE_ID = "01a2a419-2ade-7381-813c-bf0582762373"
-TURN_ID = "01a2a419-2ae6-72e0-aca0-4400eae6af85"
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+FIXTURE = FIXTURES / "codex-0.179.0-ordinary.jsonl"
+PLAIN = FIXTURES / "codex-0.179.0-checkpoint.jsonl"
+SOURCE_ID = "01a2b1fb-c2a9-73d3-ac54-6cd9713db1bb"
+PLAIN_ID = "01a2a419-2ade-7381-813c-bf0582762373"
+PARENT_ID = "01a2b1fb-0000-7000-8000-000000000001"
 OPERATION = "00000000000000000000000000000002"
 ISO = "2026-12-23T18:10:42.555Z"
 PROVIDER = "destination-fixture"
 MODEL = "next-model"
-OMITTED = [
-    "base_instructions",
-    "harness_context",
-    "thread_settings",
-    "token_usage",
-    "turn_context",
-    "world_state",
-]
+CONTENT = (b"SYNTHETIC_", b"SOURCE_ONLY")
+ENCODED = re.compile(rb"[A-Za-z0-9+/]{24,}={0,2}")
+Rows = list[dict[str, Any]]
+Call = Callable[..., dict[str, Any]]
 
 
-def _rows() -> list[dict[str, Any]]:
+def _holds(data: bytes, markers: tuple[bytes, ...]) -> bool:
+    """Journals store file bytes as base64, which a plain search never matches."""
+    encoded = (run.group() for run in ENCODED.finditer(data))
+    texts = [data, *(base64.b64decode(run[: len(run) - len(run) % 4]) for run in encoded)]
+    return any(marker in text for marker in markers for text in texts)
+
+
+def _rows() -> Rows:
     return records(FIXTURE.read_bytes())
-
-
-def _ordered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{**row, "ordinal": ordinal} for ordinal, row in enumerate(rows)]
-
-
-def _find(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
-    return next(row for row in rows if row["payload"].get("type") == kind)
-
-
-def _spoken(rows: list[dict[str, Any]], role: str) -> dict[str, Any]:
-    return next(
-        row
-        for row in rows
-        if row["payload"].get("role") == role
-        and row["payload"]["content"][0]["text"].startswith("SYNTHETIC")
-    )
-
-
-def _item(rows: list[dict[str, Any]], kind: str) -> dict[str, Any]:
-    return next(
-        row["payload"] for row in rows if row["payload"].get("item", {}).get("type") == kind
-    )
-
-
-def _second_turn(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    turn = "01a2a419-9999-7000-8000-000000000002"
-    start = next(i for i, row in enumerate(rows) if row["payload"].get("type") == "task_started")
-    text = (
-        jsonl(rows[start:])
-        .decode()
-        .replace(TURN_ID, turn)
-        .replace("QUESTION A", "QUESTION B\\né 雪")
-        .replace("ANSWER 1", "ANSWER 2")
-    )
-    return _ordered([*rows, *records(text.encode())])
 
 
 @dataclass(frozen=True)
@@ -107,12 +83,12 @@ class World:
     executable: Path
     schema: str
 
-    def seal(self, data: bytes | list[dict[str, Any]]) -> None:
+    def seal(self, data: bytes | Rows) -> None:
         self.source.unlink(missing_ok=True)
         self.source.write_bytes(data if isinstance(data, bytes) else jsonl(data))
         self.source.chmod(0o400)
 
-    def fields(self, **overrides: str) -> dict[str, str]:
+    def flags(self, **overrides: str) -> dict[str, str]:
         return {
             "source_home": str(self.source.parent),
             "source_file": self.source.name,
@@ -129,16 +105,10 @@ class World:
             **overrides,
         }
 
-    def args(self, **overrides: str) -> list[str]:
-        return [
-            "session",
-            "fork-checkpoint",
-            *[
-                item
-                for key, value in self.fields(**overrides).items()
-                for item in (f"--{key.replace('_', '-')}", value)
-            ],
-        ]
+    def request(self) -> checkpoint.CheckpointRequest:
+        paths = {"source_home", "destination_home", "destination_cwd", "verified", "operations"}
+        values = {key: Path(v) if key in paths else v for key, v in self.flags().items()}
+        return checkpoint.CheckpointRequest(**values)  # type: ignore[arg-type]
 
     def record(self, **changes: Any) -> None:
         record_verified(
@@ -158,25 +128,50 @@ class World:
             ),
         )
 
-    def child_paths(self) -> list[Path]:
+    def children(self) -> list[Path]:
         return sorted((self.destination / "sessions").rglob("*.jsonl"))
 
+    def private(self) -> list[Path]:
+        return sorted(self.destination.rglob("*.pending"))
+
+    def copy(self) -> Path:
+        return self.journal / OPERATION / "artifacts.json"
+
+    @property
+    def state(self) -> Path:
+        return self.destination / "state_5.sqlite"
+
+    def leaks(self, markers: tuple[bytes, ...] = CONTENT) -> list[Path]:
+        return sorted(
+            path
+            for path in self.root.rglob("*")
+            if path.is_file() and path != self.source and _holds(path.read_bytes(), markers)
+        )
+
     def database(self, sql: str, *values: Any) -> list[tuple[Any, ...]]:
-        path = self.destination / "state_5.sqlite"
-        with closing(sqlite3.connect(path)) as connection, connection:
+        with closing(sqlite3.connect(self.state)) as connection, connection:
             return connection.execute(sql, values).fetchall()
 
     def threads(self) -> list[tuple[Any, ...]]:
-        return self.database("SELECT id,model,model_provider,cwd FROM threads")
+        return self.database("SELECT id,model,model_provider,cwd,rollout_path FROM threads")
 
     def index_names(self) -> list[str]:
         path = self.destination / "session_index.jsonl"
         return [row["id"] for row in records(path.read_bytes())] if path.exists() else []
 
-    def untouched(self) -> None:
-        assert self.child_paths() == []
-        assert self.threads() == []
-        assert self.index_names() == []
+    def seen(self) -> tuple[list[str], list[Path], list[tuple[Any, ...]]]:
+        return self.index_names(), self.children(), self.threads()
+
+    def target(self) -> str:
+        return OperationStore(self.journal).load(OPERATION).target.native_id
+
+    def assert_one_fork(self, session_id: str) -> None:
+        [child] = self.children()
+        assert self.threads() == [(session_id, MODEL, PROVIDER, str(self.cwd), str(child))]
+        assert self.index_names() == [session_id]
+        assert OperationStore(self.journal).load(OPERATION).state == "complete"
+        assert self.leaks() == sorted([child, self.state])
+        assert self.leaks((b"SOURCE_ONLY",)) == []
 
 
 @pytest.fixture
@@ -185,6 +180,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     source_home, cwd = root / "checkpoint", root / "cwd"
     source_home.mkdir()
     cwd.mkdir()
+    monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
     target = initialized(root / "target")
     executable = root / "codex-binary"
     executable.write_bytes(b"synthetic codex executable")
@@ -210,260 +206,344 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     return world
 
 
-def _call(
-    args: list[str], capsys: pytest.CaptureFixture[str], exit_code: int = 0
-) -> dict[str, Any]:
-    assert main(args) == exit_code
-    capture = capsys.readouterr()
-    assert capture.err == ""
-    result: dict[str, Any] = json.loads(capture.out)
-    assert result["version"] == 1
-    return result
+@pytest.fixture
+def call(capsys: pytest.CaptureFixture[str]) -> Call:
+    def run(argv: list[str], exit_code: int = 0) -> dict[str, Any]:
+        assert main(argv) == exit_code
+        capture = capsys.readouterr()
+        assert capture.err == ""
+        assert not _holds(capture.out.encode(), CONTENT)
+        result: dict[str, Any] = json.loads(capture.out)
+        assert result.pop("version") == 1
+        return result
+
+    return run
 
 
-def _refuse(world: World, capsys: pytest.CaptureFixture[str], code: str, **flags: str) -> str:
-    result = _call(world.args(**flags), capsys, exit_code=1)
-    assert (result["status"], result["error"]["code"]) == ("refused", code), result["error"]
-    return str(result["error"]["message"])
+@pytest.fixture
+def fork(world: World, call: Call) -> Call:
+    return lambda **flags: call(_argv("fork-checkpoint", world.flags(**flags)))
 
 
-def _messages(child: Path) -> list[tuple[str, str]]:
-    return [
-        (row["payload"]["role"], row["payload"]["content"][0]["text"])
-        for row in records(child.read_bytes())
-        if row["type"] == "response_item"
-    ]
+@pytest.fixture
+def refuse(world: World, call: Call) -> Callable[..., str]:
+    def run(code: str, **flags: str) -> str:
+        result = call(_argv("fork-checkpoint", world.flags(**flags)), 1)
+        assert (result["status"], result["error"]["code"]) == ("refused", code), result
+        message: str = result["error"]["message"]
+        return message
+
+    return run
 
 
-def test_fork_and_retry_project_authored_turn_without_setup(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source_bytes, source_stat = world.source.read_bytes(), world.source.stat()
-    result = _call(world.args(), capsys)
+@pytest.fixture
+def discard(world: World, call: Call) -> Call:
+    def run(exit_code: int = 0) -> dict[str, Any]:
+        flags = {"operations": str(world.journal), "operation_id": OPERATION}
+        return call(_argv("fork-checkpoint-discard", flags), exit_code)
+
+    return run
+
+
+def test_fork_keeps_the_conversation_and_leaves_no_copy(world: World, fork: Call) -> None:
+    source, before = world.source.read_bytes(), world.source.stat()
+    result = fork()
+    [child] = world.children()
     assert result == {
-        "version": 1,
         "status": "created",
         "operation_id": OPERATION,
         "harness": "codex",
         "session_id": result["session_id"],
         "destination_home": str(world.destination),
         "cwd": str(world.cwd),
-        "native_path": result["native_path"],
+        "native_path": str(child),
         "destination_provider": PROVIDER,
         "destination_model": MODEL,
-        "omitted_setup": OMITTED,
+        "omitted_setup": [
+            "base_instructions",
+            "harness_context",
+            "reasoning",
+            "review_records",
+            "thread_settings",
+            "token_usage",
+            "turn_context",
+            "world_state",
+        ],
+        "hidden_context": [{"kind": "user_message:compaction.summary", "count": 1}],
     }
-    assert result["session_id"] != SOURCE_ID
-    [child] = world.child_paths()
-    assert Path(result["native_path"]) == child
-    meta = records(child.read_bytes())[0]["payload"]
-    assert (meta["id"], meta["cwd"], meta["model_provider"], meta["base_instructions"]) == (
-        result["session_id"],
-        str(world.cwd),
-        PROVIDER,
-        None,
+    rows = records(child.read_bytes())
+    header = rows[0]["payload"]
+    assert header["id"] == header["session_id"] == result["session_id"] != SOURCE_ID
+    assert (header["cwd"], header["model_provider"]) == (str(world.cwd), PROVIDER)
+    assert (header["history_mode"], header["multi_agent_version"]) == ("paginated", "v1")
+    assert SOURCE_ID not in "".join(json.dumps(row) for row in rows[1:])
+    assert [row["type"] for row in rows].count("compacted") == 1
+    assert {row["payload"]["type"] for row in rows if row["type"] == "response_item"} == {
+        "message",
+        "function_call",
+        "function_call_output",
+    }
+    assert world.database("SELECT preview,first_user_message,history_mode FROM threads") == [
+        ("SYNTHETIC_FIRST_QUESTION", "SYNTHETIC_FIRST_QUESTION", "paginated")
+    ]
+    world.assert_one_fork(result["session_id"])
+    store = OperationStore(world.journal)
+    receipt = store.receipt(store.load(OPERATION))
+    shown = [row["payload"].get("item", {}).get("type") for row in rows]
+    assert receipt.message_count == shown.count("UserMessage") + shown.count("AgentMessage") == 8
+    assert fork() == {**result, "status": "already_created"}
+    world.assert_one_fork(result["session_id"])
+    assert (world.source.read_bytes(), world.source.stat()) == (source, before)
+
+
+def test_a_plain_text_session_still_forks(world: World, fork: Call) -> None:
+    world.seal(PLAIN.read_bytes())
+    result = fork(source_id=PLAIN_ID)
+    spoken = [
+        (row["payload"]["role"], row["payload"]["content"][0]["text"])
+        for row in records(Path(result["native_path"]).read_bytes())
+        if row["type"] == "response_item"
+    ]
+    assert spoken == [("user", "SYNTHETIC QUESTION A"), ("assistant", "SYNTHETIC ANSWER 1")]
+    assert result["hidden_context"] == []
+
+
+def test_a_fork_can_be_forked_again(world: World, fork: Call) -> None:
+    first = fork()
+    world.seal(Path(first["native_path"]).read_bytes())
+    second = fork(source_id=first["session_id"], operation_id="0" * 31 + "3")
+    before, after = (
+        codex_history.replay(codex_history.parse(Path(result["native_path"]).read_bytes())[0])
+        for result in (first, second)
     )
-    assert _messages(child) == [
-        ("user", "SYNTHETIC QUESTION A"),
-        ("assistant", "SYNTHETIC ANSWER 1"),
-    ]
-    assert world.threads() == [(result["session_id"], MODEL, PROVIDER, str(world.cwd))]
-    assert world.index_names() == [result["session_id"]]
-    assert _call(world.args(), capsys) == {**result, "status": "already_created"}
-    assert world.child_paths() == [child]
-    assert len(world.threads()) == 1
-    assert world.source.read_bytes() == source_bytes
-    assert world.source.stat().st_mtime_ns == source_stat.st_mtime_ns
-    assert b"SOURCE_ONLY" not in child.read_bytes()
-    assert "SOURCE_ONLY" not in (world.journal / OPERATION / "artifacts.json").read_text()
+    assert before == after
+    assert second["session_id"] != first["session_id"]
+    assert len(world.threads()) == 2
 
 
-def test_every_completed_turn_of_the_prefix_is_carried(
-    world: World, capsys: pytest.CaptureFixture[str]
+def test_retry_accepts_a_new_sealed_copy_of_the_same_bytes(world: World, fork: Call) -> None:
+    created = fork()
+    world.seal(FIXTURE.read_bytes())
+    assert fork() == {**created, "status": "already_created"}
+
+
+def test_changed_requests_conflict_with_the_operation_id(
+    world: World, fork: Call, refuse: Callable[..., str]
 ) -> None:
-    rows = _second_turn(_rows())
-    between = dict(_find(rows, "thread_settings_applied"))
-    end = next(i for i, row in enumerate(rows) if row["payload"].get("type") == "task_complete")
-    world.seal(_ordered([*rows[: end + 1], between, *rows[end + 1 :]]))
-    result = _call(world.args(), capsys)
-    assert _messages(Path(result["native_path"])) == [
-        ("user", "SYNTHETIC QUESTION A"),
-        ("assistant", "SYNTHETIC ANSWER 1"),
-        ("user", "SYNTHETIC QUESTION B\né 雪"),
-        ("assistant", "SYNTHETIC ANSWER 2"),
-    ]
+    created = fork()
+    other = world.root / "other"
+    other.mkdir()
+    refuse("operation_conflict", destination_cwd=str(other))
+    refuse("operation_conflict", destination_provider="other-provider")
+    refuse("operation_conflict", destination_model="other-model")
+    world.seal(FIXTURE.read_bytes().replace(b"SYNTHETIC_TOOL_ANSWER", b"SYNTHETIC_TOOL_CHANGE"))
+    refuse("operation_conflict")
+    world.assert_one_fork(created["session_id"])
 
 
-def test_changed_inputs_conflict_and_leave_one_child(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    created = _call(world.args(), capsys)
-    other = initialized(world.root / "other").store
-    _refuse(world, capsys, "operation_conflict", destination_home=str(other))
-    assert not (other / "sessions").exists()
-    _refuse(world, capsys, "operation_conflict", destination_cwd=str(world.root))
-    _refuse(world, capsys, "operation_conflict", destination_provider="alternate")
-    _refuse(world, capsys, "operation_conflict", destination_model="other-model")
-    world.seal(_second_turn(_rows()))
-    _refuse(world, capsys, "operation_conflict")
-    assert world.child_paths() == [Path(created["native_path"])]
-    assert len(world.threads()) == 1
+def _added(row: dict[str, Any]) -> bytes:
+    rows = _rows()
+    end = max(i for i, item in enumerate(rows) if item["payload"].get("role") == "assistant")
+    joined = [*rows[:end], {"timestamp": ISO, **row}, *rows[end:]]
+    return jsonl([{**item, "ordinal": ordinal} for ordinal, item in enumerate(joined)])
 
 
-Change = Callable[[list[dict[str, Any]]], object]
+def _seam() -> int:
+    return next(index for index, row in enumerate(_rows()) if "history_base" in row["payload"])
 
 
-def _append(payload: dict[str, Any], kind: str = "event_msg") -> Change:
-    def change(rows: list[dict[str, Any]]) -> None:
-        rows.append({"timestamp": ISO, "type": kind, "payload": payload})
-
-    return change
-
-
-def _inside(payload: dict[str, Any], kind: str = "response_item") -> Change:
-    def change(rows: list[dict[str, Any]]) -> None:
-        rows.insert(-1, {"timestamp": ISO, "type": kind, "payload": payload})
-
-    return change
-
-
-def _without(kind: str) -> Change:
-    return lambda rows: rows.remove(_find(rows, kind))
-
-
-def _meta(**values: Any) -> Change:
-    return lambda rows: rows[0]["payload"].update(values)
-
-
-def _content(rows: list[dict[str, Any]], role: str) -> list[dict[str, Any]]:
-    content: list[dict[str, Any]] = _spoken(rows, role)["payload"]["content"]
-    return content
-
-
-def _last_message(value: Any) -> Change:
-    return lambda rows: rows[-1]["payload"].update(last_agent_message=value)
-
-
-UNSUPPORTED: dict[str, Change] = {
-    "failed-turn": lambda rows: rows[-1]["payload"].update(error={"message": "SYNTHETIC"}),
-    "aborted-turn": _inside({"type": "turn_aborted", "turn_id": TURN_ID}, "event_msg"),
-    "unfinished-turn": _without("task_complete"),
-    "trailing-partial-turn": _append({"type": "task_started", "turn_id": "next"}),
-    "trailing-settings": _append({"type": "thread_settings_applied"}),
-    "reasoning": _inside({"type": "reasoning", "summary": [], "encrypted_content": "x"}),
-    "tool-call": _inside({"type": "function_call", "call_id": "c", "name": "n", "arguments": "{}"}),
-    "compaction": _inside({"message": "", "replacement_history": []}, "compacted"),
-    "unknown-row": _inside({}, "mystery"),
-    "unknown-event": _inside({"type": "mystery"}, "event_msg"),
-    "image": lambda rows: _content(rows, "user").append(
-        {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+REFUSED: dict[str, tuple[Callable[[], bytes], str, str]] = {
+    "running": (lambda: jsonl(_rows()[:-1]), "unfinished_turn", "still running"),
+    "cut off": (lambda: FIXTURE.read_bytes()[:-1], "unfinished_turn", "cut off"),
+    "unknown item": (
+        lambda: _added(
+            {"type": "response_item", "payload": {"type": "new_item", "x": "SOURCE_ONLY"}}
+        ),
+        "unsupported_history",
+        "Unknown Codex model item new_item",
     ),
-    "two-inputs": lambda rows: rows.insert(-1, dict(_spoken(rows, "user"))),
-    "two-answers": lambda rows: rows.insert(-1, dict(_spoken(rows, "assistant"))),
-    "no-answer": lambda rows: rows.remove(_spoken(rows, "assistant")),
-    "item-disagrees": lambda rows: _item(rows, "UserMessage")["item"]["content"][0].update(
-        text="something else"
+    "unknown part": (
+        lambda: _added(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "SOURCE_ONLY part", "text": "SOURCE_ONLY"}],
+                },
+            }
+        ),
+        "unsupported_history",
+        "Unknown Codex content block unrecognized",
     ),
-    "mentions": lambda rows: _item(rows, "UserMessage")["item"]["content"][0].update(
-        text_elements=[{"start": 0}]
+    "wrong older file": (
+        lambda: (
+            jsonl(_rows()[: _seam()]).replace(b"_FIRST_QUESTION", b"_OTHER_LONGER_QUESTION")
+            + jsonl(_rows()[_seam() :])
+        ),
+        "unsupported_history",
+        "do not fit",
     ),
-    "completion-disagrees": _last_message("something else"),
-    "commentary": lambda rows: _spoken(rows, "assistant")["payload"].update(phase="commentary"),
-    "unknown-context": lambda rows: rows[4]["payload"][
-        "internal_chat_message_metadata_passthrough"
-    ].update(content_item_kinds=["mystery.instructions"] * 3),
-    "unhashable-role": lambda rows: rows[4]["payload"].update(role=["developer"]),
-    "unhashable-event": _inside({"type": {}}, "event_msg"),
-    "other-turn": lambda rows: _find(rows, "item_completed").update(
-        payload={**_find(rows, "item_completed")["payload"], "turn_id": "other"}
+    "forgotten older file": (
+        lambda: jsonl(_rows()[_seam() :]),
+        "unsupported_history",
+        "lacks the older rollout",
     ),
-    "forked-history": _meta(history_base={"thread_id": SOURCE_ID}),
-    "legacy-history": _meta(history_mode="legacy"),
-    "other-version": _meta(cli_version="0.172.0"),
-    "subagent": _meta(source={"subagent": "review"}),
-    "extra-row-field": lambda rows: rows[-1].update(extra=1),
-    "extra-assistant-payload-field": lambda rows: _spoken(rows, "assistant")["payload"].update(
-        extra=1
+    "sub-agent": (
+        lambda: FIXTURE.read_bytes().replace(b'"source":"', b'"parent_thread_id":"x","source":"'),
+        "unsupported_history",
+        "sub-agent's own thread",
     ),
+    "not JSON": (
+        lambda: FIXTURE.read_bytes() + b"SOURCE_ONLY\n",
+        "unsupported_history",
+        "JSONDecodeError",
+    ),
+    "empty": (lambda: b"", "unfinished_turn", "cut off"),
 }
 
 
-@pytest.mark.parametrize("variant", UNSUPPORTED)
-def test_unsupported_history_refuses_without_echoing_or_writing(
-    world: World, capsys: pytest.CaptureFixture[str], variant: str
+@pytest.mark.parametrize("name", REFUSED)
+def test_a_refused_copy_leaves_nothing_and_is_not_quoted(
+    world: World, refuse: Callable[..., str], name: str
 ) -> None:
-    rows = _rows()
-    UNSUPPORTED[variant](rows)
-    world.seal(_ordered(rows))
-    message = _refuse(world, capsys, "unsupported_history")
-    assert message == codex_checkpoint.HARNESS.unsupported_history
-    world.untouched()
+    data, code, problem = REFUSED[name]
+    world.seal(data())
+    assert problem in refuse(code)
+    assert world.seen() == ([], [], [])
+    assert world.leaks() == []
+
+
+def _is_question(row: dict[str, Any]) -> bool:
+    return row["payload"].get("role") == "user"
+
+
+def _is_shown(row: dict[str, Any]) -> bool:
+    return row["payload"].get("type") == "item_completed"
 
 
 @pytest.mark.parametrize(
-    "damage",
-    [
-        lambda data: data[:-1],
-        lambda data: data + b"\n",
-        lambda data: b"".join(data.splitlines(keepends=True)[:-4]),
-        lambda data: b"".join(
-            line for i, line in enumerate(data.splitlines(keepends=True)) if i != 7
-        ),
-        lambda data: data.replace(b'"ordinal":3,', b'"ordinal":"3",'),
-        lambda data: data + b"not json\n",
-    ],
+    ("lost", "problem"),
+    [(_is_question, "would lack a Codex message"), (_is_shown, "")],
+    ids=["model", "shown"],
 )
-def test_incomplete_or_damaged_prefix_refuses(
-    world: World, capsys: pytest.CaptureFixture[str], damage: Callable[[bytes], bytes]
+def test_a_loss_during_conversion_is_found_before_anything_is_published(
+    world: World,
+    refuse: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    lost: Callable[[dict[str, Any]], bool],
+    problem: str,
 ) -> None:
-    world.seal(damage(FIXTURE.read_bytes()))
-    _refuse(world, capsys, "unsupported_history")
-    world.untouched()
+    write = codex_history.written
+
+    def losing(*args: Any) -> Rows:
+        rows = write(*args)
+        last = max(index for index, row in enumerate(rows) if lost(row))
+        kept = [*rows[:last], *rows[last + 1 :]]
+        return [{**row, "ordinal": ordinal} for ordinal, row in enumerate(kept)]
+
+    monkeypatch.setattr(codex_history, "written", losing)
+    assert problem in refuse("unsupported_history")
+    assert world.seen() == ([], [], [])
+    assert world.leaks() == []
 
 
-def test_identity_source_and_path_refusals(
-    world: World, capsys: pytest.CaptureFixture[str]
+def test_a_part_that_the_reader_loses_without_a_name_is_found_as_well(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _refuse(
-        world, capsys, "source_identity_mismatch", source_id="6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
-    )
-    _refuse(world, capsys, "source_changed", source_sha256="0" * 64)
-    _refuse(world, capsys, "unsupported_harness", source_agent="droid")
-    _refuse(world, capsys, "invalid_request", destination_model="two words")
-    world.source.chmod(0o600)
-    _refuse(world, capsys, "unsafe_source")
+    carried = codex_history._carried_item
+
+    def losing(item: dict[str, Any], readable: bool) -> Any:
+        if item["type"] == "function_call_output":
+            return None, codex_history.NOTHING
+        return carried(item, readable)
+
+    monkeypatch.setattr(codex_history, "_carried_item", losing)
+    assert "would lack a Codex function_call_output" in refuse("unsupported_history")
+    assert world.seen() == ([], [], [])
+
+
+def test_refuses_another_session_and_invalid_coordinates(
+    world: World, refuse: Callable[..., str]
+) -> None:
+    refuse("source_identity_mismatch", source_id=PARENT_ID)
+    refuse("unsupported_harness", source_agent="droid")
+    refuse("invalid_request", destination_model="two words")
+    refuse("invalid_request", source_id="01a2b1fb")
+    with pytest.raises(checkpoint.CheckpointRefusal, match="Only Codex is supported"):
+        codex_checkpoint.fork_checkpoint(replace(world.request(), source_agent="pi"))
+    assert world.seen() == ([], [], [])
+
+
+def test_refuses_unsealed_or_misplaced_sources(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refuse("source_changed", source_sha256="0" * 64)
+    for mode in (0o600, 0o440, 0o444, 0o500):
+        world.source.chmod(mode)
+        assert "mode 0400" in refuse("unsafe_source")
+    world.source.chmod(0o400)
+    alias = world.source.with_name("alias.jsonl")
+    alias.symlink_to(world.source)
+    refuse("unsafe_source", source_file=alias.name)
+    alias.unlink()
+    alias.hardlink_to(world.source)
+    refuse("unsafe_source")
+    alias.unlink()
     for name in (".codex", "Sessions", "archived_sessions"):
         store = world.root / name
         store.mkdir()
-        (store / world.source.name).write_bytes(world.source.read_bytes())
-        _refuse(world, capsys, "unsafe_path", source_home=str(store))
-    world.untouched()
+        os.link(world.source, store / world.source.name)
+        refuse("unsafe_path", source_home=str(store))
+        (store / world.source.name).unlink()
+    size = world.source.stat().st_size
+    harness = codex_checkpoint.HARNESS
+    monkeypatch.setattr(codex_checkpoint, "HARNESS", replace(harness, max_bytes=size - 1))
+    refuse("unsafe_source")
+    assert world.seen() == ([], [], [])
+    monkeypatch.setattr(codex_checkpoint, "HARNESS", replace(harness, max_bytes=size))
+    assert codex_checkpoint.fork_checkpoint(world.request()).status == "created"
 
 
 @pytest.mark.parametrize(
     "entry", ["sessions", "session_index.jsonl", "state_5.sqlite-wal", "state_5.sqlite-shm"]
 )
 def test_linked_destination_entries_are_not_written_through(
-    world: World, capsys: pytest.CaptureFixture[str], entry: str
+    world: World, refuse: Callable[..., str], entry: str
 ) -> None:
     outside = world.root / "outside"
     outside.mkdir()
     (world.destination / entry).symlink_to(outside / "target")
-    _refuse(world, capsys, "unsafe_path")
+    refuse("unsafe_path")
     assert list(outside.iterdir()) == []
 
 
+def test_a_linked_database_is_not_written_through(world: World, refuse: Callable[..., str]) -> None:
+    outside = world.state.rename(world.root / "outside.sqlite")
+    before = outside.read_bytes()
+    world.state.symlink_to(outside)
+    refuse("unsafe_path")
+    assert outside.read_bytes() == before
+
+
 @pytest.mark.parametrize(
-    "proof", ["version", "other-binary", "no-record", "no-installation", "stale-harness"]
+    "proof",
+    ["version", "failed-probe", "other-binary", "no-record", "no-installation", "stale-harness"],
 )
 def test_writer_requires_verified_executable_version_and_harness(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], proof: str
+    world: World, monkeypatch: pytest.MonkeyPatch, refuse: Callable[..., str], proof: str
 ) -> None:
     if proof == "version":
         monkeypatch.setattr(
             codex_checkpoint.ProbeRunner,
             "run",
             lambda *_: RunResult(0, b"codex-cli 0.180.0\n", b""),
+        )
+    elif proof == "failed-probe":
+        monkeypatch.setattr(
+            codex_checkpoint.ProbeRunner,
+            "run",
+            lambda *_: RunResult(1, b"codex-cli 0.179.0\n", b""),
         )
     elif proof == "other-binary":
         world.executable.write_bytes(b"another build")
@@ -473,25 +553,40 @@ def test_writer_requires_verified_executable_version_and_harness(
         world.record(installation=None)
     else:
         world.record(inputs="stale")
-    _refuse(world, capsys, "unsupported_writer")
-    world.untouched()
+    refuse("unsupported_writer")
+    assert world.seen() == ([], [], [])
 
 
 def test_executable_changing_during_verification_is_refused(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    world: World, monkeypatch: pytest.MonkeyPatch, refuse: Callable[..., str]
 ) -> None:
     def probe(*_: object) -> RunResult:
         world.executable.write_bytes(b"upgraded")
         return RunResult(0, b"codex-cli 0.179.0\n", b"")
 
     monkeypatch.setattr(codex_checkpoint.ProbeRunner, "run", probe)
-    _refuse(world, capsys, "writer_changed")
-    world.untouched()
+    refuse("writer_changed")
+    assert world.seen() == ([], [], [])
+
+
+def test_another_codex_on_the_path_during_verification_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch, refuse: Callable[..., str]
+) -> None:
+    other = world.root / "other-codex"
+    other.write_bytes(world.executable.read_bytes())
+
+    def probe(*_: object) -> RunResult:
+        monkeypatch.setattr(codex_checkpoint.shutil, "which", lambda _: str(other))
+        return RunResult(0, b"codex-cli 0.179.0\n", b"")
+
+    monkeypatch.setattr(codex_checkpoint.ProbeRunner, "run", probe)
+    refuse("writer_changed")
+    assert world.seen() == ([], [], [])
 
 
 @pytest.mark.parametrize("state", ["uninitialized", "other-schema", "backfilling", "sqlite-home"])
 def test_destination_must_be_initialized_and_compatible(
-    world: World, capsys: pytest.CaptureFixture[str], state: str
+    world: World, refuse: Callable[..., str], state: str
 ) -> None:
     home = world.destination
     if state == "uninitialized":
@@ -503,93 +598,221 @@ def test_destination_must_be_initialized_and_compatible(
         world.database("UPDATE backfill_state SET status='running'")
     else:
         (home / "config.toml").write_text('sqlite_home = "/elsewhere"\n')
-    _refuse(world, capsys, "unsupported_destination", destination_home=str(home))
+    refuse("unsupported_destination", destination_home=str(home))
     assert not (home / "sessions").exists()
     assert not (home / "session_index.jsonl").exists()
 
 
-BOUNDARIES = [
+NOTHING = [
     "after:create",
+    "before:index:intent",
+    "after:index:intent",
     "before:index:action",
+]
+LISTED = [
     "after:index:action",
+    "before:index:done",
+    "after:index:done",
+    "before:prepare:0:intent",
+    "after:prepare:0:intent",
     "before:prepare:0:action",
+    "before:prepare:0:owner",
+    "after:prepare:0:owner",
     "after:prepare:0:action",
+    "before:prepare:0:done",
+    "after:prepare:0:done",
+    "before:file:0:intent",
+    "after:file:0:intent",
     "before:file:0:action",
+]
+FILE = [
     "after:file:0:action",
+    "before:file:0:done",
+    "after:file:0:done",
+    "before:database:intent",
     "after:database:intent",
     "before:database:action",
+]
+REGISTERED = [
     "after:database:action",
+    "before:database:done",
+    "after:database:done",
+    "before:registry:intent",
+    "after:registry:intent",
     "before:registry:action",
     "after:registry:action",
+    "before:registry:done",
+    "after:registry:done",
     "before:complete",
 ]
+COMPLETE = ["after:complete", "before:cleanup", "after:cleanup"]
+UNFINISHED = [*NOTHING, *LISTED, *FILE, *REGISTERED]
 
 
-def _interrupt(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    boundary: str,
-) -> None:
-    def fail(_: ConversionService, name: str, operation: Operation) -> None:
-        if name == boundary:
-            raise OSError("interrupted at durable boundary")
-
+def _interrupt(world: World, monkeypatch: pytest.MonkeyPatch, label: str) -> None:
     with monkeypatch.context() as patch:
-        patch.setattr(ConversionService, "_point", fail)
-        _refuse(world, capsys, "publication_failed")
+        _crash_at(patch, label, KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(_argv("fork-checkpoint", world.flags()))
 
 
-def _assert_one_complete_child(world: World, session_id: str) -> None:
-    [child] = world.child_paths()
-    assert world.threads() == [(session_id, MODEL, PROVIDER, str(world.cwd))]
-    assert world.index_names() == [session_id]
-    assert OperationStore(world.journal).load(OPERATION).state == "complete"
-    assert _messages(child)[-1] == ("assistant", "SYNTHETIC ANSWER 1")
-
-
-@pytest.mark.parametrize("boundary", BOUNDARIES)
-def test_retry_converges_after_interruption(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    boundary: str,
+def test_every_publication_step_has_an_interruption_test(
+    world: World, fork: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _interrupt(world, monkeypatch, capsys, boundary)
-    target = OperationStore(world.journal).load(OPERATION).target.native_id
-    result = _call(world.args(), capsys)
-    assert (result["status"], result["session_id"]) == ("already_created", target)
-    _assert_one_complete_child(world, target)
+    seen: list[str] = []
+    monkeypatch.setattr(ConversionService, "_point", lambda _, name, operation: seen.append(name))
+    fork()
+    assert seen == ["before:create", *UNFINISHED, *COMPLETE]
+
+
+def test_the_leak_search_finds_every_place_that_can_hold_the_conversation(
+    world: World, fork: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interrupt(world, monkeypatch, "before:file:0:action")
+    [pending] = world.private()
+    assert world.leaks() == sorted([world.copy(), pending])
+    wal = world.state.with_name("state_5.sqlite-wal")
+    with closing(sqlite3.connect(world.state)) as reader:
+        assert reader.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        reader.execute("SELECT count(*) FROM threads").fetchone()
+        child = Path(fork()["native_path"])
+        assert world.leaks() == sorted([child, wal])
+        assert world.leaks((b"SOURCE_ONLY",)) == []
+        reader.execute("UPDATE threads SET preview='SOURCE_ONLY control'")
+        reader.commit()
+        assert world.leaks((b"SOURCE_ONLY",)) == [wal]
+    assert sorted(path.name for path in (world.journal / OPERATION).iterdir()) == [
+        "journal.json",
+        "receipt.json",
+    ]
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("label", ["before:create", *UNFINISHED, *COMPLETE])
+def test_a_retry_finishes_an_interrupted_fork(
+    world: World,
+    fork: Call,
+    refuse: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+    error: type[BaseException],
+) -> None:
+    if error is OSError:
+        with monkeypatch.context() as patch:
+            _crash_at(patch, label, error)
+            refuse("publication_failed")
+    else:
+        _interrupt(world, monkeypatch, label)
+    names, children, threads = world.seen()
+    assert (len(names), len(children), len(threads)) == (
+        label not in ("before:create", *NOTHING),
+        label in [*FILE, *REGISTERED, *COMPLETE],
+        label in [*REGISTERED, *COMPLETE],
+    )
+    begun = label != "before:create"
+    target = world.target() if begun else None
+    result = fork()
+    assert result["status"] == ("already_created" if begun else "created")
+    assert target in (None, result["session_id"])
+    assert children in ([], [Path(result["native_path"])])
+    world.assert_one_fork(result["session_id"])
+
+
+@pytest.mark.parametrize("label", UNFINISHED)
+def test_discard_deletes_the_copy_and_leaves_what_is_visible(
+    world: World,
+    refuse: Callable[..., str],
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+) -> None:
+    _interrupt(world, monkeypatch, label)
+    assert world.copy() in world.leaks()
+    unproven = [str(path) for path in world.private()] if label == "before:prepare:0:owner" else []
+    before = world.seen()
+    children = before[1]
+    result = discard()
+    assert result == {
+        "status": "discarded",
+        "operation_id": OPERATION,
+        "session_id": world.target() if children else None,
+        "native_path": str(children[0]) if children else None,
+        "unverified_files": unproven,
+    }
+    assert world.seen() == before
+    assert world.leaks() == sorted([*children, *([world.state] if before[2] else [])])
+    assert discard() == {**result, "status": "already_discarded"}
+    refuse("operation_discarded")
+    assert world.seen() == before
+
+
+def test_discard_names_a_listed_fork_whose_file_was_moved(
+    world: World, discard: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interrupt(world, monkeypatch, "after:database:action")
+    [child] = world.children()
+    child.rename(world.root / "moved")
+    result = discard()
+    assert (result["session_id"], result["native_path"]) == (world.target(), str(child))
+    assert len(world.threads()) == 1
+
+
+@pytest.mark.parametrize("label", COMPLETE)
+def test_discard_of_a_published_fork_only_deletes_its_copy(
+    world: World, fork: Call, discard: Call, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    _interrupt(world, monkeypatch, label)
+    assert (world.copy() in world.leaks()) == (label != "after:cleanup")
+    assert discard()["status"] == "already_created"
+    session = fork()["session_id"]
+    world.assert_one_fork(session)
+
+
+def _staged(world: World) -> NativeStage:
+    store = OperationStore(world.journal)
+    return store.artifacts(store.load(OPERATION)).stage.native()
 
 
 def _index_like_codex(world: World, model: str | None = None) -> None:
     """Insert the row Codex builds from a rollout it finds unregistered."""
-    store = OperationStore(world.journal)
-    payload = json.loads(store.artifacts(store.load(OPERATION)).stage.database_payload or "")
-    row = {**payload, "model": model, "title": "SYNTHETIC QUESTION A", "name": None}
+    payload = json.loads(_staged(world).database_payload or b"")
+    row = {**payload, "model": model, "title": "SYNTHETIC_FIRST_QUESTION", "name": None}
     columns = ",".join(row)
     marks = ",".join("?" for _ in row)
     world.database(f"INSERT INTO threads ({columns}) VALUES ({marks})", *row.values())
 
 
-@pytest.mark.parametrize(
-    "boundary", ["after:file:0:action", "after:database:intent", "before:database:action"]
-)
-def test_retry_claims_the_row_codex_built_from_an_unregistered_child(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    boundary: str,
+@pytest.mark.parametrize("label", FILE)
+def test_a_retry_completes_the_row_codex_made_of_a_half_published_fork(
+    world: World, fork: Call, monkeypatch: pytest.MonkeyPatch, label: str
 ) -> None:
-    _interrupt(world, monkeypatch, capsys, boundary)
+    _interrupt(world, monkeypatch, label)
     _index_like_codex(world)
-    target = OperationStore(world.journal).load(OPERATION).target.native_id
-    assert _call(world.args(), capsys)["session_id"] == target
-    _assert_one_complete_child(world, target)
+    target = world.target()
+    assert fork()["session_id"] == target
+    world.assert_one_fork(target)
 
 
-def test_row_built_between_the_claim_and_insert_is_claimed(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("label", FILE)
+def test_discard_names_a_half_published_fork_that_codex_lists(
+    world: World,
+    refuse: Callable[..., str],
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+) -> None:
+    _interrupt(world, monkeypatch, label)
+    _index_like_codex(world)
+    before = world.seen()
+    result = discard()
+    assert (result["session_id"], result["native_path"]) == (world.target(), str(before[1][0]))
+    assert world.seen() == before
+    assert world.leaks() == sorted([before[1][0], world.state])
+    refuse("operation_discarded")
+
+
+def test_a_row_codex_adds_during_registration_is_completed(
+    world: World, fork: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     register = CodexAdapter.register_stage
 
@@ -598,54 +821,186 @@ def test_row_built_between_the_claim_and_insert_is_claimed(
         return register(adapter, stage, recover=recover)
 
     monkeypatch.setattr(CodexAdapter, "register_stage", racing)
-    result = _call(world.args(), capsys)
-    _assert_one_complete_child(world, result["session_id"])
+    world.assert_one_fork(fork()["session_id"])
 
 
-def test_row_with_another_model_is_never_taken_over(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_row_with_another_model_is_never_taken_over(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _interrupt(world, monkeypatch, capsys, "after:file:0:action")
-    _index_like_codex(world, model="someone-elses-model")
-    _refuse(world, capsys, "publication_failed")
-    assert [row[1] for row in world.threads()] == ["someone-elses-model"]
+    _interrupt(world, monkeypatch, "after:file:0:action")
+    _index_like_codex(world, "someone-elses-model")
+    before = world.database("SELECT * FROM threads")
+    refuse("operation_conflict")
+    assert world.database("SELECT * FROM threads") == before
 
 
-@pytest.mark.parametrize(
-    "mutation", ["appended", "missing", "model", "row-deleted", "row-unclaimed-after-append"]
-)
-def test_retry_after_the_child_changed_conflicts_without_recreating(
-    world: World, capsys: pytest.CaptureFixture[str], mutation: str
+UNCLAIMABLE: dict[str, Callable[[World, Path], object]] = {
+    "continued": lambda _, child: child.write_bytes(child.read_bytes() + b"{}\n"),
+    "model": lambda world, _: world.database("UPDATE threads SET model='switched'"),
+    "path": lambda world, child: world.database(
+        "UPDATE threads SET rollout_path=?", str(child.with_name("other.jsonl"))
+    ),
+    "provider": lambda world, _: world.database("UPDATE threads SET model_provider='other'"),
+    "archived": lambda world, _: world.database("UPDATE threads SET archived=1"),
+    "folder": lambda world, _: world.database("UPDATE threads SET cwd=?", str(world.root)),
+    "source": lambda world, _: world.database("UPDATE threads SET source='mcp'"),
+    "creation": lambda world, _: world.database("UPDATE threads SET created_at=created_at+1"),
+}
+
+
+@pytest.mark.parametrize("difference", UNCLAIMABLE)
+def test_a_used_half_published_fork_is_left_alone(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch, difference: str
 ) -> None:
-    child = Path(_call(world.args(), capsys)["native_path"])
-    if mutation in ("appended", "row-unclaimed-after-append"):
-        child.write_bytes(child.read_bytes() + b"{}\n")
-    if mutation == "missing":
-        child.rename(child.with_suffix(".removed"))
-    elif mutation == "model":
-        world.database("UPDATE threads SET model='switched'")
-    elif mutation == "row-deleted":
-        world.database("DELETE FROM threads")
-    elif mutation == "row-unclaimed-after-append":
-        world.database("UPDATE threads SET model=NULL")
-    before = (world.child_paths(), world.threads())
-    _refuse(world, capsys, "operation_conflict")
-    assert (world.child_paths(), world.threads()) == before
+    _interrupt(world, monkeypatch, "after:file:0:action")
+    _index_like_codex(world)
+    [child] = world.children()
+    UNCLAIMABLE[difference](world, child)
+    before = (world.seen(), child.read_bytes())
+    refuse("operation_conflict")
+    assert (world.seen(), child.read_bytes()) == before
 
 
-def test_a_row_deleted_after_registration_is_not_recreated(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("difference", [*UNCLAIMABLE, "own model"])
+def test_the_claim_itself_takes_only_an_untouched_row_of_the_untouched_file(
+    world: World, monkeypatch: pytest.MonkeyPatch, difference: str
 ) -> None:
-    _interrupt(world, monkeypatch, capsys, "before:registry:action")
+    _interrupt(world, monkeypatch, "after:file:0:action")
+    _index_like_codex(world)
+    [child] = world.children()
+    writer = _writer(world)
+    stage = _staged(world)
+    if difference == "own model":
+        world.database("UPDATE threads SET model=?", MODEL)
+    else:
+        UNCLAIMABLE[difference](world, child)
+    before = world.database("SELECT * FROM threads")
+    assert not writer._claim(stage)
+    assert world.database("SELECT * FROM threads") == before
+
+
+CHANGES: dict[str, Callable[[World, Path], object]] = {
+    **{
+        name: UNCLAIMABLE[name]
+        for name in ("continued", "model", "provider", "path", "archived", "folder")
+    },
+    "file missing": lambda world, child: child.rename(world.root / "moved"),
+    "row missing": lambda world, _: world.database("DELETE FROM threads"),
+    "model removed": lambda world, _: world.database("UPDATE threads SET model=NULL"),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_changed_fork_conflicts_and_is_left_alone(
+    world: World, fork: Call, refuse: Callable[..., str], change: str
+) -> None:
+    CHANGES[change](world, Path(fork()["native_path"]))
+    before = world.seen()
+    refuse("operation_conflict")
+    assert world.seen() == before
+
+
+@pytest.mark.parametrize("label", ["after:database:done", "before:registry:action"])
+def test_a_deleted_row_of_an_unfinished_fork_is_not_made_again(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    _interrupt(world, monkeypatch, label)
     world.database("DELETE FROM threads")
-    _refuse(world, capsys, "publication_failed")
+    refuse("operation_conflict")
     assert world.threads() == []
 
 
-def test_row_deleted_between_the_status_reads_refuses_in_json(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_replaced_file_is_not_registered(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _interrupt(world, monkeypatch, capsys, "before:registry:action")
+    _interrupt(world, monkeypatch, "after:database:intent")
+    [child] = world.children()
+    data = child.read_bytes()
+    child.rename(world.root / "moved")
+    child.write_bytes(data)
+    refuse("operation_conflict")
+    assert world.threads() == []
+
+
+def test_a_file_replaced_after_the_checks_is_not_registered(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interrupt(world, monkeypatch, "after:database:intent")
+    [child] = world.children()
+    register = ConversionService._database
+
+    def replaced(service: ConversionService, *args: Any, **kwargs: Any) -> Any:
+        data = child.read_bytes()
+        child.rename(world.root / "moved")
+        child.write_bytes(data)
+        return register(service, *args, **kwargs)
+
+    monkeypatch.setattr(ConversionService, "_database", replaced)
+    refuse("publication_failed")
+    assert world.threads() == []
+
+
+def _writer(world: World) -> codex_checkpoint.CheckpointWriter:
+    installed = codex_checkpoint.installation(str(world.executable))
+    assert installed is not None
+    request = world.request()
+    projection = codex_checkpoint._project(
+        request, world.source.read_bytes(), Identity("codex", SOURCE_ID)
+    )
+    return codex_checkpoint.CheckpointWriter(
+        installed, load_verified(world.verified), request, projection
+    )
+
+
+ROWS: dict[str, tuple[str, str]] = {
+    "ours": ("UPDATE threads SET model=model", "owned"),
+    "no row": ("DELETE FROM threads", "absent"),
+    "row by Codex": ("UPDATE threads SET model=NULL", "absent"),
+    "other model": ("UPDATE threads SET model='switched'", "conflict"),
+    "other provider": ("UPDATE threads SET model_provider='other'", "conflict"),
+    "other provider, no model": (
+        "UPDATE threads SET model=NULL, model_provider='other'",
+        "conflict",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ROWS)
+def test_the_row_of_a_fork_is_told_apart(
+    world: World, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    change, status = ROWS[name]
+    _interrupt(world, monkeypatch, "before:registry:action")
+    world.database(change)
+    assert _writer(world).registration_status(_staged(world)) == status
+
+
+def test_a_row_codex_made_is_no_proof_without_the_file(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interrupt(world, monkeypatch, "before:registry:action")
+    world.database("UPDATE threads SET model=NULL")
+    [child] = world.children()
+    child.rename(world.root / "moved")
+    assert _writer(world).registration_status(_staged(world)) == "conflict"
+
+
+def test_a_database_with_another_schema_is_not_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interrupt(world, monkeypatch, "before:registry:action")
+    store, writer = OperationStore(world.journal), _writer(world)
+    receipt = store.receipt(store.load(OPERATION))
+    assert writer.is_published(receipt)
+    world.database("CREATE TABLE unexpected (id TEXT)")
+    with pytest.raises(PreservationError):
+        writer.is_published(receipt)
+
+
+def test_a_row_deleted_between_two_looks_at_it_counts_as_absent(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interrupt(world, monkeypatch, "before:registry:action")
     status = CodexAdapter.registration_status
 
     def deleting(adapter: CodexAdapter, stage: NativeStage) -> str:
@@ -654,93 +1009,118 @@ def test_row_deleted_between_the_status_reads_refuses_in_json(
         return result
 
     monkeypatch.setattr(CodexAdapter, "registration_status", deleting)
-    assert "absent target" in _refuse(world, capsys, "publication_failed")
+    assert _writer(world).registration_status(_staged(world)) == "absent"
+    refuse("operation_conflict")
     assert world.threads() == []
 
 
-UNCLAIMABLE: dict[str, Callable[[World, Path], object]] = {
-    "file-bytes": lambda _, child: child.write_bytes(child.read_bytes() + b"{}\n"),
-    "model-set": lambda world, _: world.database("UPDATE threads SET model=?", MODEL),
-    "other-path": lambda world, child: world.database(
-        "UPDATE threads SET rollout_path=?", str(child.with_name("other.jsonl"))
-    ),
-    "archived": lambda world, _: world.database("UPDATE threads SET archived=1"),
-    "other-cwd": lambda world, _: world.database("UPDATE threads SET cwd=?", str(world.root)),
-    "other-source": lambda world, _: world.database("UPDATE threads SET source='mcp'"),
-    "other-creation": lambda world, _: world.database("UPDATE threads SET created_at=created_at+1"),
-    "no-row": lambda world, _: world.database("DELETE FROM threads"),
-}
-
-
-@pytest.mark.parametrize("difference", UNCLAIMABLE)
-def test_only_an_untouched_row_for_the_untouched_child_is_unclaimed(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    difference: str,
+def test_the_private_copy_goes_even_if_the_last_check_fails(
+    world: World, fork: Call, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _interrupt(world, monkeypatch, capsys, "after:file:0:action")
-    _index_like_codex(world)
-    [child] = world.child_paths()
-    [record] = load_verified(world.verified)
-    writer = codex_checkpoint.CheckpointWriter(str(world.executable), record, _request(world))
-    stage = _staged(world)
-    with closing(writer._connect(stage, "ro")) as connection:
-        assert writer._unclaimed(stage, connection)
-        UNCLAIMABLE[difference](world, child)
-        assert not writer._unclaimed(stage, connection)
+    def failing(*_: object) -> bool:
+        raise PreservationError("Codex registration check failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(codex_checkpoint.CheckpointWriter, "is_published", failing)
+        refuse("publication_failed")
+        assert not world.copy().exists()
+    assert fork()["status"] == "already_created"
+    world.assert_one_fork(world.target())
 
 
-def test_database_recovery_does_not_register_a_child_it_no_longer_owns(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_the_private_copy_goes_even_if_the_registry_cannot_be_read(
+    world: World, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _interrupt(world, monkeypatch, capsys, "after:database:intent")
-    [child] = world.child_paths()
-    database = ConversionService._database
-
-    def replaced(service: ConversionService, *args: Any, **kwargs: Any) -> Operation:
-        # same bytes in a new inode, after the earlier file checks have passed
-        data = child.read_bytes()
-        child.rename(child.with_suffix(".moved"))
-        child.write_bytes(data)
-        return database(service, *args, **kwargs)
-
-    monkeypatch.setattr(ConversionService, "_database", replaced)
-    assert "absent target" in _refuse(world, capsys, "publication_failed")
-    assert world.threads() == []
+    _interrupt(world, monkeypatch, "before:cleanup")
+    assert world.copy().exists()
+    [registry] = world.destination.rglob("registry.json")
+    registry.write_text("{")
+    refuse("publication_failed")
+    assert not world.copy().exists()
 
 
-def test_locked_destination_database_refuses_in_json(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(("registration", "passes"), [(None, True), (object(), False)])
+def test_a_registration_that_cannot_be_checked_does_not_pass(
+    world: World, fork: Call, registration: object, passes: bool
+) -> None:
+    fork()
+    store = OperationStore(world.journal)
+    operation = store.load(OPERATION)
+    adapters = SimpleNamespace(get=lambda _: SimpleNamespace(registration=registration))
+    service = cast(PrivateConversionService, SimpleNamespace(adapters=adapters))
+    receipt = store.receipt(operation)
+    assert PrivateConversionService._is_registered(service, operation, receipt) == passes
+
+
+def test_a_locked_index_can_be_retried(
+    world: World, fork: Call, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def locked(*_: object) -> bool:
         raise sqlite3.OperationalError("database is locked")
 
     with monkeypatch.context() as patch:
         patch.setattr(CodexAdapter, "append_name", locked)
-        _refuse(world, capsys, "publication_failed")
-    assert _call(world.args(), capsys)["status"] == "already_created"
-
-
-def _request(world: World) -> CheckpointRequest:
-    fields: dict[str, Any] = world.fields()
-    for name in ("source_home", "destination_home", "destination_cwd", "verified", "operations"):
-        fields[name] = Path(fields[name])
-    return CheckpointRequest(**fields)
-
-
-def _staged(world: World) -> NativeStage:
-    store = OperationStore(world.journal)
-    return store.artifacts(store.load(OPERATION)).stage.native()
+        refuse("publication_failed")
+    assert fork()["status"] == "already_created"
 
 
 def test_concurrent_retries_publish_one_child(world: World) -> None:
-    request = _request(world)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(codex_checkpoint.fork_checkpoint, (request, request)))
-    assert {result.status for result in results} == {"created", "already_created"}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(codex_checkpoint.fork_checkpoint, [world.request()] * 4))
+    assert sorted(result.status for result in results) == ["already_created"] * 3 + ["created"]
     [session_id] = {result.session_id for result in results}
-    _assert_one_complete_child(world, session_id)
+    world.assert_one_fork(session_id)
+
+
+@pytest.mark.parametrize("label", ["before:prepare:0:done", "after:file:0:action"])
+def test_concurrent_retries_finish_one_interrupted_fork(
+    world: World, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    _interrupt(world, monkeypatch, label)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(codex_checkpoint.fork_checkpoint, [world.request()] * 4))
+    assert {(result.status, result.session_id) for result in results} == {
+        ("already_created", world.target())
+    }
+    world.assert_one_fork(world.target())
+
+
+def _fork_the_former_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The writer before the private journal: an ordinary operation that keeps its copy."""
+
+    def project(*args: Any) -> Any:
+        return SimpleNamespace(**vars(codex_checkpoint._project(*args)))
+
+    harness = replace(codex_checkpoint.HARNESS, project=project)
+    monkeypatch.setattr(codex_checkpoint, "HARNESS", harness)
+
+
+FORMER = {
+    **dict.fromkeys(NOTHING[:2], "before it published session {session}"),
+    **dict.fromkeys([*NOTHING[2:], *LISTED, *FILE, *REGISTERED], "session {session} may already"),
+    "after:complete": "it published session {session}",
+}
+
+
+@pytest.mark.parametrize("label", FORMER)
+def test_an_operation_of_the_former_writer_is_refused_with_its_stand(
+    world: World,
+    refuse: Callable[..., str],
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+) -> None:
+    with monkeypatch.context() as patch:
+        _fork_the_former_way(patch)
+        _interrupt(world, patch, label)
+    before = (world.seen(), {path: path.read_bytes() for path in world.leaks()})
+    stand = FORMER[label].format(session=world.target())
+    message = refuse("operation_conflict")
+    assert (stand in message, "new operation ID" in message) == (True, True)
+    assert str(world.copy().parent) in message
+    error = discard(exit_code=1)["error"]
+    assert (error["code"], stand in error["message"]) == ("operation_conflict", True)
+    assert (world.seen(), {path: path.read_bytes() for path in world.leaks()}) == before
 
 
 def test_verification_record_keeps_the_executable_identity(world: World) -> None:
@@ -748,9 +1128,20 @@ def test_verification_record_keeps_the_executable_identity(world: World) -> None
     assert record.installation == digest(world.executable.read_bytes())
 
 
-@pytest.mark.parametrize("broken", [False, True])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        None,
+        VerificationFailed("synthetic"),
+        ValueError("synthetic"),
+        LookupError("synthetic"),
+        OSError("synthetic"),
+        sqlite3.OperationalError("synthetic"),
+        subprocess.TimeoutExpired("synthetic", 1),
+    ],
+)
 def test_a_failed_checkpoint_check_withholds_only_the_checkpoint_writer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: Exception | None
 ) -> None:
     executable = tmp_path / "codex"
     executable.write_bytes(b"synthetic codex executable")
@@ -770,8 +1161,8 @@ def test_a_failed_checkpoint_check_withholds_only_the_checkpoint_writer(
     monkeypatch.setattr(verify_codex, "probe", lambda *_: ("0.179.0", "schema"))
 
     def checkpoint(*_: object) -> None:
-        if broken:
-            raise VerificationFailed("self-verification failed: synthetic")
+        if broken is not None:
+            raise broken
 
     monkeypatch.setattr(verify_codex, "verify_checkpoint_fork", checkpoint)
     adapters = SimpleNamespace(
@@ -782,17 +1173,16 @@ def test_a_failed_checkpoint_check_withholds_only_the_checkpoint_writer(
     assert load_verified(verified) == (record,)
     assert record.schema_identity == "schema"
     warnings = [line for line in lines if line.startswith("!")]
-    if broken:
+    if broken is not None:
         assert record.installation is None
         assert warnings == [f"! codex: {record.warning}"]
-        assert "self-verification failed: synthetic" in warnings[0]
+        assert "synthetic" in warnings[0]
     else:
         assert record.installation == digest(executable.read_bytes())
         assert warnings == []
 
 
-def test_checkpoint_verification_inputs_stay_with_their_agent() -> None:
-    files = ["checkpoint.py", "codex_checkpoint.py", "service.py"]
-    assert _input_names(files, "codex")[:3] == ("checkpoint.py", "codex.py", "codex_checkpoint.py")
-    assert "codex_checkpoint.py" not in _input_names(files, "pi")
-    assert "checkpoint.py" not in _input_names(files, "droid")
+def test_the_fork_check_depends_on_its_own_files() -> None:
+    names = ["codex_history.py", "codex_checkpoint.py", "service.py", "verify/codex_fork.py"]
+    assert set(names) < set(_input_names(names, "codex"))
+    assert _input_names(names, "pi") == _input_names(["service.py"], "pi")

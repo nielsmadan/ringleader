@@ -14,9 +14,11 @@ from ringleader.commands import conversion
 from ringleader.memory_types import MemoryRef
 from ringleader.models.base import ModelError
 from tests.portability import test_claude_checkpoint as claude_checkpoint
+from tests.portability import test_codex_checkpoint as codex_checkpoint
 from tests.portability import test_pi_checkpoint as checkpoint
 from tests.portability.test_claude_checkpoint import world as claude_staged  # noqa: F401 -- a fixture
 from tests.portability.test_cli import environment, invoke, output, seed  # noqa: F401 -- a fixture
+from tests.portability.test_codex_checkpoint import world as codex_staged  # noqa: F401 -- a fixture
 from tests.portability.test_pi_checkpoint import world as staged  # noqa: F401 -- a fixture
 from tests.portability.test_service import Crash
 
@@ -127,6 +129,91 @@ def test_a_claude_checkpoint_of_an_excluded_session_is_not_opened(
     assert (code, read, bool(claude_staged.children())) == (
         (1, False, False) if excluded else (0, True, True)
     )
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_a_codex_checkpoint_of_an_excluded_session_is_not_opened(
+    excluded,
+    codex_staged,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    argv = checkpoint._argv("fork-checkpoint", codex_staged.flags())
+    if excluded:
+        world.exclude(tmp_path, sessions=[("codex", codex_checkpoint.SOURCE_ID)])
+
+    with world.opened_files() as opened:
+        code, _out, _err = rl(capsys, *argv)
+
+    read = any(name.endswith(codex_staged.source.name) for name in opened)
+    assert (code, read, bool(codex_staged.children())) == (
+        (1, False, False) if excluded else (0, True, True)
+    )
+
+
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize(
+    ("field", "otherwise"),
+    [
+        ("history_base", "created"),
+        ("forked_from_id", "created"),
+        ("session_id", "created"),
+        ("row", "created"),
+        ("parent_thread_id", "sub-agent's own thread"),
+        ("older file", "do not fit"),
+    ],
+)
+def test_a_codex_checkpoint_that_holds_part_of_an_excluded_session_is_refused(
+    field,
+    otherwise,
+    listed,
+    codex_staged,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    other = codex_checkpoint.PARENT_ID
+    rows = codex_checkpoint._rows()
+    headers = [row["payload"] for row in rows if row["type"] == "session_meta"]
+    if field == "history_base":
+        headers[1]["history_base"]["thread_id"] = other
+    elif field == "row":
+        next(row for row in rows if "thread_id" in row["payload"])["payload"]["thread_id"] = other
+    elif field == "older file":
+        headers[0]["id"] = other
+    else:
+        headers[1][field] = other
+    codex_staged.seal(rows)
+    if listed:
+        world.exclude(tmp_path, sessions=[("codex", other)])
+
+    code, out, err = rl(capsys, *checkpoint._argv("fork-checkpoint", codex_staged.flags()))
+
+    assert ("an excluded session" if listed else otherwise) in out
+    assert code == (0 if otherwise == "created" and not listed else 1)
+    assert other not in out + err
+    if listed:
+        assert (codex_staged.seen(), codex_staged.leaks()) == (([], [], []), [])
+
+
+@pytest.mark.parametrize("excluded", ["nothing", "origin", "fork"])
+def test_a_codex_fork_can_be_forked_unless_it_or_its_origin_is_excluded(
+    excluded,
+    codex_staged,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    _, out, _ = rl(capsys, *checkpoint._argv("fork-checkpoint", codex_staged.flags()))
+    first = json.loads(out)
+    sessions = {"origin": codex_checkpoint.SOURCE_ID, "fork": first["session_id"]}
+    if excluded in sessions:
+        world.exclude(tmp_path, sessions=[("codex", sessions[excluded])])
+    codex_staged.seal(Path(first["native_path"]).read_bytes())
+    flags = codex_staged.flags(source_id=first["session_id"], operation_id="3" * 32)
+
+    code, out, _err = rl(capsys, *checkpoint._argv("fork-checkpoint", flags))
+
+    assert (code, len(codex_staged.children())) == ((0, 2) if excluded == "nothing" else (1, 1))
+    assert ('"created"' in out) == (excluded == "nothing")
 
 
 def test_a_private_copy_of_an_excluded_session_can_be_discarded(

@@ -120,41 +120,12 @@ class Capture:
     requests: queue.Queue[tuple[str, dict[str, str], bytes]]
 
 
-def _answer_stream(answer: str) -> bytes:
-    events: tuple[dict[str, Any], ...] = (
-        {"type": "response.created", "response": {"id": "resp_verify"}},
-        {
-            "type": "response.output_item.done",
-            "item": {
-                "type": "message",
-                "role": "assistant",
-                "id": "msg_verify",
-                "content": [{"type": "output_text", "text": answer}],
-            },
-        },
-        {
-            "type": "response.completed",
-            "response": {
-                "id": "resp_verify",
-                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
-            },
-        },
-    )
-    return "".join(
-        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
-    ).encode()
-
-
 Reply = tuple[int, str, bytes]
 
 
 @contextmanager
-def loopback(error: dict[str, Any], answer: str | None = None) -> Iterator[Capture]:
-    reply = (
-        (400, "application/json", json.dumps(error).encode())
-        if answer is None
-        else (200, "text/event-stream", _answer_stream(answer))
-    )
+def loopback(error: dict[str, Any]) -> Iterator[Capture]:
+    reply = (400, "application/json", json.dumps(error).encode())
     with serve(lambda _: reply) as capture:
         yield capture
 

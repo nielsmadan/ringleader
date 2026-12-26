@@ -201,6 +201,11 @@ def _sealed_mode(mode: int, expected: int | None) -> bool:
     return not mode & 0o222 if expected is None else stat.S_IMODE(mode) == expected
 
 
+def _expected_source(limit: int, mode: int | None) -> str:
+    sealed = "read-only" if mode is None else f"mode {mode:04o}"
+    return f"Expected an owned regular file, {sealed}, with one link and at most {limit} bytes"
+
+
 def _read_sealed[P: Projection](
     path: Path, expected_digest: str, harness: CheckpointHarness[P]
 ) -> tuple[bytes, tuple[int, ...]]:
@@ -218,8 +223,7 @@ def _read_sealed[P: Projection](
                 or info.st_size > limit
             ):
                 raise CheckpointRefusal(
-                    "unsafe_source",
-                    "Expected a bounded, read-only, owned regular file with one link",
+                    "unsafe_source", _expected_source(limit, harness.source_mode)
                 )
             data = stream.read(limit + 1)
             if (

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from .. import registry
 from .model import PreservationError
@@ -38,6 +39,13 @@ class DiscardIncomplete(PreservationError):
 
 
 UNREADABLE = (OSError, ValueError, RuntimeError, LookupError)
+
+
+@runtime_checkable
+class PrivateRegistration(Protocol):
+    """A harness that also lists its sessions outside their files."""
+
+    def is_published(self, receipt: Receipt) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -193,24 +201,44 @@ class PrivateConversionService(ConversionService):
         ]:
             raise OperationConflict("Operation ID has a receipt that does not match its copy")
         self._verify_explicit_files(operation, artifacts)
+        self._verify_registration(operation, artifacts)
         self._run(operation, artifacts, reused=True, checked=True, explicit=True)
+
+    def _verify_registration(self, operation: Operation, artifacts: Artifacts) -> None:
+        registration = self.adapters.get(operation.target.agent).registration
+        if registration is None:
+            return
+        step = operation.step("database")
+        registered = step is not None and step.phase == "done"
+        status = registration.registration_status(artifacts.stage.native())
+        if status in ("archived", "conflict") or (registered and status == "absent"):
+            raise OperationConflict("Existing fork is missing, changed, or retired")
+
+    def _is_registered(self, operation: Operation, receipt: Receipt) -> bool:
+        registration = self.adapters.get(operation.target.agent).registration
+        return registration is None or (
+            isinstance(registration, PrivateRegistration) and registration.is_published(receipt)
+        )
 
     def _finish(self, receipt: Receipt) -> None:
         operation = self.store.load(receipt.operation_id)
-        lifecycle, _ = registry.session_lifecycle(
-            registry.load_registry(self.registry_path),
-            operation.target.native_id,
-            source=operation.target.agent,
-        )
-        published = (
-            operation.state == "complete"
-            and lifecycle == "active"
-            and _unchanged(operation, receipt)
-        )
-        if operation.state == "complete":
-            self._point("before:cleanup", operation)
-            _delete_copy(self.store, receipt)
-            self._point("after:cleanup", operation)
+        try:
+            lifecycle, _ = registry.session_lifecycle(
+                registry.load_registry(self.registry_path),
+                operation.target.native_id,
+                source=operation.target.agent,
+            )
+            published = (
+                operation.state == "complete"
+                and lifecycle == "active"
+                and _unchanged(operation, receipt)
+                and self._is_registered(operation, receipt)
+            )
+        finally:
+            if operation.state == "complete":
+                self._point("before:cleanup", operation)
+                _delete_copy(self.store, receipt)
+                self._point("after:cleanup", operation)
         if not published:
             raise OperationConflict("Existing fork is missing, changed, or retired")
 
@@ -231,7 +259,7 @@ def _discard_publishers(operation: Operation, receipt: Receipt) -> tuple[str, ..
 
 
 def _visible(operation: Operation, receipt: Receipt) -> bool:
-    return any(
+    return operation.step("database") is not None or any(
         _matches(Path(receipt.destination_home) / item.relative_path, step)
         for index, item in enumerate(receipt.files)
         if (step := operation.step(f"file:{index}")) is not None
