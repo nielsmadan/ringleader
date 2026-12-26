@@ -73,10 +73,16 @@ from .model import (
     validate,
 )
 from .snapshot import SourceSnapshot, snapshot_files
-from .verification import VerificationRecord, local_schemas, local_versions
+from .verification import (
+    VerificationRecord,
+    local_multi_agent_versions,
+    local_schemas,
+    local_versions,
+)
 from .versions import check_version
 
 PINNED = ("0.155.1", "0.157.0")
+MULTI_AGENT_VERSIONS: dict[str, str] = {"0.155.1": "v2", "0.157.0": "v2"}
 
 PROFILE = FormatProfile(
     "codex",
@@ -1110,13 +1116,19 @@ def registration_payload(
     }
 
 
+@dataclass(frozen=True)
+class _TargetMeta:
+    version: str
+    provider: str
+    multi_agent_version: str | None = None
+
+
 def _session_meta(
     conversation: Conversation,
     request: TargetRequest,
     now: datetime,
-    version: str,
     base: Message | None,
-    provider: str,
+    target: _TargetMeta,
 ) -> dict[str, Any]:
     meta = {
         "id": request.identity.native_id,
@@ -1124,14 +1136,16 @@ def _session_meta(
         "timestamp": now.isoformat(),
         "cwd": str(request.roots.cwd),
         "originator": "ringleader",
-        "cli_version": version,
+        "cli_version": target.version,
         "source": "cli",
         "history_mode": "legacy",
-        "model_provider": provider,
+        "model_provider": target.provider,
         "base_instructions": json.loads(cast(Opaque, base.content[0]).payload) if base else None,
         "ringleader": native.session_metadata(conversation),
         "ringleader_title": request.title,
     }
+    if target.multi_agent_version is not None:
+        meta["multi_agent_version"] = target.multi_agent_version
     if base:
         meta["ringleader_base_instructions"] = native.message_annotations(base)
     return {"timestamp": now.isoformat(), "type": "session_meta", "payload": meta}
@@ -1208,7 +1222,11 @@ class CodexAdapter:
         self.executable = executable
         self.versions = local_versions(verified, "codex")
         self.local_schemas = local_schemas(verified, "codex")
+        self.local_multi_agent_versions = local_multi_agent_versions(verified, "codex")
         self.schemas = codex_state.ACCEPTED | frozenset(self.local_schemas.values())
+
+    def _multi_agent_version(self, version: str) -> str | None:
+        return {**MULTI_AGENT_VERSIONS, **self.local_multi_agent_versions}.get(version)
 
     def inspect_source(self, request: SourceRequest) -> Compatibility:
         try:
@@ -1321,7 +1339,8 @@ class CodexAdapter:
         provider: str,
     ) -> tuple[list[dict[str, Any]], str]:
         base, context = _split_base(conversation.context)
-        rows = [_session_meta(conversation, request, now, version, base, provider)]
+        target = _TargetMeta(version, provider, self._multi_agent_version(version))
+        rows = [_session_meta(conversation, request, now, base, target)]
         assets = {item.id: item for item in conversation.attachments}
         visible_calls = _tool_calls(conversation.history)
         results = {

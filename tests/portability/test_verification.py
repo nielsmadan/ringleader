@@ -607,3 +607,27 @@ def test_a_user_override_is_never_recorded_as_a_verification(tmp_path):
     with pytest.raises(PreservationError, match="never recorded"):
         record_verified(path, replace(record("pi", "1.4.0"), tier=USER_OVERRIDE))
     assert load_verified(path) == ()
+
+
+def test_verification_record_round_trips_multi_agent_version(tmp_path):
+    path = tmp_path / "verified.json"
+    saved = replace(record("codex", "0.179.0", schema=CODEX_SCHEMA), multi_agent_version="v2")
+    record_verified(path, saved)
+    loaded = load_verified(path)
+    assert loaded == (saved,)
+    assert verification.local_multi_agent_versions(loaded, "codex") == {"0.179.0": "v2"}
+
+    raw = json.loads(path.read_text())
+    raw["records"][0].pop("multi_agent_version")
+    path.write_text(json.dumps(raw))
+    assert load_verified(path) == (replace(saved, multi_agent_version=None),)
+
+
+def test_self_verify_carries_multi_agent_version(tmp_path):
+    result = self_verify(
+        "codex",
+        lambda _exe, _work: HarnessResult("0.179.0", "ok", CODEX_SCHEMA, None, None, "v2"),
+        "codex",
+        workdir=tmp_path,
+    )
+    assert result.multi_agent_version == "v2"

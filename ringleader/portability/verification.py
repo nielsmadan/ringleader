@@ -15,7 +15,7 @@ Tier = Literal["model-request-capture", "cli-acceptance", "user-override"]
 USER_OVERRIDE: Tier = "user-override"
 HARNESS_VERSION: dict[str, int] = {
     "claude-code": 6,
-    "codex": 6,
+    "codex": 7,
     "pi": 3,
     "opencode": 3,
     "droid": 3,
@@ -41,6 +41,7 @@ class VerificationRecord:
     inputs: str | None = None
     installation: str | None = None
     warning: str | None = None
+    multi_agent_version: str | None = None
 
 
 _AGENT_FILES: dict[str, frozenset[str]] = {
@@ -122,7 +123,13 @@ def harness_inputs(agent: str | None = None) -> str:
 
 def _decode(item: Any) -> VerificationRecord:
     names = {field.name for field in fields(VerificationRecord)}
-    required = names - {"schema_identity", "inputs", "installation", "warning"}
+    required = names - {
+        "schema_identity",
+        "inputs",
+        "installation",
+        "warning",
+        "multi_agent_version",
+    }
     if (
         not isinstance(item, dict)
         or not required <= set(item)
@@ -133,6 +140,7 @@ def _decode(item: Any) -> VerificationRecord:
         or not isinstance(item.get("inputs"), str | None)
         or not isinstance(item.get("installation"), str | None)
         or not isinstance(item.get("warning"), str | None)
+        or not isinstance(item.get("multi_agent_version"), str | None)
     ):
         raise PreservationError("Invalid self-verification record")
     return VerificationRecord(**{key: item[key] for key in names if key in item})
@@ -201,4 +209,14 @@ def local_schemas(records: tuple[VerificationRecord, ...], agent: str) -> dict[s
         record.version: record.schema_identity
         for record in records
         if record.agent == agent and record.schema_identity
+    }
+
+
+def local_multi_agent_versions(
+    records: tuple[VerificationRecord, ...], agent: str
+) -> dict[str, str]:
+    return {
+        record.version: record.multi_agent_version
+        for record in records
+        if record.agent == agent and record.multi_agent_version
     }
