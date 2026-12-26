@@ -626,6 +626,42 @@ def test_surrogate_path_keys_round_trip(tmp_path):
         ]
 
 
+def test_claude_checkpoint_refreshes_when_an_answer_grows(tmp_path):
+    path = _write(tmp_path, "project", "session", [_assistant("m", "r", out=2)])
+    reader = ClaudeUsageReader(projects_dir=tmp_path)
+    assert _single(reader).output == 2
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_assistant("m", "r", out=37)) + "\n")
+    assert _single(reader).output == 37
+    assert _single(reader).output == 37
+
+
+def test_claude_checkpoint_ignores_v3_first_row(tmp_path, monkeypatch, capsys):
+    import hashlib
+
+    _write(
+        tmp_path, "project", "session", [_assistant("m", "r", out=2), _assistant("m", "r", out=37)]
+    )
+    reader = ClaudeUsageReader(projects_dir=tmp_path)
+    with monkeypatch.context() as old:
+        old.setattr("ringleader.usage.checkpoint.VERSION", 3)
+        assert _single(reader).output == 37
+        with closing(sqlite3.connect(local_usage_path(3))) as connection, connection:
+            payload = connection.execute("SELECT payload FROM entries").fetchone()[0]
+            rows = json.loads(payload)
+            rows[0]["record"].update(output=2, total=652)
+            payload = json.dumps(rows)
+            connection.execute(
+                "UPDATE entries SET payload=?, checksum=?",
+                (payload, hashlib.sha256(payload.encode()).hexdigest()),
+            )
+        assert _single(reader).output == 2
+    assert local_usage_path(3).exists()
+    assert _single(ClaudeUsageReader(projects_dir=tmp_path)).output == 37
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+
+
 def test_claude_checkpoint_compacts_duplicate_requests(tmp_path):
     _write(tmp_path, "project", "session", [_assistant("m", "r")] * 1000)
     assert len(list(ClaudeUsageReader(projects_dir=tmp_path).records())) == 1
@@ -690,7 +726,7 @@ def test_checkpoint_schema_version_pin():
     for decoder in (decode_record, _decode_credit, _decode_window, _decode_threads):
         shape.append(inspect.getsource(decoder))
     digest = hashlib.sha256("\n".join(shape).encode()).hexdigest()[:16]
-    assert (VERSION, digest) == (3, "60e718bddd1f73c7"), (
+    assert (VERSION, digest) == (4, "60e718bddd1f73c7"), (
         "Bump checkpoint VERSION when its persisted shape changes"
     )
 

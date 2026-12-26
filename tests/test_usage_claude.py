@@ -56,6 +56,30 @@ def test_dedupes_repeated_message_id_and_request_id(tmp_path):
     assert len(recs) == 2
 
 
+def test_last_usable_row_wins_in_file_order(tmp_path):
+    first = _assistant("m", "r", out=2)
+    final = _assistant("m", "r", inp=110, out=37)
+    final["timestamp"] = "2026-08-16T23:59:59Z"
+    empty = _assistant("m", "r")
+    empty["message"]["usage"] = {}
+    invalid = _assistant("m", "r")
+    invalid["message"]["usage"] = {"output_tokens": "unknown"}
+    _write(tmp_path, "project", "a", [first, _assistant("m", "r", out=10), final, empty, invalid])
+    _write(tmp_path, "project", "b", [first, final])
+
+    (record,) = ClaudeUsageReader(projects_dir=tmp_path).records()
+    assert (record.session_id, record.input, record.output) == ("a", 110, 37)
+    assert record.timestamp == final["timestamp"]
+
+
+def test_last_row_keeps_valid_counts_and_zeros_invalid_counts(tmp_path):
+    final = _assistant("m", "r", inp=110, out=-1)
+    _write(tmp_path, "project", "a", [_assistant("m", "r", out=37), final])
+
+    (record,) = ClaudeUsageReader(projects_dir=tmp_path).records()
+    assert (record.input, record.output, record.total) == (110, 0, 660)
+
+
 def test_skips_non_claude_and_usageless_records(tmp_path):
     _write(
         tmp_path,

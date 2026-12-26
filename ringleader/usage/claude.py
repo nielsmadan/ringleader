@@ -152,7 +152,7 @@ class ClaudeUsageReader:
             return
 
     def _file_rows(self, f: Path) -> Iterator[_Credit]:
-        seen: set[tuple[str | None, str | None]] = set()
+        answers: dict[tuple[str | None, str | None], _Credit] = {}
         with f.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if '"assistant"' not in line:
@@ -164,11 +164,9 @@ class ClaudeUsageReader:
                 rec = self._record(o, f)
                 if rec is not None:
                     key = request_ids(o)
-                    if key in seen:
-                        continue
-                    seen.add(key)
                     rec.record_id = f"{key[0]}|{key[1]}"
-                    yield _Credit(rec, key)
+                    answers[key] = _Credit(rec, key)
+        yield from answers.values()
 
     def _record(self, o: dict[str, Any], f: Path) -> UsageRecord | None:
         if o.get("type") != "assistant":
@@ -176,12 +174,25 @@ class ClaudeUsageReader:
         msg = as_dict(o.get("message"))
         usage = as_dict(msg.get("usage"))
         model = msg.get("model") or ""
-        if not usage or not is_claude_model(model):
+        if not is_claude_model(model):
+            return None
+        fields = (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        )
+        counts = {
+            key: value
+            for key, value in usage.items()
+            if key in fields and type(value) is int and value >= 0
+        }
+        if not counts:
             return None
         ts = o.get("timestamp")
         if not ts:
             return None
-        tokens = claude_tokens(usage)
+        tokens = claude_tokens({**counts, "cache_creation": usage.get("cache_creation")})
         return UsageRecord(
             source="claude",
             session_id=session_of(f, self.projects_dir),
