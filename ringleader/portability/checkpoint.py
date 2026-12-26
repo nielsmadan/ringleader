@@ -35,7 +35,7 @@ from .service import (
     PreparedConversion,
     TargetChanged,
 )
-from .snapshot import SourceSnapshot
+from .snapshot import SourceSnapshot, check_source_parents
 
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -337,7 +337,9 @@ def _publish_private(
 ) -> PrivateCheckpointResult:
     title = f"Fork of {request.source_id}"
     with hiding_content("unsupported_history", unsupported_history):
-        prepared = service.prepare(replace(conversion, title=title), snapshot=projection.snapshot)
+        prepared = service.prepare(
+            replace(conversion, title=title), snapshot=projection.snapshot, parents_checked=True
+        )
         receipt = _receipt(request, projection, prepared)
         prepared = _without_content(prepared, title, request.source_sha256)
     with hiding_content(
@@ -437,6 +439,7 @@ def publish_checkpoint[P: Projection](
     initial_roots = root_identities()
     identity = Identity(harness.agent, request.source_id)
     data, seal = _read_sealed(source_path, request.source_sha256, harness)
+    check_source_parents(harness.agent, request.source_id, data)
     try:
         projection = harness.project(request, data, identity)
     except CheckpointRefusal:
@@ -472,7 +475,7 @@ def publish_checkpoint[P: Projection](
         )
     service = ConversionService(adapters, runner, registry_path=registry, operations_path=journal)
     try:
-        prepared = service.prepare(conversion, snapshot=projection.snapshot)
+        prepared = service.prepare(conversion, snapshot=projection.snapshot, parents_checked=True)
         result = service.publish(prepared, operation_id=request.operation_id, guard=guard)
     except OperationConflict as exc:
         raise CheckpointRefusal("operation_conflict", str(exc)) from exc

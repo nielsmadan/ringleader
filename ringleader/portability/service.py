@@ -43,7 +43,7 @@ from .operations import (
     fsync_directory,
     publisher_path,
 )
-from .snapshot import SourceSnapshot, TransformOptions
+from .snapshot import SourceSnapshot, TransformOptions, check_source_parents
 
 
 @dataclass(frozen=True)
@@ -209,15 +209,43 @@ class ConversionService:
         prepared = self.prepare(request)
         return self.preview(prepared) if dry_run else self.publish(prepared)
 
-    def prepare(
-        self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
-    ) -> PreparedConversion:
-        exclusions.check_session(request.source.identity.agent, request.source.identity.native_id)
+    def _source_snapshot(
+        self,
+        request: ConversionRequest,
+        snapshot: SourceSnapshot | None,
+        *,
+        parents_checked: bool = False,
+    ) -> tuple[SourceRequest, SourceSnapshot]:
+        exclusions.check_session(
+            request.source.identity.agent, request.source.identity.native_id, self.registry_path
+        )
         source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
         if snapshot is None:
             snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
         if snapshot.conversation.source != source.identity:
             raise PreservationError("Source snapshot identity disagrees with selection")
+        if snapshot.files:
+            check_source_parents(
+                source.identity.agent,
+                source.identity.native_id,
+                snapshot.files[0].data,
+                registry=self.registry_path,
+            )
+        elif not parents_checked and exclusions.current(self.registry_path):
+            raise exclusions.SessionExcluded(
+                f"{source.identity.agent}:{source.identity.native_id} "
+                "could not be checked against the exclusion list"
+            )
+        return source, snapshot
+
+    def prepare(
+        self,
+        request: ConversionRequest,
+        *,
+        snapshot: SourceSnapshot | None = None,
+        parents_checked: bool = False,
+    ) -> PreparedConversion:
+        source, snapshot = self._source_snapshot(request, snapshot, parents_checked=parents_checked)
         options = TransformOptions(
             compact=request.compact, portable_version=PORTABLE_TRANSFORM_VERSION
         )
@@ -433,12 +461,7 @@ class ConversionService:
     def reusable(
         self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
     ) -> ConversionResult | None:
-        exclusions.check_session(request.source.identity.agent, request.source.identity.native_id)
-        source = replace(request.source, roots=StoredRoots.capture(request.source.roots).native())
-        if snapshot is None:
-            snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
-        if snapshot.conversation.source != source.identity:
-            raise PreservationError("Source snapshot identity disagrees with selection")
+        source, snapshot = self._source_snapshot(request, snapshot)
         options = TransformOptions(
             compact=request.compact, portable_version=PORTABLE_TRANSFORM_VERSION
         )
@@ -539,7 +562,15 @@ class ConversionService:
             if operation.state == "rolled_back":
                 raise PreservationError("Conversion was rolled back; start a new conversion")
             self._check_excluded(operation)
-            return self._run(operation, self.store.artifacts(operation), reused=True)
+            artifacts = self.store.artifacts(operation)
+            if artifacts.snapshot.files:
+                check_source_parents(
+                    operation.source.agent,
+                    operation.source.native_id,
+                    artifacts.snapshot.files[0].data,
+                    registry=self.registry_path,
+                )
+            return self._run(operation, artifacts, reused=True)
 
     def list_transactions(self) -> tuple[Operation | UnreadableOperation, ...]:
         return self.store.list_operations()

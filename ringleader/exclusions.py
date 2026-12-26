@@ -413,6 +413,33 @@ def check_session(source: str, native_id: str, registry: str | Path | None = Non
         raise SessionExcluded(f"{source}:{native_id} is an excluded session")
 
 
+def check_parent(
+    source: str,
+    native_id: str,
+    *,
+    parent_ids: Iterable[str] = (),
+    parent_paths: Iterable[str | Path] = (),
+    registry: str | Path | None = None,
+) -> None:
+    excluded = current(registry)
+    if not excluded:
+        return
+    agent = canonical_agent(source)
+    for parent_id in parent_ids:
+        if excluded.covers_session(agent, parent_id):
+            raise SessionExcluded(f"{agent}:{native_id} was forked from an excluded session")
+    for parent_path in parent_paths:
+        text = str(parent_path)
+        if "\0" in text:
+            raise SessionExcluded(
+                f"{agent}:{native_id} could not be checked against the exclusion list"
+            )
+        if excluded.covers(text) or any(
+            excluded.covers_session(agent, pid) for pid in ids_in_names((text,))
+        ):
+            raise SessionExcluded(f"{agent}:{native_id} was forked from an excluded session")
+
+
 def check_record(record: Mapping[str, Any], registry: str | Path | None = None) -> None:
     if current(registry).covers_record(record):
         raise SessionExcluded(
