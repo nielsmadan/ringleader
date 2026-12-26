@@ -5,10 +5,11 @@ from pathlib import Path
 
 import pytest
 from ringleader import paths
-from ringleader.analysis import codex, ingest, store
+from ringleader.analysis import codex, ingest, signals, store
 from ringleader.analysis.codex import extract_codex
 from ringleader.analysis.episodes import episode_anchor
 from ringleader.analysis.facts import MAIN_THREAD, TranscriptRef
+from ringleader.portability import codex_history
 from ringleader.sources.base import stat_fingerprint
 from ringleader.usage import codex as usage_codex
 from ringleader.usage.base import total_of
@@ -801,3 +802,88 @@ def test_a_compressed_rollout_keeps_the_fact_keys_of_its_plain_file(tmp_path):
     assert [m.dedupe_key for m in compressed.user_messages] == [
         m.dedupe_key for m in plain.user_messages
     ]
+
+
+def test_ringleader_codex_fork_skips_seed_usage_and_keeps_first_real_context_sensible(tmp_path):
+    fixture = Path(__file__).parents[1] / "fixtures" / "codex-0.179.0-ordinary.jsonl"
+    source_id = "01a2b1fb-c2a9-73d3-ac54-6cd9713db1bb"
+    fork_id = "6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
+    rows, offsets = codex_history.parse(fixture.read_bytes())
+    history = codex_history.read(
+        rows,
+        offsets,
+        source_id,
+        codex_history.Destination("smoke", "ringleader-recorded-model"),
+    )
+    fork_rows = codex_history.written(
+        history,
+        {
+            "id": fork_id,
+            "timestamp": "2026-12-26T11:00:00Z",
+            "cwd": "/w/a",
+            "forked_from_id": source_id,
+        },
+    )
+    path = tmp_path / f"rollout-2026-12-26T11-00-00-{fork_id}.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in fork_rows), encoding="utf-8")
+
+    before = extract(path)
+    assert before.requests == ()
+
+    real_call = {
+        "type": "event_msg",
+        "timestamp": "2026-12-26T15:00:00Z",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 400,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 50,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": 450,
+                },
+                "total_token_usage": {
+                    "input_tokens": 400,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 50,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": 450,
+                },
+                "model_context_window": 258400,
+            },
+        },
+    }
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(real_call) + "\n")
+
+    after = extract(path)
+    [req] = after.requests
+    assert (req.input, req.output, req.context_tokens) == (400, 50, 400)
+    assert req.gap_seconds is None
+    assert req.rebuild is False
+    assert signals.inferred_compactions(after.requests, after.tool_calls) == ()
+
+
+def test_codex_extract_counts_real_call_without_total_token_usage(tmp_path):
+    missing_total = {
+        "timestamp": at(1),
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {"last_token_usage": {"input_tokens": 300, "output_tokens": 50}},
+        },
+    }
+    null_total = {
+        "timestamp": at(2),
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {"input_tokens": 400, "output_tokens": 60},
+                "total_token_usage": None,
+            },
+        },
+    }
+    facts = session(tmp_path, missing_total, null_total)
+    assert [(r.input, r.output) for r in facts.requests] == [(300, 50), (400, 60)]

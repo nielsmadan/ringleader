@@ -3,10 +3,12 @@ import inspect
 import json
 import os
 import stat
+from pathlib import Path
 
 from ringleader import compressed, paths
 from ringleader.analysis import codex as analysis_codex
 from ringleader.commands import usage as usage_cmd
+from ringleader.portability import codex_history
 from ringleader.sources.base import stat_fingerprint
 from ringleader.usage import aggregate
 from ringleader.usage import codex as usage_codex
@@ -18,6 +20,7 @@ from ringleader.usage.codex import (
     own_events_start,
     own_thread,
 )
+from ringleader.usage.session import analyze as analyze_session
 
 from zstd_helpers import compress_like_codex
 
@@ -636,6 +639,8 @@ def test_replay_logic_is_pinned_to_the_replay_version():
         usage_codex._forked_start,
         usage_codex._head,
         usage_codex.StartCache.start,
+        usage_codex._int_counts,
+        usage_codex.is_fork_seed_usage,
         analysis_codex._replay_rows,
         analysis_codex._lines,
         analysis_codex._parse,
@@ -645,8 +650,8 @@ def test_replay_logic_is_pinned_to_the_replay_version():
     material = "".join(inspect.getsource(part) for part in parts) + repr(usage_codex._REPLAY_BURST)
 
     assert (REPLAY_VERSION, hashlib.sha256(material.encode()).hexdigest()[:16]) == (
-        4,
-        "b551f895c28cd110",
+        5,
+        "cc9e7d27271da016",
     )
 
 
@@ -679,3 +684,104 @@ def test_a_corrupt_compressed_rollout_is_skipped_by_usage(tmp_path):
 
     assert [r.total for r in reader.records()] == [110]
     assert [(w.window, w.used_percent) for w in reader.windows()] == [("weekly", 47.0)]
+
+
+def _write_ringleader_fork(sessions_dir: Path) -> tuple[Path, str]:
+    fixture = Path(__file__).parent / "fixtures" / "codex-0.179.0-ordinary.jsonl"
+    source_id = "01a2b1fb-c2a9-73d3-ac54-6cd9713db1bb"
+    fork_id = "6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
+    rows, offsets = codex_history.parse(fixture.read_bytes())
+    history = codex_history.read(
+        rows,
+        offsets,
+        source_id,
+        codex_history.Destination("smoke", "ringleader-recorded-model"),
+    )
+    fork_rows = codex_history.written(
+        history,
+        {
+            "id": fork_id,
+            "timestamp": "2026-12-26T11:00:00Z",
+            "cwd": "/synthetic/fork",
+            "forked_from_id": source_id,
+        },
+    )
+    assert fork_rows[-1]["payload"]["type"] == "token_count"
+    out = sessions_dir / "2026" / "12" / "26" / f"rollout-2026-12-26T11-00-00-{fork_id}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(json.dumps(row) + "\n" for row in fork_rows), encoding="utf-8")
+    return out, fork_id
+
+
+def test_ringleader_codex_fork_counts_zero_until_first_real_call(tmp_path):
+    rollout, fork_id = _write_ringleader_fork(tmp_path)
+    reader = CodexUsageReader(sessions_dir=tmp_path)
+
+    assert list(reader.records()) == []
+    assert reader.latest_day() is None
+    assert analyze_session(list(reader.records(session_prefix=fork_id))).turns == 0
+
+    real_call = {
+        "type": "event_msg",
+        "timestamp": "2026-12-26T12:00:00Z",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 1200,
+                    "cached_input_tokens": 200,
+                    "output_tokens": 150,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": 1350,
+                },
+                "total_token_usage": {
+                    "input_tokens": 1200,
+                    "cached_input_tokens": 200,
+                    "output_tokens": 150,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": 1350,
+                },
+            },
+        },
+    }
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(real_call) + "\n")
+
+    records = list(CodexUsageReader(sessions_dir=tmp_path).records(session_prefix=fork_id))
+    assert [(r.session_id, r.input, r.cache_read, r.output, r.total) for r in records] == [
+        (fork_id, 1000, 200, 150, 1350)
+    ]
+    report = analyze_session(records)
+    assert (report.turns, report.main_turns, report.totals.total, report.context_growth) == (
+        1,
+        1,
+        1350,
+        [1200],
+    )
+
+
+def test_real_call_without_total_token_usage_is_still_counted(tmp_path):
+    missing_total = {
+        "type": "event_msg",
+        "timestamp": "2026-08-17T21:06:26.967Z",
+        "payload": {
+            "type": "token_count",
+            "info": {"last_token_usage": {"input_tokens": 300, "output_tokens": 50}},
+        },
+    }
+    null_total = {
+        "type": "event_msg",
+        "timestamp": "2026-08-17T21:07:26.967Z",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {"input_tokens": 400, "output_tokens": 60},
+                "total_token_usage": None,
+            },
+        },
+    }
+    _write(tmp_path, [missing_total, null_total])
+
+    records = list(CodexUsageReader(sessions_dir=tmp_path).records())
+
+    assert [r.total for r in records] == [350, 460]

@@ -36,7 +36,7 @@ _KINDS = ("5h", "weekly")
 _LONGEST_WINDOW = timedelta(weeks=1)
 _REPLAY_BURST = timedelta(seconds=1)
 _CACHED_FIELDS = 2
-REPLAY_VERSION = 4
+REPLAY_VERSION = 5
 
 
 def _decode_window(row: dict[str, Any]) -> WindowSnapshot:
@@ -105,6 +105,24 @@ def codex_tokens(last: Mapping[str, Any]) -> TokenCounts:
         context=raw_input,
         reasoning=as_int(last.get("reasoning_output_tokens", 0)),
     )
+
+
+def _int_counts(counts: Mapping[str, Any] | None) -> list[int]:
+    if not isinstance(counts, Mapping):
+        return []
+    return [
+        value for value in counts.values() if isinstance(value, int) and not isinstance(value, bool)
+    ]
+
+
+def is_fork_seed_usage(
+    last: Mapping[str, Any] | None,
+    total: Mapping[str, Any] | None,
+) -> bool:
+    total_values = _int_counts(total)
+    if not total_values or any(value != 0 for value in total_values):
+        return False
+    return any(value > 0 for value in _int_counts(last))
 
 
 def turn_key(timestamp: object, info: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -306,7 +324,7 @@ class CodexUsageReader:
         for _path, ordinal, o, payload, model in self._usage_payloads(f, self._start_cache()):
             info = as_dict(payload.get("info"))
             last = as_dict(info.get("last_token_usage"))
-            if not last:
+            if not last or is_fork_seed_usage(last, info.get("total_token_usage")):
                 continue
             ts = o.get("timestamp")
             if not ts:

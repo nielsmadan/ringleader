@@ -11,7 +11,14 @@ from ..compaction.redact import redact
 from ..compressed import open_text, uncompressed_path
 from ..sources.codex import is_preamble
 from ..usage.base import as_dict
-from ..usage.codex import StartCache, codex_tokens, own_thread, rollout_session_id, turn_key
+from ..usage.codex import (
+    StartCache,
+    codex_tokens,
+    is_fork_seed_usage,
+    own_thread,
+    rollout_session_id,
+    turn_key,
+)
 from . import build, taxonomy
 from .facts import (
     COMMAND_CHARS,
@@ -556,6 +563,8 @@ def _request(
     last = as_dict(info.get("last_token_usage"))
     timestamp = record.get("timestamp")
     if not last or not timestamp:
+        return None, scan.previous_turn
+    if is_fork_seed_usage(last, info.get("total_token_usage")):
         return None, scan.previous_turn
     turn = turn_key(timestamp, info)
     if turn == scan.previous_turn:
