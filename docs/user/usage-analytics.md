@@ -116,8 +116,19 @@ the transcripts `rl session archive` moved out of the agents' own stores.
 
 ## Daily export
 
-`rl usage daily` is off while the
-[exclusion list](unattended-cleanup.md#commands-that-are-off-while-the-list-has-entries) has entries.
+With an [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) in use,
+`rl usage daily` skips every listed session (including forks Ringleader made, moved archives, and
+files named after another ID) without opening them, counts everything else, and reports how many
+distinct sessions were left out in `excluded_sessions` (overall and per source in `coverage`). A
+skipped session does not make `complete` false, and no path or ID from the configured list appears
+in stdout, stderr, or diagnostics. If a listed folder cannot be listed to count the sessions inside
+it, `excluded_sessions` is `null` for that source and in the total while `complete` stays unchanged.
+An unreadable or malformed exclusion list still stops the command before any store is opened.
+Because Slugline matches only file names and paths, a Codex child thread and a fork made in the
+agent need their own entries on the list. Likewise, if a listed session's rows live in a file named
+after another ID (and not recorded in Ringleader's registry), Slugline still opens that file;
+`rl usage daily` drops those facts from the output, counts the session once in `excluded_sessions`,
+and warns on stderr (without naming the ID or path) so you can list its path too.
 
 Use `rl usage daily` to retrieve native usage observations as versioned JSON, without the
 aggregation and pricing in `rl usage local`. For example, with verified synthetic stores:
@@ -142,21 +153,21 @@ declaration. There are no defaults from your home, registry, environment or tran
 
 | Declaration | When to use it |
 | --- | --- |
-| `exclusive` | Trusted path provenance verifies that the entire root is free of excluded lineage, including forks, resumes, copies and any inherited content. |
+| `exclusive` | Trusted path provenance verifies that the entire root is free of excluded content (including forks, resumes, copies and any inherited content), apart from what the exclusion list covers. |
 | `excluded` | The entire root is excluded. |
 | `mixed_or_unknown` | You cannot rule out excluded lineage using path provenance alone. Declare the entire home this way, including any related stores. |
 
 Use actual store roots, not arbitrary ancestors or symlink or volume aliases. The command
 cannot verify your attestation. Name every related root in the same invocation: if any is
 excluded or mixed, **none are read**. Do not retry with a subset or read transcripts or
-metadata to work around an uncertain declaration. The command accepts repeatable
-`--exclude-id HARNESS NATIVE_ID`; if any ID is supplied, even an all-exclusive batch is
-refused before the reader is called. The report echoes the requested IDs and records the
-refusal for every named source. This command does not verify lineage or admit partitions.
+metadata to work around an uncertain declaration. The command also accepts repeatable
+`--exclude-id HARNESS NATIVE_ID`, which skips those sessions alongside any configured exclusion
+list and echoes the requested IDs in `excluded_ids`.
 
-The supported plain JSONL roots are Claude Code's `projects` directory, the Codex home
-(`sessions` and `archived_sessions`), and the Pi sessions directory. Cursor, Devin, Droid
-and OpenCode are reported as unsupported. Compressed or custom layouts are not covered.
+The supported plain JSONL roots are Antigravity's CLI app data directory (`brain/<uuid>`), Claude
+Code's `projects` directory, the Codex home (`sessions` and `archived_sessions`), and the Pi
+sessions directory. Cursor, Devin, Droid and OpenCode are reported as unsupported. Compressed or
+custom layouts are not covered.
 
 Optional filters use only the recorded working directory: `--folder PATH` matches exactly;
 `--tree PATH` includes the path and its descendants; `--repo ROOT` treats the supplied
@@ -166,8 +177,10 @@ working directory cannot match; the export reports how many selected facts lacke
 folder metadata. Without a filter those facts are included.
 
 Exit `0` means the reader reports complete coverage for the requested supported scope; an
-empty match can still have exit `0`. Exit `1` returns JSON with incomplete coverage, even
-if it contains no facts. Always check `complete` and `coverage` before using the results.
+empty match can still have exit `0`. Exit `1` returns JSON with incomplete coverage or a whole-root
+admission refusal (even if it contains no facts), or prints an error on stderr with no JSON when the
+exclusion list cannot be used or is rejected. Always check `complete` and `coverage` before using
+the results.
 Exit `2` means invalid arguments, with no JSON. See the [schema and interpretation
 notes](../tech/usage.md#daily-export-json-v1) before using facts as input to another tool.
 

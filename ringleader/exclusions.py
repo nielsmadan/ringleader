@@ -467,3 +467,16 @@ def whole_store_refusal(feature: str, tool: str) -> str | None:
         "itself and cannot leave the excluded ones out. Emptying the list, or "
         f"`rl config set {SETTING} none`, turns it back on"
     )
+
+
+def full_list(extra_sessions: Iterable[Session] = ()) -> dict[str, object]:
+    """The exclusion list expanded with registry forks, moved archives and known files."""
+    excluded = current()
+    sessions = tuple(
+        dict.fromkeys(
+            f"{display_agent(agent)}:{native}"
+            for agent, native in (*excluded.sessions, *excluded.derived, *extra_sessions)
+        )
+    )
+    paths = tuple(dict.fromkeys(str(path) for path in (*excluded.paths, *excluded.files)))
+    return {"version": VERSION, "sessions": list(sessions), "paths": list(paths)}

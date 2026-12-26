@@ -1182,7 +1182,7 @@ requires-dist = [
     { name = "camlock", extras = ["keyring"], specifier = ">=0.2" },
     { name = "markdown-it-py", specifier = ">=4.2,<5" },
     { name = "model2vec", marker = "extra == 'embed'", specifier = ">=0.4" },
-    { name = "slugline", specifier = ">=0.1.0" },
+    { name = "slugline", specifier = ">=0.2.0" },
     { name = "textual", specifier = ">=8" },
     { name = "zstandard", specifier = ">=0.23" },
 ]
@@ -1344,14 +1344,14 @@ wheels = [
 
 [[package]]
 name = "slugline"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a8/ed/9fb764762851d674d6fe51df9f212bb44598cf743ed1e2e0cf478a2ba327/slugline-0.1.0.tar.gz", hash = "sha256:ec318e778a6cb4ab5b8a5becaa7934ea8404b6f6c1cc97bab84574bdced6c341", size = 118804, upload-time = "2026-12-21T19:43:09.365Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/5d/fe5619614bcf602422219d676f9c722cd07664440e41b2a5a40c373d7b05/slugline-0.2.0.tar.gz", hash = "sha256:d7325760f6096116a2529397a3f9605b3b47b428759ffe26cba50313a6a24f88", size = 155644, upload-time = "2026-12-25T23:13:31.802Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/27/08/eb59c7b4def45431c8ae4650cece7638d9bb5efbd7e44b5908a978f79394/slugline-0.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:c0d64df08b02b5652b8ba1770650137e740b32bed18c7a3b54026d7de1ec8980", size = 1929953, upload-time = "2026-12-21T19:43:03.937Z" },
-    { url = "https://files.pythonhosted.org/packages/ad/61/1be223adca6b99c717da1148966354d0381a8617b773a615105e725b01ba/slugline-0.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:0e4caccf785c2fbc1705dc084d37bdeead52daf364e346a92ebaf3fb6db790c4", size = 1849368, upload-time = "2026-12-21T19:43:05.081Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/13/09432eb02b2a1aba5d2c660669d479a0bb2cff2f9057a8f3e6630e3c94de/slugline-0.1.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b993543bdebcb09b07fd8af04312202a6bcc970561e66ada917c3368f2667a19", size = 1746449, upload-time = "2026-12-21T19:43:06.262Z" },
-    { url = "https://files.pythonhosted.org/packages/8d/3c/174332252f7e6c4d9216a732feff6d7fa23e9b24b5178f515e44bcddbf49/slugline-0.1.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:76a305e3a3bee4769cec6e483b47edcc30783e88ccfc80a617935e22ee0c8ba8", size = 1847150, upload-time = "2026-12-21T19:43:08.092Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/79/8aa488bfb3f227b6b30326cff7708f7d874312356c56f9d22acb8ae1acfe/slugline-0.2.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:c9d01ae296b0e8a43719d1e0b02129004fbdc6fe51b82db4835388d563411248", size = 2106063, upload-time = "2026-12-25T23:13:26.148Z" },
+    { url = "https://files.pythonhosted.org/packages/36/d2/c3f9a25aa06a122fe27ec5226b22c1a191ab7f2ccab7b5cfcab0a15f6485/slugline-0.2.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:6dfef7898c2c0e58676053d3cace8e64fc97192c96d6fea5ab84d25f40dc6876", size = 2020134, upload-time = "2026-12-25T23:13:27.483Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/b4/b9f9aeab5f3cc6b7ee565ed516546ac0d6eaa595cd9fb08ad130642ef1b1/slugline-0.2.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1801064ef6dcc1d11ef9192c29e39257401b91e5b93fe401e6e3844884238a18", size = 1903748, upload-time = "2026-12-25T23:13:29.055Z" },
+    { url = "https://files.pythonhosted.org/packages/52/0e/c04a1289a5f3bc904632a2ea6e283643fdca1935e082c31c7ca4de0aa7e4/slugline-0.2.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:6d4b75979c74b75dcad12fc24628e400e2c4d8d35f093fb0afbb4b92c40ca8ee", size = 2017974, upload-time = "2026-12-25T23:13:30.639Z" },
 ]
 
 [[package]]

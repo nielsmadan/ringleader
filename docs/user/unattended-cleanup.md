@@ -151,9 +151,10 @@ rl config set session.exclude_file ~/excluded-sessions.json      # `none` turns 
   show it and no publication takes it. One that was begun earlier can no longer be committed. A
   commit that already exists is yours to remove. The file stays in place.
 - Excluded sessions are not scanned, exported, harvested, analyzed, counted in usage, resumed,
-  renamed, moved or deleted. While a list is in use, the JSON of `rl usage` and `rl usage local`
-  says how many sessions of the stores it read were left out, as `excluded_sessions`. Moving a
-  workspace that holds one is refused.
+  renamed, moved or deleted. While a list is in use, the JSON of `rl usage`, `rl usage local` and
+  `rl usage daily` says how many sessions of the stores they read were left out, as
+  `excluded_sessions` (for `rl usage daily`, `null` when a listed folder cannot be listed to count
+  its sessions). Moving a workspace that holds one is refused.
 - Lists such as `rl overview`, `rl triage`, `rl inbox` and `rl session search` leave excluded
   sessions out, archived ones too.
 - With `--registry FILE`, the forks and archives recorded in that registry count as well as those
@@ -186,7 +187,6 @@ They refuse to run while the list has an entry:
 |---|---|
 | `rl session search --content` | `rl session search`, which searches names and cached summaries |
 | `rl resume --content`, and transcript search (ctrl+f) in the picker | the picker's normal search |
-| `rl usage daily` | `rl usage --by day` |
 
 Emptying the list, or `rl config set session.exclude_file none`, turns them back on.
 
