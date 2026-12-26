@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from ringleader.cli import main
+from ringleader.portability import codex_history
 from ringleader.usage import daily_cli
 from slugline import Agent, SessionKey
 from slugline.usage import (
@@ -342,3 +343,129 @@ def test_usage_errors_produce_no_document(args):
     assert result.returncode == 2
     assert "rl usage daily: error:" in result.stderr
     assert result.stdout == ""
+
+
+def test_ringleader_codex_fork_drops_seed_increment_and_keeps_zero_baseline_observation(tmp_path):
+    fixture = Path(__file__).parent / "fixtures" / "codex-0.179.0-ordinary.jsonl"
+    source_id = "01a2b1fb-c2a9-73d3-ac54-6cd9713db1bb"
+    fork_id = "6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
+    rows, offsets = codex_history.parse(fixture.read_bytes())
+    history = codex_history.read(
+        rows,
+        offsets,
+        source_id,
+        codex_history.Destination("smoke", "ringleader-recorded-model"),
+    )
+    fork_rows = codex_history.written(
+        history,
+        {
+            "id": fork_id,
+            "timestamp": "2026-12-26T11:00:00Z",
+            "cwd": CWD,
+            "forked_from_id": source_id,
+        },
+    )
+    codex_root = tmp_path.resolve() / "codex"
+    rollout = (
+        codex_root
+        / "sessions"
+        / "2026"
+        / "12"
+        / "26"
+        / f"rollout-2026-12-26T11-00-00-{fork_id}.jsonl"
+    )
+    _jsonl(rollout, *fork_rows)
+    args = (
+        "--source",
+        "codex",
+        "exclusive",
+        str(codex_root),
+        "--day",
+        "2026-12-26",
+        "--zone",
+        "UTC",
+    )
+
+    before = _json(_run(*args))
+    assert (before["version"], before["complete"]) == (1, True)
+    assert before["increments"] == []
+    assert before["unallocated"] == []
+    [baseline] = before["observations"]
+    assert baseline["native_field"] == "codex_total_token_usage"
+    assert (
+        baseline["tokens"]["input_tokens"],
+        baseline["tokens"]["output_tokens"],
+        baseline["tokens"]["total_tokens"],
+    ) == (0, 0, 0)
+
+    real_call = {
+        "type": "event_msg",
+        "timestamp": "2026-12-26T12:00:00Z",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 1200,
+                    "cached_input_tokens": 200,
+                    "output_tokens": 150,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": 1350,
+                },
+                "total_token_usage": {
+                    "input_tokens": 1200,
+                    "cached_input_tokens": 200,
+                    "output_tokens": 150,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": 1350,
+                },
+            },
+        },
+    }
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(real_call) + "\n")
+
+    after = _json(_run(*args))
+    assert (after["version"], after["complete"]) == (1, True)
+    [inc] = after["increments"]
+    assert inc["native_field"] == "codex_last_token_usage"
+    assert (inc["tokens"]["input_tokens"], inc["tokens"]["output_tokens"]) == (1200, 150)
+    assert [
+        (row["native_field"], row["tokens"]["input_tokens"], row["tokens"]["output_tokens"])
+        for row in after["observations"]
+    ] == [
+        ("codex_total_token_usage", 0, 0),
+        ("codex_total_token_usage", 1200, 150),
+    ]
+
+
+def test_daily_export_keeps_codex_call_without_total_token_usage(tmp_path):
+    codex_root = tmp_path.resolve() / "codex"
+    _jsonl(
+        codex_root
+        / "sessions/2026/07/01/rollout-2026-07-01T21-59-00-22222222-2222-4222-8222-222222222222.jsonl",
+        {"type": "session_meta", "payload": {"id": "NoTotal", "cwd": CWD}},
+        {
+            "type": "event_msg",
+            "timestamp": "2026-07-01T22:01:00Z",
+            "payload": {
+                "type": "token_count",
+                "info": {"last_token_usage": {"input_tokens": 300, "output_tokens": 50}},
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": "2026-07-01T22:02:00Z",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {"input_tokens": 400, "output_tokens": 60},
+                    "total_token_usage": None,
+                },
+            },
+        },
+    )
+    daily = _json(_run("--source", "codex", "exclusive", str(codex_root), *DAY_ARGS))
+    assert [
+        (row["tokens"]["input_tokens"], row["tokens"]["output_tokens"])
+        for row in daily["increments"]
+    ] == [(300, 50), (400, 60)]

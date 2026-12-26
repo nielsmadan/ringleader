@@ -484,7 +484,7 @@ def test_forget_with_two_indexes_finishes_the_free_one(tmp_path, capsys, monkeyp
     rc = cli.main(["data", "exclusions", "--forget", "--json", "--registry", str(reg_path)])
     doc = json.loads(capsys.readouterr().out)
     assert rc == 0
-    assert doc["scrubbedIndexes"] == [str(older_path), str(current_path)]
+    assert doc["scrubbedIndexes"] == sorted([str(older_path), str(current_path)])
     assert doc["failedIndexes"] == []
     assert CANARY.encode() not in _raw_index_bytes(index_dir)
 

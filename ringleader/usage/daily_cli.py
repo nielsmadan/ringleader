@@ -30,6 +30,7 @@ from slugline.usage import (
 from slugline.usage import UsageFact as NativeFact
 
 from .. import exclusions as exclusion_list
+from .codex import is_fork_seed_usage
 from .export_core import CounterSeries, UsageFact, partition_day
 
 _KINDS: dict[UsageKind, Literal["incremental", "cumulative", "whole_session"]] = {
@@ -119,6 +120,45 @@ def _fact(native: NativeFact) -> UsageFact:
         native_field=native.native_field,
         native_event_id=native.native_event_id,
     )
+
+
+_CODEX_LAST_FIELD = "codex_last_token_usage"
+_CODEX_TOTAL_FIELD = "codex_total_token_usage"
+
+
+def _drop_codex_fork_seed_facts(facts: Sequence[UsageFact]) -> list[UsageFact]:
+    by_row: dict[tuple[Path, int], dict[str, UsageFact]] = {}
+    for fact in facts:
+        if (
+            fact.harness == "codex"
+            and fact.source is not None
+            and fact.record_line is not None
+            and fact.native_field in (_CODEX_LAST_FIELD, _CODEX_TOTAL_FIELD)
+        ):
+            by_row.setdefault((fact.source, fact.record_line), {})[fact.native_field] = fact
+    seed_rows = {
+        key
+        for key, pair in by_row.items()
+        if _CODEX_LAST_FIELD in pair
+        and _CODEX_TOTAL_FIELD in pair
+        and is_fork_seed_usage(
+            pair[_CODEX_LAST_FIELD].tokens,
+            pair[_CODEX_TOTAL_FIELD].tokens,
+        )
+    }
+    if not seed_rows:
+        return list(facts)
+    return [
+        fact
+        for fact in facts
+        if not (
+            fact.harness == "codex"
+            and fact.native_field == _CODEX_LAST_FIELD
+            and fact.source is not None
+            and fact.record_line is not None
+            and (fact.source, fact.record_line) in seed_rows
+        )
+    ]
 
 
 def _rows(facts: Sequence[UsageFact], scope: Scope | None) -> tuple[list[dict[str, object]], int]:
@@ -417,7 +457,7 @@ def _document(
         else:
             kept_facts.append(_fact(native_fact))
     complete = all(bool(row["complete"]) for row in coverage)
-    selected = partition_day(tuple(kept_facts), day=day, zone=zone)
+    selected = partition_day(tuple(_drop_codex_fork_seed_facts(kept_facts)), day=day, zone=zone)
     increments, unknown_increments = _rows(selected.increments, scope)
     observations, unknown_observations = _rows(selected.observations, scope)
     unallocated, unknown_unallocated = _rows(selected.unallocated, scope)

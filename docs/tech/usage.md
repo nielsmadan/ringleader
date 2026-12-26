@@ -466,7 +466,11 @@ manual checks, see [provider usage](../reference/provider-usage.md).
   when the rollout is not a fork) and earlier lines are skipped. An ordinal at or past the last
   line is not trusted: the start is then the first event stamped more than a second after
   `session_meta`. In observed rollouts `token_count`
-  events carry no thread id, so `own_thread()` only filters payloads that do. Each token_count takes
+  events carry no thread id, so `own_thread()` only filters payloads that do. The carry-over
+  `token_count` row Ringleader writes into a Codex fork (`total_token_usage` present and all zero
+  while `last_token_usage` is non-zero) is ignored by local usage and analysis; in `rl usage daily`,
+  its `codex_last_token_usage` increment is dropped while its zero `codex_total_token_usage`
+  observation stays as the fork's cumulative baseline. Each token_count takes
   the model of the latest `turn_context` after the start. `windows()` is unaffected.
   Each fork's start is cached in `analysis/codex-own-starts.json` under the state dir
   (`StartCache`, keyed by path and stat fingerprint, versioned by `REPLAY_VERSION`), so a later run

@@ -354,7 +354,7 @@ opaque id is never reconstructed from a path.
 
 Claude subagent transcripts (including workflow subagents) and pi nested runs are counted too, credited to the session that spawned them, so those totals are higher
 than before. Codex totals can be lower: a forked or spawned rollout replays its parent's history,
-and only the rollout's own token counts are counted. Codex records now carry the model from the
+and only the rollout's own token counts are counted. The carry-over token-count row Ringleader writes into a Codex fork to prime compaction is skipped across local usage, daily export, and analysis so an unused fork counts zero requests. Codex records now carry the model from the
 rollout's `turn_context`.
 
 Claude cost prices one-hour cache writes at 2x the input price and five-minute writes at 1.25x,
