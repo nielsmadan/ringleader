@@ -142,9 +142,9 @@ output, counts the session once in `excluded_sessions`, and warns on stderr (wit
 path) so you can list its path too (this warning is not emitted for subagents skipped via an
 excluded parent or root).
 
-Use `rl usage daily` to retrieve native usage observations as versioned JSON, or pass
-`--totals` for deduplicated, non-overlapping per-session and per-model totals for that day,
-without the pricing in `rl usage local`. For example, with verified synthetic stores:
+Use `rl usage daily` to retrieve native usage observations as versioned JSON (without pricing), or
+pass `--totals` for deduplicated, non-overlapping per-session and per-model totals with list-price
+cost estimates for that day. For example, with verified synthetic stores:
 
 ```sh
 rl usage daily --zone Europe/Berlin --day 2026-07-02 \
@@ -214,10 +214,10 @@ resumes, or a broken/cyclic parent chain whose top session cannot be confirmed).
 ### Daily totals (`--totals`)
 
 Passing `--totals` switches the output to `"kind": "usage_daily_totals"` (`version: 1`) with
-deduplicated, non-overlapping integer token counts (`input`, `output`, `cache_read`, `cache_write`)
-and `requests` grouped by `(harness, session_id, model)` in fixed order, along with each session's
-`parent_session_id` and `root_session_id` and a per-harness `coverage` summary (containing no file
-or directory paths).
+deduplicated, non-overlapping integer token counts (`input`, `output`, `cache_read`, `cache_write`),
+`requests`, and list-price cost estimates (`cost`, `cost_partial`) grouped by
+`(harness, session_id, model)` in fixed order, along with each session's `parent_session_id` and
+`root_session_id` and a per-harness `coverage` summary (containing no file or directory paths).
 
 - **Counting per agent:**
   - **Claude:** streaming blocks sharing a `message.id` within one file collapse to the final line,
@@ -237,6 +237,18 @@ or directory paths).
   in another folder is already removed and only the surviving occurrence's recorded folder decides
   whether the request matches. `unknown_folder_facts` counts deduplicated day requests omitted for
   missing or unusable folder metadata.
+- **Costs (`cost`, `cost_partial`):** Every row in `totals` includes `cost` and `cost_partial`.
+  `cost` is an unrounded USD estimate by model family at published list prices — without discounts,
+  subscription pricing, or surcharges — computed from the same surviving deduplicated observations
+  as the row's tokens (never from skipped, duplicate, out-of-scope, or fork-seed facts). One-hour
+  cache writes are priced at their higher rate per observation while five-minute writes — and any
+  cache-write total without a 5m/1h split — use the five-minute rate. Unknown or `null` models and
+  routed providers (such as Factory or Devin) have no list price: a row with nothing priced reports
+  `cost: null` (never `0`) and `cost_partial: false`; a row mixing priced and unpriced providers on
+  the same model reports the priced floor and `cost_partial: true`. Small priced rows keep full
+  precision and are not rounded to `0`. When summing `cost` across rows, show unpriced tokens
+  separately rather than treating `null` or partial rows as zero. The raw `rl usage daily` output
+  without `--totals` stays free of prices.
 - **Coverage and exit codes:** `coverage` has one row per requested harness across all of its
   sources, in sorted harness order, with distinct `excluded_sessions` (`null` if an excluded folder
   could not be listed), `complete`, `day_complete`, `undated_gaps`, `day_missing_usage`,

@@ -122,7 +122,7 @@ with `version: 1` and `kind: "usage_daily_totals"`:
 | `day`, `zone`, `filter` | Same as `usage_daily` (`filter.path` is the caller's own CLI argument when set). |
 | `complete`, `day_complete` | `true` iff every row in `coverage` has `complete` / `day_complete` true. Exit code is `0` when `complete` is `true`, else `1`. |
 | `excluded_sessions` | Distinct sessions skipped across all declared sources, or `null` if an excluded folder could not be listed. |
-| `totals` | Non-overlapping rows `{harness, session_id, parent_session_id, root_session_id, model, input, output, cache_read, cache_write, requests}`, one per `(harness, session_id, model)`, sorted by `(harness, session_id, model is None, model or "")`. All counts are integers `>= 0`; `model` is kept verbatim as recorded or `null`; `requests` is the count of surviving deduplicated observations. When records of one `(harness, session_id)` disagree on `parent_session_id` or `root_session_id`, the first non-null `parent_session_id` in sorted `(source, record_line)` order wins and `root_session_id` is taken from the first event matching that parent (falling back only to events with `parent_session_id` `null`). |
+| `totals` | Non-overlapping rows `{harness, session_id, parent_session_id, root_session_id, model, input, output, cache_read, cache_write, requests, cost, cost_partial}`, one per `(harness, session_id, model)`, sorted by `(harness, session_id, model is None, model or "")`. All token counts and `requests` are integers `>= 0`; `model` is kept verbatim as recorded or `null`; `requests` is the count of surviving deduplicated observations. `cost` is an unrounded float USD estimate at list prices by model family (no discounts or surcharges), or `null` when no surviving observation in the row has a price (never `0` for "no price"); `cost_partial` is `true` iff the row mixes priced and unpriced surviving observations (making `cost` a floor) and `false` when `cost` is `null`. When records of one `(harness, session_id)` disagree on `parent_session_id` or `root_session_id`, the first non-null `parent_session_id` in sorted `(source, record_line)` order wins and `root_session_id` is taken from the first event matching that parent (falling back only to events with `parent_session_id` `null`). |
 | `coverage` | One `{harness, complete, reason, day_complete, undated_gaps, day_missing_usage, undated_missing_usage, excluded_sessions, gaps}` per requested harness across all of its sources, sorted by `harness`, with no filesystem paths. `excluded_sessions` is the distinct count across all sources of the harness (or `null` if any source's excluded count is unknown). `complete` is `true` iff `gaps` is empty; `reason` is `null` when `complete`, else the highest-precedence code in `REASON_PRIORITY`. `gaps` maps every diagnostic and counting-stage gap code to its integer count. |
 | `excluded_ids` | Exact requested `{harness, session_id}` entries from `--exclude-id`, in request order. |
 | `unknown_folder_facts` | Number of deduplicated day requests omitted by a scope filter for missing or unusable folder metadata (`0` without a filter). |
@@ -162,6 +162,19 @@ Counting and non-overlap rules applied by `count_day()`:
   dropped, so the surviving occurrence's recorded folder decides scope membership and disjoint
   folder filters never double-count a copied request. Counting-stage gaps remain store-wide per
   harness before folder filtering.
+- **Pricing runs per surviving observation via `pricing.estimate()`.** Skipped, duplicate,
+  out-of-scope, and Codex fork-seed facts never contribute to `cost` or `cost_partial`. Each
+  observation is estimated by model family at list prices (no discounts or surcharges) using the
+  already-separated non-overlapping counts (so Codex cached input is never charged twice).
+  One-hour cache writes (`cache_write_1h_input_tokens`) are priced at `2x` input while remaining
+  cache writes use the 5-minute rate; when a fact carries `cache_write_input_tokens` without a
+  5m/1h split, all of it is treated as 5-minute cache writes (matching `pricing.estimate()`).
+  Unknown or `null` models and observations whose provider is in `ROUTED_PROVIDERS` (matched
+  case-insensitively) yield no price (`None`); because rows group by `(harness, session_id, model)`,
+  a single row can mix priced and unpriced providers and report a floor with `cost_partial: true`.
+  Costs are kept as unrounded floats so small priced rows are never rounded to `0`. Any consumer
+  summing `cost` across rows must report unpriced tokens separately rather than treating `null` or
+  partial rows as `$0`.
 - **`REASON_PRIORITY`:** `source_unavailable`, `invalid_root`, `unsafe_path`,
   `unsupported_harness`, `unsupported_format`, `excluded`, `mixed_or_unknown`,
   `conflicting_admission`, `source_changed`, `malformed_record`, `incomplete_record`,

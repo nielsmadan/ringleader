@@ -255,6 +255,8 @@ def test_codex_dedup_cached_input_identical_turns_and_never_adds_cumulative() ->
             cache_read=900,
             cache_write=0,
             requests=3,
+            cost=pytest.approx(0.02396),
+            cost_partial=False,
         ),
     )
 
@@ -340,6 +342,8 @@ def test_claude_streaming_and_fork_dedup_handles_unsorted_inputs() -> None:
             cache_read=40,
             cache_write=20,
             requests=1,
+            cost=pytest.approx(0.00202),
+            cost_partial=False,
         ),
     )
 
@@ -496,6 +500,8 @@ def test_pi_and_antigravity_dedup_fields_and_unmodified_models() -> None:
             cache_read=30,
             cache_write=0,
             requests=2,
+            cost=None,
+            cost_partial=False,
         ),
         SessionModelTotal(
             harness="pi",
@@ -508,6 +514,8 @@ def test_pi_and_antigravity_dedup_fields_and_unmodified_models() -> None:
             cache_read=90,
             cache_write=10,
             requests=1,
+            cost=pytest.approx(0.000357),
+            cost_partial=False,
         ),
         SessionModelTotal(
             harness="pi",
@@ -520,6 +528,8 @@ def test_pi_and_antigravity_dedup_fields_and_unmodified_models() -> None:
             cache_read=0,
             cache_write=0,
             requests=1,
+            cost=None,
+            cost_partial=False,
         ),
     )
 
@@ -999,6 +1009,8 @@ def test_unpaired_codex_unkeyed_dedupe_and_conflicting_lineage_isolation() -> No
             cache_read=0,
             cache_write=0,
             requests=1,
+            cost=None,
+            cost_partial=False,
         ),
         SessionModelTotal(
             harness="claude",
@@ -1011,6 +1023,8 @@ def test_unpaired_codex_unkeyed_dedupe_and_conflicting_lineage_isolation() -> No
             cache_read=0,
             cache_write=0,
             requests=1,
+            cost=None,
+            cost_partial=False,
         ),
         SessionModelTotal(
             harness="claude",
@@ -1023,6 +1037,8 @@ def test_unpaired_codex_unkeyed_dedupe_and_conflicting_lineage_isolation() -> No
             cache_read=0,
             cache_write=0,
             requests=1,
+            cost=None,
+            cost_partial=False,
         ),
         SessionModelTotal(
             harness="codex",
@@ -1035,6 +1051,8 @@ def test_unpaired_codex_unkeyed_dedupe_and_conflicting_lineage_isolation() -> No
             cache_read=0,
             cache_write=0,
             requests=2,
+            cost=None,
+            cost_partial=False,
         ),
         SessionModelTotal(
             harness="pi",
@@ -1047,6 +1065,8 @@ def test_unpaired_codex_unkeyed_dedupe_and_conflicting_lineage_isolation() -> No
             cache_read=0,
             cache_write=0,
             requests=2,
+            cost=None,
+            cost_partial=False,
         ),
     )
 
@@ -1573,6 +1593,8 @@ def test_cli_totals_filters_cross_folder_copy_and_no_paths(tmp_path: Path) -> No
             "cache_read": 20,
             "cache_write": 0,
             "requests": 1,
+            "cost": pytest.approx(0.000393),
+            "cost_partial": False,
         },
         {
             "harness": "claude",
@@ -1585,6 +1607,8 @@ def test_cli_totals_filters_cross_folder_copy_and_no_paths(tmp_path: Path) -> No
             "cache_read": 0,
             "cache_write": 0,
             "requests": 1,
+            "cost": pytest.approx(0.001125),
+            "cost_partial": False,
         },
         {
             "harness": "codex",
@@ -1597,6 +1621,8 @@ def test_cli_totals_filters_cross_folder_copy_and_no_paths(tmp_path: Path) -> No
             "cache_read": 250,
             "cache_write": 0,
             "requests": 1,
+            "cost": pytest.approx(0.0077),
+            "cost_partial": False,
         },
         {
             "harness": "pi",
@@ -1609,6 +1635,8 @@ def test_cli_totals_filters_cross_folder_copy_and_no_paths(tmp_path: Path) -> No
             "cache_read": 5,
             "cache_write": 2,
             "requests": 1,
+            "cost": None,
+            "cost_partial": False,
         },
     ]
 
@@ -1899,6 +1927,8 @@ def test_cli_totals_two_sources_same_harness_dedupes_totals_and_excluded_session
             "cache_read": 0,
             "cache_write": 0,
             "requests": 1,
+            "cost": pytest.approx(0.002),
+            "cost_partial": False,
         }
     ]
 
@@ -1980,6 +2010,8 @@ def test_cli_totals_incomplete_sources_unallocated_admission_and_unsupported(
             "cache_read": 0,
             "cache_write": 0,
             "requests": 1,
+            "cost": None,
+            "cost_partial": False,
         }
     ]
 
@@ -2169,6 +2201,8 @@ def test_cli_totals_ringleader_codex_fork_seed_is_not_request_or_cumulative_only
             "cache_read": 200,
             "cache_write": 0,
             "requests": 1,
+            "cost": None,
+            "cost_partial": False,
         }
     ]
 
@@ -2198,3 +2232,535 @@ def test_cli_totals_ringleader_codex_fork_seed_is_not_request_or_cumulative_only
     corrupt = _json(_run(*args), 1)
     assert (corrupt["complete"], corrupt["day_complete"]) == (False, False)
     assert corrupt["coverage"][0]["gaps"] == {"invalid_usage": 1}
+
+
+def test_cost_cache_write_split_unsplit_tiny_zero_and_dedup() -> None:
+    day = date(2026, 7, 2)
+    ts = _ms("2026-07-02T10:00:00+02:00")
+    src_a = Path("/synthetic/claude/a.jsonl")
+    src_b = Path("/synthetic/claude/b.jsonl")
+
+    facts = DayFacts(
+        increments=(
+            # Streaming earlier line for m1 (overwritten by line 3; must not affect cost).
+            UsageFact(
+                "claude",
+                "cl-cost",
+                "incremental",
+                {
+                    "input_tokens": 1000,
+                    "output_tokens": 10,
+                    "cache_read_input_tokens": 0,
+                    "cache_write_input_tokens": 1500,
+                    "cache_write_5m_input_tokens": 0,
+                    "cache_write_1h_input_tokens": 1500,
+                },
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="anthropic",
+                source=src_a,
+                record_line=2,
+                native_field="claude_message_usage",
+                native_event_id="m1",
+            ),
+            # Final line for m1: 1000 1h cache writes ($10/1M) + 500 5m cache writes ($6.25/1M).
+            UsageFact(
+                "claude",
+                "cl-cost",
+                "incremental",
+                {
+                    "input_tokens": 1000,
+                    "output_tokens": 200,
+                    "cache_read_input_tokens": 4000,
+                    "cache_write_input_tokens": 1500,
+                    "cache_write_5m_input_tokens": 500,
+                    "cache_write_1h_input_tokens": 1000,
+                },
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="anthropic",
+                source=src_a,
+                record_line=3,
+                native_field="claude_message_usage",
+                native_event_id="m1",
+            ),
+            # Fork copy of m1 in b.jsonl (must be deduplicated and not double-charged).
+            UsageFact(
+                "claude",
+                "cl-fork",
+                "incremental",
+                {
+                    "input_tokens": 1000,
+                    "output_tokens": 200,
+                    "cache_read_input_tokens": 4000,
+                    "cache_write_input_tokens": 1500,
+                    "cache_write_5m_input_tokens": 500,
+                    "cache_write_1h_input_tokens": 1000,
+                },
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="anthropic",
+                source=src_b,
+                record_line=2,
+                native_field="claude_message_usage",
+                native_event_id="m1",
+            ),
+            # Unsplit cache_write (no 5m/1h keys): treated as 5m cache writes.
+            UsageFact(
+                "claude",
+                "cl-cost",
+                "incremental",
+                {
+                    "input_tokens": 200,
+                    "output_tokens": 50,
+                    "cache_read_input_tokens": 0,
+                    "cache_write_input_tokens": 400,
+                },
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="anthropic",
+                source=src_a,
+                record_line=4,
+                native_field="claude_message_usage",
+                native_event_id="m2",
+            ),
+            # Invalid fact (negative tokens): skipped and must not affect cost or cost_partial.
+            UsageFact(
+                "claude",
+                "cl-cost",
+                "incremental",
+                {"input_tokens": -5, "output_tokens": 10},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="factory",
+                source=src_a,
+                record_line=5,
+                native_field="claude_message_usage",
+                native_event_id="m-bad",
+            ),
+            # Tiny priced observation: 1 cache-read token on gpt-6-luna = 0.01 / 1e6 = 1e-8 USD.
+            UsageFact(
+                "pi",
+                "pi-tiny",
+                "incremental",
+                {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1},
+                timestamp_ms=ts,
+                model="gpt-6-luna",
+                provider="openai",
+                source=Path("/synthetic/pi/tiny.jsonl"),
+                record_line=2,
+                native_field="pi_message_usage",
+                native_event_id="p-tiny",
+            ),
+            # Zero-token priced observation: 0.0 (not None) and cost_partial False.
+            UsageFact(
+                "claude",
+                "cl-zero",
+                "incremental",
+                {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                    "cache_write_input_tokens": 0,
+                },
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="anthropic",
+                source=src_a,
+                record_line=6,
+                native_field="claude_message_usage",
+                native_event_id="m-zero",
+            ),
+        ),
+        observations=(),
+        unallocated=(),
+    )
+    result = count_day(
+        facts,
+        [SourceCoverageInput(harness="claude"), SourceCoverageInput(harness="pi")],
+        day=day,
+        zone=BERLIN,
+    )
+    by_session = {(r.harness, r.session_id): r for r in result.totals}
+    # opus: input $5/1M, output $25/1M, cw_5m $6.25/1M, cw_1h $10/1M, cr $0.5/1M
+    expected_m1 = (
+        1000 * 5 / 1e6 + 200 * 25 / 1e6 + 1000 * 10 / 1e6 + 500 * 6.25 / 1e6 + 4000 * 0.5 / 1e6
+    )
+    expected_m2 = 200 * 5 / 1e6 + 50 * 25 / 1e6 + 400 * 6.25 / 1e6
+    cl_row = by_session["claude", "cl-cost"]
+    assert (
+        cl_row.input,
+        cl_row.output,
+        cl_row.cache_read,
+        cl_row.cache_write,
+        cl_row.requests,
+    ) == (
+        1200,
+        250,
+        4000,
+        1900,
+        2,
+    )
+    assert cl_row.cost == pytest.approx(expected_m1 + expected_m2)
+    assert cl_row.cost_partial is False
+
+    tiny_row = by_session["pi", "pi-tiny"]
+    assert tiny_row.cost is not None
+    assert tiny_row.cost > 0
+    assert tiny_row.cost == pytest.approx(0.01 / 1e6)
+    assert tiny_row.cost_partial is False
+
+    zero_row = by_session["claude", "cl-zero"]
+    assert zero_row.cost == 0.0
+    assert zero_row.cost_partial is False
+
+
+def test_cost_unknown_null_and_routed_provider_partial() -> None:
+    day = date(2026, 7, 2)
+    ts = _ms("2026-07-02T10:00:00+02:00")
+    src = Path("/synthetic/pi/s.jsonl")
+    facts = DayFacts(
+        increments=(
+            # Mixed row: one priced (anthropic) + one routed (factory) on the same model.
+            UsageFact(
+                "pi",
+                "pi-mixed",
+                "incremental",
+                {"input_tokens": 1_000_000, "output_tokens": 0},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="anthropic",
+                source=src,
+                record_line=2,
+                native_field="pi_message_usage",
+                native_event_id="e1",
+            ),
+            UsageFact(
+                "pi",
+                "pi-mixed",
+                "incremental",
+                {"input_tokens": 2_000_000, "output_tokens": 0},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="Factory",
+                source=src,
+                record_line=3,
+                native_field="pi_message_usage",
+                native_event_id="e2",
+            ),
+            # Routed only: cost must be None (never 0) and cost_partial False.
+            UsageFact(
+                "pi",
+                "pi-routed",
+                "incremental",
+                {"input_tokens": 1_000_000, "output_tokens": 0},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="devin",
+                source=src,
+                record_line=4,
+                native_field="pi_message_usage",
+                native_event_id="e3",
+            ),
+            # Duplicate of e1 with a routed provider: dropped by dedup, must not taint cost_partial.
+            UsageFact(
+                "pi",
+                "pi-clean",
+                "incremental",
+                {"input_tokens": 1_000_000, "output_tokens": 0},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="anthropic",
+                source=src,
+                record_line=5,
+                native_field="pi_message_usage",
+                native_event_id="e-dup",
+            ),
+            UsageFact(
+                "pi",
+                "pi-clean",
+                "incremental",
+                {"input_tokens": 1_000_000, "output_tokens": 0},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                provider="factory",
+                source=src,
+                record_line=6,
+                native_field="pi_message_usage",
+                native_event_id="e-dup",
+            ),
+            # Unknown model -> None, cost_partial False.
+            UsageFact(
+                "pi",
+                "pi-unknown",
+                "incremental",
+                {"input_tokens": 500_000, "output_tokens": 100_000},
+                timestamp_ms=ts,
+                model="no-such-model-9",
+                provider="anthropic",
+                source=src,
+                record_line=7,
+                native_field="pi_message_usage",
+                native_event_id="e4",
+            ),
+            # Null model -> None, cost_partial False.
+            UsageFact(
+                "pi",
+                "pi-null",
+                "incremental",
+                {"input_tokens": 500_000, "output_tokens": 100_000},
+                timestamp_ms=ts,
+                model=None,
+                provider="anthropic",
+                source=src,
+                record_line=8,
+                native_field="pi_message_usage",
+                native_event_id="e5",
+            ),
+        ),
+        observations=(),
+        unallocated=(),
+    )
+    result = count_day(facts, [SourceCoverageInput(harness="pi")], day=day, zone=BERLIN)
+    by_session = {r.session_id: r for r in result.totals}
+
+    mixed = by_session["pi-mixed"]
+    assert (mixed.input, mixed.requests) == (3_000_000, 2)
+    assert mixed.cost == pytest.approx(5.0)
+    assert mixed.cost_partial is True
+
+    routed = by_session["pi-routed"]
+    assert routed.cost is None
+    assert routed.cost_partial is False
+
+    clean = by_session["pi-clean"]
+    assert clean.cost == pytest.approx(5.0)
+    assert clean.cost_partial is False
+
+    assert by_session["pi-unknown"].cost is None
+    assert by_session["pi-unknown"].cost_partial is False
+    assert by_session["pi-null"].cost is None
+    assert by_session["pi-null"].cost_partial is False
+
+
+def test_cli_totals_cost_all_harnesses_key_order_and_local_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path.resolve()
+    claude_dir = root / "claude"
+    claude_projects = claude_dir / "projects"
+    codex_dir = root / "codex"
+    pi_dir = root / "pi"
+    agy_dir = root / "antigravity"
+    xdg_data = root / "xdg_data"
+
+    cl_sid = "11111111-1111-4111-8111-111111111111"
+    cx_sid = "22222222-2222-4222-8222-222222222222"
+    pi_sid = "33333333-3333-4333-8333-333333333333"
+    ag_sid = "44444444-4444-4444-8444-444444444444"
+
+    _jsonl(
+        claude_projects / "proj" / f"{cl_sid}.jsonl",
+        {
+            "type": "assistant",
+            "sessionId": cl_sid,
+            "cwd": CWD,
+            "timestamp": "2026-07-02T10:00:00Z",
+            "message": {
+                "id": "msg-1",
+                "model": "claude-opus-5-6",
+                "usage": {
+                    "input_tokens": 10_000,
+                    "output_tokens": 2_000,
+                    "cache_read_input_tokens": 50_000,
+                    "cache_creation_input_tokens": 15_000,
+                    "cache_creation": {
+                        "ephemeral_5m_input_tokens": 5_000,
+                        "ephemeral_1h_input_tokens": 10_000,
+                    },
+                },
+            },
+        },
+        {
+            "type": "assistant",
+            "sessionId": cl_sid,
+            "cwd": CWD,
+            "timestamp": "2026-07-02T10:05:00Z",
+            "message": {
+                "id": "msg-2",
+                "model": "claude-opus-5-6",
+                "usage": {
+                    "input_tokens": 5_000,
+                    "output_tokens": 1_000,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 4_000,
+                },
+            },
+        },
+    )
+    _jsonl(
+        codex_dir / "sessions/2026/07/02" / f"rollout-2026-07-02T10-00-00-{cx_sid}.jsonl",
+        {"type": "session_meta", "payload": {"id": cx_sid, "cwd": CWD}},
+        {"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "medium"}},
+        {
+            "type": "event_msg",
+            "timestamp": "2026-07-02T10:00:00Z",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {
+                        "input_tokens": 20_000,
+                        "cached_input_tokens": 12_000,
+                        "output_tokens": 3_000,
+                        "total_tokens": 23_000,
+                    },
+                    "total_token_usage": {
+                        "input_tokens": 20_000,
+                        "cached_input_tokens": 12_000,
+                        "output_tokens": 3_000,
+                        "total_tokens": 23_000,
+                    },
+                },
+            },
+        },
+    )
+    _jsonl(
+        pi_dir / "proj" / f"2026-07-02T10-00-00.000Z_{pi_sid}.jsonl",
+        {"type": "session", "version": 3, "id": pi_sid, "cwd": CWD},
+        {
+            "type": "message",
+            "id": "pi-1",
+            "timestamp": "2026-07-02T10:00:00Z",
+            "message": {
+                "role": "assistant",
+                "timestamp": _ms("2026-07-02T10:00:00+00:00"),
+                "model": "claude-sonnet-5",
+                "responseModel": "claude-sonnet-5",
+                "provider": "anthropic",
+                "usage": {"input": 10_000, "output": 1_000, "cacheRead": 20_000, "cacheWrite": 0},
+            },
+        },
+        {
+            "type": "message",
+            "id": "pi-2",
+            "timestamp": "2026-07-02T10:01:00Z",
+            "message": {
+                "role": "assistant",
+                "timestamp": _ms("2026-07-02T10:01:00+00:00"),
+                "model": "claude-sonnet-5",
+                "responseModel": "claude-sonnet-5",
+                "provider": "factory",
+                "usage": {"input": 5_000, "output": 500, "cacheRead": 0, "cacheWrite": 0},
+            },
+        },
+    )
+    _jsonl(
+        agy_dir / "brain" / ag_sid / ".system_generated/logs/transcript_full.jsonl",
+        {
+            "step_index": 0,
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-07-02T10:00:00Z",
+            "model": "gemini-4-neon-medium",
+            "input_tokens": 10_000,
+            "output_tokens": 1_000,
+            "cache_read_tokens": 5_000,
+        },
+    )
+
+    sources = (
+        "--source",
+        "claude",
+        "exclusive",
+        str(claude_projects),
+        "--source",
+        "codex",
+        "exclusive",
+        str(codex_dir),
+        "--source",
+        "pi",
+        "exclusive",
+        str(pi_dir),
+        "--source",
+        "antigravity",
+        "exclusive",
+        str(agy_dir),
+    )
+
+    # Raw form without --totals stays free of prices.
+    raw_doc = _json(_run(*sources, "--day", "2026-07-02", "--zone", "UTC"))
+    for row in raw_doc["increments"]:
+        assert "cost" not in row
+        assert "cost_partial" not in row
+
+    # Totals form carries cost and cost_partial on every row in fixed key order.
+    totals_doc = _json(_run(*sources, "--day", "2026-07-02", "--zone", "UTC", "--totals"))
+    assert (totals_doc["version"], totals_doc["complete"], totals_doc["day_complete"]) == (
+        1,
+        True,
+        True,
+    )
+    expected_keys = [
+        "harness",
+        "session_id",
+        "parent_session_id",
+        "root_session_id",
+        "model",
+        "input",
+        "output",
+        "cache_read",
+        "cache_write",
+        "requests",
+        "cost",
+        "cost_partial",
+    ]
+    for row in totals_doc["totals"]:
+        assert list(row.keys()) == expected_keys
+
+    by_harness = {row["harness"]: row for row in totals_doc["totals"]}
+
+    expected_claude = (
+        15_000 * 5 / 1e6
+        + 3_000 * 25 / 1e6
+        + 10_000 * 10 / 1e6
+        + (5_000 + 4_000) * 6.25 / 1e6
+        + 50_000 * 0.5 / 1e6
+    )
+    expected_codex = 8_000 * 8 / 1e6 + 3_000 * 40 / 1e6 + 12_000 * 0.4 / 1e6
+    expected_pi = 10_000 * 3 / 1e6 + 1_000 * 15 / 1e6 + 20_000 * 0.3 / 1e6
+    expected_agy = 10_000 * 3 / 1e6 + 1_000 * 15 / 1e6 + 5_000 * 0.15 / 1e6
+
+    assert by_harness["claude"]["cost"] == pytest.approx(expected_claude)
+    assert by_harness["claude"]["cost_partial"] is False
+    assert by_harness["codex"]["cost"] == pytest.approx(expected_codex)
+    assert by_harness["codex"]["cost_partial"] is False
+    assert by_harness["pi"]["cost"] == pytest.approx(expected_pi)
+    assert by_harness["pi"]["cost_partial"] is True
+    assert by_harness["antigravity"]["cost"] == pytest.approx(expected_agy)
+    assert by_harness["antigravity"]["cost_partial"] is False
+
+    # Parity with `rl usage local --json` on the same made-up Claude, Codex, and Pi stores.
+    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(claude_projects))
+    monkeypatch.setenv("CODEX_SESSIONS_DIR", str(codex_dir / "sessions"))
+    monkeypatch.setenv("PI_SESSIONS_DIR", str(pi_dir))
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    code, out, err = rl(
+        capsys,
+        "usage",
+        "local",
+        "--source",
+        "claude",
+        "--source",
+        "codex",
+        "--source",
+        "pi",
+        "--by",
+        "source",
+        "--json",
+    )
+    assert (code, err) == (0, "")
+    local_doc = json.loads(out)
+    local_by_source = {row["key"]: row for row in local_doc["rows"]}
+    assert local_by_source["claude"]["cost"] == round(by_harness["claude"]["cost"], 2)
+    assert local_by_source["codex"]["cost"] == round(by_harness["codex"]["cost"], 2)
+    assert local_by_source["pi"]["cost"] == round(by_harness["pi"]["cost"], 2)
+    assert local_by_source["pi"]["cost_partial"] is True
