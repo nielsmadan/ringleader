@@ -938,26 +938,31 @@ def test_parent_session_id_across_agents_and_forks(tmp_path):
     assert doc["complete"] is True
     assert doc["day_complete"] is True
     assert {
-        (row["harness"], row["session_id"]): row["parent_session_id"] for row in doc["increments"]
+        (row["harness"], row["session_id"]): (row["parent_session_id"], row["root_session_id"])
+        for row in doc["increments"]
     } == {
-        ("claude", claude_parent): None,
-        ("claude", "a1b2c3"): claude_parent,
-        ("codex", codex_parent): None,
-        ("codex", codex_child): codex_parent,
-        ("codex", codex_fork): None,
-        ("pi", pi_parent): None,
-        ("pi", pi_child): pi_parent,
-        ("pi", pi_fork): None,
-        ("antigravity", agy_id): None,
+        ("claude", claude_parent): (None, None),
+        ("claude", "a1b2c3"): (claude_parent, claude_parent),
+        ("codex", codex_parent): (None, None),
+        ("codex", codex_child): (codex_parent, codex_parent),
+        ("codex", codex_fork): (None, None),
+        ("pi", pi_parent): (None, None),
+        ("pi", pi_child): (pi_parent, pi_parent),
+        ("pi", pi_fork): (None, None),
+        ("antigravity", agy_id): (None, None),
     }
-    assert {row["session_id"]: row["parent_session_id"] for row in doc["observations"]} == {
-        codex_parent: None,
-        codex_child: codex_parent,
-        codex_fork: None,
+    assert {
+        row["session_id"]: (row["parent_session_id"], row["root_session_id"])
+        for row in doc["observations"]
+    } == {
+        codex_parent: (None, None),
+        codex_child: (codex_parent, codex_parent),
+        codex_fork: (None, None),
     }
-    assert [(row["session_id"], row["parent_session_id"]) for row in doc["unallocated"]] == [
-        (pi_child, pi_parent)
-    ]
+    assert [
+        (row["session_id"], row["parent_session_id"], row["root_session_id"])
+        for row in doc["unallocated"]
+    ] == [(pi_child, pi_parent, pi_parent)]
 
 
 def test_usage_code_classification_covers_every_slugline_code():

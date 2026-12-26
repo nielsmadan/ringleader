@@ -35,6 +35,7 @@ class UsageFact:
     native_field: str | None = None
     native_event_id: str | None = None
     parent_session_id: str | None = None
+    root_session_id: str | None = None
 
 
 @dataclass(frozen=True)

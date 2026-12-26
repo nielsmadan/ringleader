@@ -33,7 +33,7 @@ known transcript paths) plus any `--exclude-id` entries via `exclusions.full_lis
 a temporary mode `0600` JSON file (unlinked on exit, error, `KeyboardInterrupt` and `SIGTERM`), and
 sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.3.0`)
 in one call. Entries rejected by Slugline's stricter format stop the run without echoing configured
-paths or IDs. It adapts native facts (including `parent_session_id`) to the day partition in
+paths or IDs. It adapts native facts (including `parent_session_id` and resolved `root_session_id`) to the day partition in
 `export_core.py`, drops any fact whose session ID or source path is covered by the configured
 exclusion list or `--exclude-id` (for a listed session stored in a file named after another ID that
 Slugline still opened, counting it once in `excluded_sessions` and warning on stderr without ID or
@@ -58,8 +58,9 @@ source admission requirements and invocations.
 
 `rl usage daily` emits one JSON object. `version` remains `1`; `excluded_sessions`, `day_complete`,
 `undated_gaps`, `day_missing_usage`, `undated_missing_usage` (at top level and on each `coverage`
-row), diagnostic `record_timestamp_ms`, and fact `parent_session_id` are additive fields that do not
-change the meaning of any existing field or exit code. These keys are always present in a result:
+row), diagnostic `record_timestamp_ms`, and fact `parent_session_id` / `root_session_id` are
+additive fields that do not change the meaning of any existing field or exit code. These keys are
+always present in a raw result:
 
 | Field | Meaning |
 | --- | --- |
@@ -81,10 +82,16 @@ change the meaning of any existing field or exit code. These keys are always pre
 
 Each fact carries:
 
-- `harness`, exact native `session_id` (join on both), and nullable `parent_session_id` from
+- `harness`, exact native `session_id` (join on both), nullable `parent_session_id` from
   Slugline's `UsageFact.parent` (`null` for top-level sessions, forks, resumes, or when the agent
-  records no parent): Codex and Pi name the direct parent session, Claude names the containing
-  top-level session, and Antigravity is always `null`. `native_field` and optional
+  records no parent: Codex and Pi name the direct parent session, Claude names the containing
+  top-level session, and Antigravity is always `null`), and nullable `root_session_id` (the top
+  session of a subagent, taken from Slugline's `UsageFact.root_session` when present and distinct
+  from the session, otherwise resolved by following parents across the read's lineage graph in
+  canonical `(source, record_line)` order; returns an ancestor only when observed with no parent or
+  root, or carrying an unambiguous `root_session`, and `null` on top-level sessions, forks,
+  resumes, broken chains, cycles, or conflicting ancestor lineage while keeping
+  `parent_session_id`). `native_field` and optional
   `native_event_id` identify the observed channel and event where the reader provides them.
   `source` and one-based `record_line` locate the observation, not the native session.
 - `kind` (`incremental`, `cumulative`, `whole_session`); `timestamp_ms` is the event time
@@ -99,9 +106,68 @@ Each fact carries:
   `cache_write_1h_input_tokens`, `reasoning_output_tokens`, `image_output_tokens`, and
   `total_tokens`. Null means absent, distinct from a native zero.
 
-Rows are not globally time-ordered. No totals, snapshot deltas, prices, or deduplication
-are performed. Do not add cumulative and incremental channels, repeat observations, or
-overlapping token buckets (for example, Codex cached input is included in input).
+In the raw form, rows are not globally time-ordered and no totals, snapshot deltas, prices, or
+deduplication are performed. Do not add cumulative and incremental channels, repeat observations,
+or overlapping token buckets (for example, Codex cached input is included in input).
+
+### Daily totals JSON v1 (`--totals`)
+
+`ringleader/usage/daily_totals.py` implements `rl usage daily --totals` as pure functions from
+`DayFacts` and `SourceCoverageInput` to `DailyTotalsResult` without I/O. It emits one JSON object
+with `version: 1` and `kind: "usage_daily_totals"`:
+
+| Field | Meaning |
+| --- | --- |
+| `version`, `kind` | `1`, `"usage_daily_totals"`. |
+| `day`, `zone`, `filter` | Same as `usage_daily` (`filter.path` is the caller's own CLI argument when set). |
+| `complete`, `day_complete` | `true` iff every row in `coverage` has `complete` / `day_complete` true. Exit code is `0` when `complete` is `true`, else `1`. |
+| `excluded_sessions` | Distinct sessions skipped across all declared sources, or `null` if an excluded folder could not be listed. |
+| `totals` | Non-overlapping rows `{harness, session_id, parent_session_id, root_session_id, model, input, output, cache_read, cache_write, requests}`, one per `(harness, session_id, model)`, sorted by `(harness, session_id, model is None, model or "")`. All counts are integers `>= 0`; `model` is kept verbatim as recorded or `null`; `requests` is the count of surviving deduplicated observations. When records of one `(harness, session_id)` disagree on `parent_session_id` or `root_session_id`, the first non-null `parent_session_id` in sorted `(source, record_line)` order wins and `root_session_id` is taken from the first event matching that parent (falling back only to events with `parent_session_id` `null`). |
+| `coverage` | One `{harness, complete, reason, day_complete, undated_gaps, day_missing_usage, undated_missing_usage, excluded_sessions, gaps}` per requested harness across all of its sources, sorted by `harness`, with no filesystem paths. `excluded_sessions` is the distinct count across all sources of the harness (or `null` if any source's excluded count is unknown). `complete` is `true` iff `gaps` is empty; `reason` is `null` when `complete`, else the highest-precedence code in `REASON_PRIORITY`. `gaps` maps every diagnostic and counting-stage gap code to its integer count. |
+| `excluded_ids` | Exact requested `{harness, session_id}` entries from `--exclude-id`, in request order. |
+| `unknown_folder_facts` | Number of deduplicated day requests omitted by a scope filter for missing or unusable folder metadata (`0` without a filter). |
+
+Counting and non-overlap rules applied by `count_day()`:
+
+- **Only timed incremental observations on `day` in `zone` contribute to `totals`.** Cumulative
+  observations and untimed or whole-session facts in `unallocated` are never summed; every fact in
+  `unallocated` records `unallocated_facts` and makes `complete` and `day_complete` false.
+- **Validation runs before deduplication and fork-seed dropping.** Non-integer, boolean, or
+  negative token counts (across all nine `UsageCounts` fields), Codex `cache_read > input_tokens`,
+  missing `session_id`, unrecognized `native_field` / `kind`, and out-of-day timestamps skip the
+  offending fact and record `invalid_usage`, `missing_session_id`, `unsupported_format`, or
+  `invalid_timestamp` in `gaps` (setting `complete` and `day_complete` false). Rejected paired
+  Codex increment lines are tracked so their valid paired cumulative observation does not also
+  emit `cumulative_only`.
+- **Claude:** `claude_message_usage` events are sorted by `(source, record_line)`. Within a file,
+  streaming rows sharing a `native_event_id` (`message.id`) collapse to the last line; across files
+  in sorted path order, the first file wins for each `native_event_id`. Unkeyed rows deduplicate by
+  `(source, record_line)`. `input`, `cache_read`, and `cache_write` are already disjoint; `5m`/`1h`
+  cache-write subsets are not added again.
+- **Codex:** `codex_last_token_usage` events subtract `cache_read_input_tokens` from `input_tokens`
+  so `input` and `cache_read` do not overlap (`reasoning_output_tokens` is not added again). Events
+  paired on `(source, record_line)` with a validated all-zero `codex_total_token_usage` observation
+  and any positive count (Ringleader's Codex fork carry-over seed) are dropped as zero requests.
+  Remaining paired events deduplicate by `(session_id, obs_signature, inc_signature)` in sorted
+  `(source, record_line)` order; unpaired events deduplicate by
+  `(session_id, timestamp_ms, inc_signature)`. Unmatched `codex_total_token_usage` observations
+  that are not all-zero baselines record `cumulative_only` (setting `complete` and `day_complete`
+  false).
+- **Pi and Antigravity:** incremental entries (`pi_message_usage`, `pi_usage_entry`,
+  `pi_compaction_usage`, `pi_branch_summary_usage`, `pi_tool_result_usage`,
+  `antigravity_planner_response_usage`, `antigravity_checkpoint_usage`) deduplicate by
+  `(session_id, native_field, native_event_id)` in sorted `(source, record_line)` order, falling
+  back to `(source, record_line, native_field)` when `native_event_id` is absent.
+- **Folder filtering runs after deduplication.** A duplicate copy in another folder is already
+  dropped, so the surviving occurrence's recorded folder decides scope membership and disjoint
+  folder filters never double-count a copied request. Counting-stage gaps remain store-wide per
+  harness before folder filtering.
+- **`REASON_PRIORITY`:** `source_unavailable`, `invalid_root`, `unsafe_path`,
+  `unsupported_harness`, `unsupported_format`, `excluded`, `mixed_or_unknown`,
+  `conflicting_admission`, `source_changed`, `malformed_record`, `incomplete_record`,
+  `missing_session_id`, `invalid_timestamp`, `invalid_usage`, `unallocated_facts`,
+  `cumulative_only`, `incomplete`, `missing_usage`. Any unknown gap code resolves to `incomplete`
+  ahead of `missing_usage`, so real gaps always take precedence over `missing_usage`.
 
 ### Readers
 
