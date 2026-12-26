@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from uuid import uuid4
 
 from ..capabilities import TargetRequest
 from ..compare import compare
-from ..model import Conversation, Identity
-from ..operations import digest, encode
+from ..model import Conversation, Identity, PreservationError
 from ..pi import PROFILE, SUMMARY_PREFIX, SUMMARY_SUFFIX, PiAdapter
+from ..pi_checkpoint import installation_identity, session_module
 from ..versions import parse_version
 from .common import (
     PNG,
@@ -22,6 +23,7 @@ from .common import (
     run_native,
 )
 from .fixtures import checkpointed, source_conversation
+from .pi_fork import verify_checkpoint_fork
 
 CONTEXT_LENGTH = 4
 PI_PROBE = """
@@ -123,30 +125,6 @@ console.log(JSON.stringify({history:historical.length,context:context.length,ret
 """
 
 
-def session_module(executable: str) -> Path:
-    path = Path(executable).resolve()
-    package_name = "@earendil-works/pi-coding-agent"
-    candidates = (
-        *(parent for parent in path.parents if parent.as_posix().endswith(f"/{package_name}")),
-        path.parent.parent / "node_modules" / package_name,
-        path.parent.parent / package_name,
-    )
-    for package in candidates:
-        module = package / "dist/core/session-manager.js"
-        if module.is_file():
-            return module.resolve()
-    raise VerificationFailed(
-        f"self-verification failed: Pi session-manager module beside {executable}"
-    )
-
-
-def installation_identity(executable: str) -> str:
-    module = session_module(executable)
-    package = module.parents[2]
-    files = (Path(executable), module, package / "package.json", module.with_name("messages.js"))
-    return digest(encode(tuple(digest(path.read_bytes()) for path in files)))
-
-
 def native_case(
     original: Conversation, compact: bool, executable: str, node: str, base: Path
 ) -> None:
@@ -197,11 +175,28 @@ def run(executable: str, workdir: Path) -> HarnessResult:
     original = source_conversation(workdir / "source")
     for compact in (False, True):
         native_case(original, compact, executable, node, workdir / f"case-{int(compact)}")
+    proven, warning = None, None
+    # a failure here withholds fork-checkpoint only, never ordinary conversion
+    try:
+        verify_checkpoint_fork(executable, workdir / "fork", version, initial)
+        proven = initial
+    except (PreservationError, OSError, LookupError, ValueError, subprocess.SubprocessError) as exc:
+        warning = f"fork-checkpoint stays refused, its check did not pass: {exc}"
     require_equal(installation_identity(executable), initial, "unchanged Pi installation")
     return HarnessResult(
         version,
         f"PASS Pi {version}: SessionManager list/read, convertToLlm, transformMessages and the "
         "offline Anthropic payload for plain and checkpoint sessions; tool pairing, error flags, "
-        "image bytes, historical timestamps, launch argv. No external inference.",
+        "image bytes, historical timestamps, launch argv. No external inference."
+        + (
+            " Detached checkpoint fork: natively written source with tools, reasoning, custom"
+            " messages, a second branch and compactions, cut before a later turn; each next request"
+            " equals the one Pi sends for the copy itself; retry, resumes with their own notices, a"
+            " new turn and a compaction."
+            if proven
+            else ""
+        ),
         schema_identity=initial,
+        installation=proven,
+        warning=warning,
     )

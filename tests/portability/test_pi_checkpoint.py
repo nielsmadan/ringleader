@@ -1,17 +1,25 @@
 from __future__ import annotations
 
+import base64
 import json
+import os
+import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from ringleader.cli import main
-from ringleader.portability import checkpoint, operations, pi_checkpoint
+from ringleader.portability import checkpoint, operations, pi_checkpoint, private
 from ringleader.portability.capabilities import RunRequest, RunResult
+from ringleader.portability.diagnostics import unfinished_rows
 from ringleader.portability.native import jsonl, records
 from ringleader.portability.operations import Operation, OperationStore, digest
+from ringleader.portability.pi import SUMMARY_PREFIX
+from ringleader.portability.private import PrivateConversionService
 from ringleader.portability.service import ConversionService
 from ringleader.portability.verification import (
     HARNESS_VERSION,
@@ -22,59 +30,26 @@ from ringleader.portability.verification import (
     record_verified,
 )
 
-SOURCE_ID = "38ee11a6-757f-4720-8065-89f30228a646"
-OPERATION = "00000000000000000000000000000001"
-ISO = "2026-12-23T11:44:53.562Z"
-MILLIS = 1798026293562
-SOURCE_SYSTEM = "Source-only workspace instructions"
-DEST_PROVIDER = "destination-fixture"
-DEST_MODEL = "next-model"
-NATIVE_TYPES = ["session", "message", "message", "session_info", "model_change"]
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "pi-1.11.0-checkpoint.jsonl"
+SOURCE_ID = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+OPERATION = "0000000000000000000000000000000a"
+PROVIDER = "destination-provider"
+MODEL = "next-model"
+ISO = "2026-12-26T09:00:00.000Z"
+MILLIS = 1798275600000
+CONTENT = b"SRC_"
+ENCODED = re.compile(rb"[A-Za-z0-9+/]{24,}={0,2}")
+PACKAGE = Path("node_modules/@earendil-works/pi-coding-agent")
+Rows = list[dict[str, Any]]
+Call = Callable[..., dict[str, Any]]
 
 
-def _rows() -> list[dict[str, Any]]:
-    body = [
-        {"type": "model_change", "provider": "fixture", "modelId": "worker"},
-        {"type": "thinking_level_change", "thinkingLevel": "off"},
-        {
-            "type": "message",
-            "message": {
-                "role": "system",
-                "content": "",
-                "sections": {"preamble": SOURCE_SYSTEM, "cwd": "<cwd>\n/old\n</cwd>"},
-                "timestamp": MILLIS,
-            },
-        },
-        {
-            "type": "message",
-            "message": {
-                "role": "user",
-                "content": [{"type": "text", "text": "TURN_雪"}],
-                "timestamp": MILLIS,
-            },
-        },
-        {
-            "type": "message",
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "answer-0"}],
-                "api": "openai-completions",
-                "model": "worker",
-                "provider": "fixture",
-                "stopReason": "stop",
-                "timestamp": MILLIS + 11,
-                "responseId": "source-provider-response",
-                "usage": {"totalTokens": 12345, "cost": {"total": 99}},
-            },
-        },
-    ]
-    return [
-        {"type": "session", "version": 3, "id": SOURCE_ID, "timestamp": ISO, "cwd": "/old"},
-        *(
-            dict(row, id=f"{i:08x}", parentId=f"{i - 1:08x}" if i else None, timestamp=ISO)
-            for i, row in enumerate(body)
-        ),
-    ]
+def _holds_content(data: bytes) -> bool:
+    """Journals store file bytes as base64, which a plain search never matches."""
+    encoded = (run.group() for run in ENCODED.finditer(data))
+    return CONTENT in data or any(
+        CONTENT in base64.b64decode(run[: len(run) - len(run) % 4]) for run in encoded
+    )
 
 
 @dataclass(frozen=True)
@@ -85,14 +60,19 @@ class World:
     cwd: Path
     verified: Path
     journal: Path
+    executable: Path
 
-    def seal(self, rows: list[dict[str, Any]]) -> None:
+    @property
+    def bundle(self) -> Path:
+        return self.executable.parents[1] / PACKAGE / "dist/bundle/cli.js"
+
+    def seal(self, data: bytes) -> None:
         self.source.unlink(missing_ok=True)
-        self.source.write_bytes(jsonl(rows))
+        self.source.write_bytes(data)
         self.source.chmod(0o400)
 
-    def args(self, **overrides: str) -> list[str]:
-        flags = {
+    def flags(self, **overrides: str) -> dict[str, str]:
+        return {
             "source_home": str(self.source.parent),
             "source_file": self.source.name,
             "source_agent": "pi",
@@ -100,424 +80,840 @@ class World:
             "source_sha256": digest(self.source.read_bytes()),
             "destination_home": str(self.destination),
             "destination_cwd": str(self.cwd),
-            "destination_provider": DEST_PROVIDER,
-            "destination_model": DEST_MODEL,
+            "destination_provider": PROVIDER,
+            "destination_model": MODEL,
             "operation_id": OPERATION,
             "verified": str(self.verified),
             "operations": str(self.journal),
+            **overrides,
         }
-        flags.update(overrides)
-        return [
-            "session",
-            "fork-checkpoint",
-            *[
-                item
-                for key, value in flags.items()
-                for item in (f"--{key.replace('_', '-')}", value)
-            ],
-        ]
 
-    def child_paths(self) -> list[Path]:
-        return sorted((self.destination / "sessions").rglob("*.jsonl"))
+    def request(self) -> checkpoint.CheckpointRequest:
+        paths = {"source_home", "destination_home", "destination_cwd", "verified", "operations"}
+        values = {key: Path(v) if key in paths else v for key, v in self.flags().items()}
+        return checkpoint.CheckpointRequest(**values)  # type: ignore[arg-type]
+
+    def children(self) -> list[Path]:
+        return sorted(self.destination.glob("sessions/*/*.jsonl"))
+
+    def private(self) -> list[Path]:
+        return sorted(self.destination.rglob("*.pending"))
+
+    def leaks(self, *allowed: Path) -> list[Path]:
+        return sorted(
+            path
+            for path in self.root.rglob("*")
+            if path.is_file()
+            and path not in (self.source, *allowed)
+            and _holds_content(path.read_bytes())
+        )
+
+    def copy(self) -> Path:
+        return self.journal / OPERATION / "artifacts.json"
+
+
+def _argv(command: str, flags: dict[str, str]) -> list[str]:
+    options = [item for key, v in flags.items() for item in (f"--{key.replace('_', '-')}", v)]
+    return ["session", command, *options]
+
+
+def _version(world: World, output: bytes = b"1.11.0\n") -> Callable[..., RunResult]:
+    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
+        assert request.argv == (str(world.executable), "--version")
+        return RunResult(0, output, b"")
+
+    return probe
 
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     root = tmp_path.resolve()
-    source_home, destination, cwd = root / "checkpoint", root / "pi-agent", root / "cwd"
-    for path in (source_home, destination, cwd):
-        path.mkdir()
-    world = World(
-        root, source_home / "complete.jsonl", destination, cwd, root / "verified.json", root / "ops"
+    result = World(
+        root,
+        root / "staging" / "complete.jsonl",
+        root / "pi-agent",
+        root / "work",
+        root / "verified.json",
+        root / "ops",
+        root / "installed" / "bin" / "pi",
     )
-    world.seal(_rows())
-    monkeypatch.setattr(pi_checkpoint.shutil, "which", lambda _: "/installed/pi")
-    monkeypatch.setattr(pi_checkpoint, "installation_identity", lambda _: "pi-installation")
-
-    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
-        assert request.argv == ("/installed/pi", "--version")
-        return RunResult(0, b"1.11.0\n", b"")
-
-    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
-    record_verified(
-        world.verified,
-        VerificationRecord(
-            "pi",
-            "1.11.0",
-            HARNESS_VERSION["pi"],
-            TIERS["pi"],
-            ISO,
-            "pi-installation",
-            harness_inputs("pi"),
-        ),
-    )
-    return world
-
-
-def _call(
-    args: list[str], capsys: pytest.CaptureFixture[str], exit_code: int = 0
-) -> dict[str, Any]:
-    assert main(args) == exit_code
-    capture = capsys.readouterr()
-    assert capture.err == ""
-    result: dict[str, Any] = json.loads(capture.out)
-    assert result["version"] == 1
+    package = root / "installed" / PACKAGE
+    for path in (
+        result.source.parent,
+        result.destination,
+        result.cwd,
+        result.executable.parent,
+        package / "dist/core",
+        package / "dist/bundle",
+    ):
+        path.mkdir(parents=True)
+    result.executable.write_bytes(b"#!/usr/bin/env node\n")
+    result.executable.chmod(0o755)
+    for name in (
+        "package.json",
+        "dist/core/session-manager.js",
+        "dist/core/messages.js",
+        "dist/bundle/cli.js",
+    ):
+        (package / name).write_text(f"synthetic {name}")
+    result.seal(FIXTURE.read_bytes())
+    monkeypatch.setattr(pi_checkpoint.shutil, "which", lambda _: str(result.executable))
+    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", _version(result))
+    _verify(result)
     return result
 
 
-def _refuse(world: World, capsys: pytest.CaptureFixture[str], code: str, **flags: str) -> None:
-    result = _call(world.args(**flags), capsys, exit_code=1)
-    assert result["status"] == "refused"
-    assert result["error"]["code"] == code
+def _verify(world: World, **changes: Any) -> None:
+    values = {
+        "agent": "pi",
+        "version": "1.11.0",
+        "harness_version": HARNESS_VERSION["pi"],
+        "tier": TIERS["pi"],
+        "verified_at": "2026-12-26T00:00:00+00:00",
+        "inputs": harness_inputs("pi"),
+        "installation": pi_checkpoint.installation_identity(str(world.executable)),
+        **changes,
+    }
+    world.verified.unlink(missing_ok=True)
+    record_verified(world.verified, VerificationRecord(**values))
 
 
-def test_fork_and_retry_project_authored_turn_without_setup(
-    world: World, capsys: pytest.CaptureFixture[str]
+@pytest.fixture
+def call(capsys: pytest.CaptureFixture[str]) -> Call:
+    def run(argv: list[str], exit_code: int = 0) -> dict[str, Any]:
+        assert main(argv) == exit_code
+        capture = capsys.readouterr()
+        assert capture.err == ""
+        assert CONTENT.decode() not in capture.out
+        result: dict[str, Any] = json.loads(capture.out)
+        assert result.pop("version") == 1
+        return result
+
+    return run
+
+
+@pytest.fixture
+def fork(world: World, call: Call) -> Call:
+    return lambda **flags: call(_argv("fork-checkpoint", world.flags(**flags)))
+
+
+@pytest.fixture
+def refuse(world: World, call: Call) -> Call:
+    def run(code: str, exit_code: int = 1, **flags: str) -> str:
+        result = call(_argv("fork-checkpoint", world.flags(**flags)), exit_code)
+        assert (result["status"], result["error"]["code"]) == ("refused", code), result
+        message: str = result["error"]["message"]
+        return message
+
+    return run
+
+
+@pytest.fixture
+def discard(world: World, call: Call) -> Call:
+    def run(operation_id: str = OPERATION, exit_code: int = 0) -> dict[str, Any]:
+        flags = {"operations": str(world.journal), "operation_id": operation_id}
+        return call(_argv("fork-checkpoint-discard", flags), exit_code)
+
+    return run
+
+
+@pytest.fixture
+def convert(world: World, fork: Call) -> Callable[..., Rows]:
+    def run(*entries: dict[str, Any]) -> Rows:
+        world.seal(jsonl(_session(*entries)))
+        return records(Path(fork()["native_path"]).read_bytes())
+
+    return run
+
+
+def _rows() -> Rows:
+    return records(FIXTURE.read_bytes())
+
+
+def _text(rows: Any) -> str:
+    return json.dumps(rows, ensure_ascii=False)
+
+
+def _said(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _user(text: str) -> dict[str, Any]:
+    return {"role": "user", "content": [_said(text)]}
+
+
+def _answer(*content: dict[str, Any] | str, **fields: Any) -> dict[str, Any]:
+    return {
+        "role": "assistant",
+        "content": [_said(item) if isinstance(item, str) else item for item in content],
+        "api": "openai-responses",
+        "provider": "source-provider",
+        "model": "source-model",
+        "stopReason": "stop",
+        **fields,
+    }
+
+
+def _calls(*ids: str) -> dict[str, Any]:
+    calls = [{"type": "toolCall", "id": key, "name": "read", "arguments": {}} for key in ids]
+    return _answer(*calls, stopReason="toolUse")
+
+
+def _result(call_id: str, text: str) -> dict[str, Any]:
+    return {
+        "role": "toolResult",
+        "toolCallId": call_id,
+        "toolName": "read",
+        "content": [_said(text)],
+        "isError": False,
+    }
+
+
+def _session(*entries: dict[str, Any]) -> Rows:
+    """A linear session; entry N has the ID `N` in eight digits."""
+    header = {"type": "session", "version": 3, "id": SOURCE_ID, "timestamp": ISO, "cwd": "/work"}
+    return [
+        header,
+        *(
+            {
+                **(
+                    entry
+                    if "type" in entry
+                    else {"type": "message", "message": {**entry, "timestamp": MILLIS + index}}
+                ),
+                "id": f"{index:08d}",
+                "parentId": f"{index - 1:08d}" if index > 1 else None,
+                "timestamp": ISO,
+            }
+            for index, entry in enumerate(entries, start=1)
+        ),
+    ]
+
+
+def _spoken(rows: Rows) -> list[tuple[str, str]]:
+    """Role and text of every row that holds conversation."""
+    return [
+        (
+            row["type"] if row["type"] != "message" else row["message"]["role"],
+            row["summary"]
+            if row["type"] == "compaction"
+            else "".join(
+                block.get("text", "")
+                for block in row.get("content") or row.get("message", {}).get("content", [])
+            ),
+        )
+        for row in rows
+        if row["type"] in ("message", "custom_message", "compaction")
+    ]
+
+
+def _service(world: World) -> PrivateConversionService:
+    return PrivateConversionService(
+        checkpoint.AdapterRegistry(),
+        pi_checkpoint.ProbeRunner(),
+        registry_path=world.destination / ".ringleader-checkpoints" / "registry.json",
+        operations_path=world.journal,
+    )
+
+
+def _crash_at(
+    monkeypatch: pytest.MonkeyPatch, label: str, error: type[BaseException] = OSError
 ) -> None:
-    source_bytes = world.source.read_bytes()
-    source_stat = world.source.stat()
-    result = _call(world.args(), capsys)
+    def interrupt(_: ConversionService, name: str, operation: Operation) -> None:
+        if name == label:
+            raise error("SRC_interrupted")
+
+    monkeypatch.setattr(ConversionService, "_point", interrupt)
+
+
+def test_fork_keeps_the_conversation_and_leaves_no_copy(world: World, fork: Call) -> None:
+    source = world.source.read_bytes()
+    result = fork()
+    [child] = world.children()
     assert result == {
-        "version": 1,
         "status": "created",
         "operation_id": OPERATION,
         "harness": "pi",
         "session_id": result["session_id"],
         "destination_home": str(world.destination),
         "cwd": str(world.cwd),
-        "native_path": result["native_path"],
-        "destination_provider": DEST_PROVIDER,
-        "destination_model": DEST_MODEL,
-        "omitted_setup": ["model_change", "thinking_level_change", "system"],
+        "native_path": str(child),
+        "destination_provider": PROVIDER,
+        "destination_model": MODEL,
+        "omitted_setup": [
+            "excluded_commands",
+            "extension_state",
+            "failed_turns",
+            "labels",
+            "message_details",
+            "other_branches",
+            "reasoning",
+            "session_settings",
+            "system_prompt",
+            "title",
+            "usage_records",
+        ],
+        "hidden_context": [{"kind": "custom_message:fork-check", "count": 1}],
     }
-    assert result["session_id"] != SOURCE_ID
-    [child] = world.child_paths()
-    assert Path(result["native_path"]) == child
-    native = records(child.read_bytes())
-    assert (native[0]["id"], native[0]["cwd"]) == (result["session_id"], str(world.cwd))
-    assert [row["type"] for row in native] == NATIVE_TYPES
-    assert native[0]["ringleaderCheckpoint"] == {"importedUsage": "synthetic-zero"}
-    assistant = native[2]["message"]
-    assert (assistant["api"], assistant["provider"], assistant["model"]) == (
-        "openai-completions",
-        "fixture",
-        "worker",
+    rows = records(child.read_bytes())
+    assert (rows[0]["id"], rows[0]["cwd"]) == (result["session_id"], str(world.cwd))
+    assert rows[0]["ringleaderCheckpoint"] == {"importedUsage": "synthetic-zero"}
+    shell = "Ran `SRC_SHELL`\n```\nSRC_SHELL_OUTPUT\n```\n\nCommand exited with code 2"
+    assert _spoken(rows) == [
+        ("user", "SRC_FIRST_QUESTION"),
+        ("assistant", ""),
+        ("toolResult", "SRC_FIRST_OUTPUT"),
+        ("assistant", "SRC_FIRST_ANSWER"),
+        ("user", "SRC_SECOND_QUESTION"),
+        ("assistant", "SRC_SECOND_ANSWER"),
+        ("compaction", "SRC_SUMMARY\n\n<read-files>\n/work/first.txt\n</read-files>"),
+        ("custom_message", "SRC_SHOWN_NOTE"),
+        ("user", "SRC_THIRD_QUESTION"),
+        ("assistant", ""),
+        ("toolResult", "SRC_LEFT_OUTPUT"),
+        ("toolResult", "SRC_RIGHT_OUTPUT"),
+        ("assistant", "SRC_THIRD_ANSWER"),
+        ("custom_message", "SRC_HIDDEN_NOTE"),
+        ("user", "SRC_FOURTH_QUESTION"),
+        ("assistant", "SRC_FOURTH_ANSWER"),
+        ("user", shell),
+        ("user", "SRC_FAILED_QUESTION"),
+        ("user", "SRC_LAST_QUESTION 雪"),
+        ("assistant", ""),
+        ("toolResult", "SRC_FAILED_OUTPUT"),
+        ("assistant", "SRC_LAST_ANSWER"),
+    ]
+    assert world.source.read_bytes() == source
+    assert child.stat().st_mode & 0o777 == 0o600
+    assert fork() == {**result, "status": "already_created"}
+    assert world.children() == [child]
+
+
+def test_nothing_that_is_left_out_reaches_the_fork(world: World, fork: Call) -> None:
+    child = Path(fork()["native_path"])
+    left_out = [
+        "SRC_SYSTEM_PROMPT",
+        "SRC_REASONING",
+        "SRC_SIGNATURE",
+        "SRC_OTHER_BRANCH",
+        "SRC_TITLE",
+        "SRC_EXTENSION_STATE",
+        "SRC_LABEL",
+        "SRC_EXCLUDED",
+        "SRC_PARTIAL",
+        "SRC_ERROR",
+        "SRC_DETAILS",
+        "|fc_",
+    ]
+    source, written = world.source.read_text(), child.read_text()
+    assert [item for item in left_out if item not in source] == []
+    assert [item for item in left_out if item in written] == []
+
+
+def test_fork_keeps_row_details(world: World, fork: Call) -> None:
+    source = _rows()
+    rows = records(Path(fork()["native_path"]).read_bytes())
+    parents = [row["parentId"] for row in rows[1:]]
+    assert parents == [None, *(row["id"] for row in rows[1:-1])]
+    notes = [row for row in rows if row["type"] == "custom_message"]
+    assert [(row["customType"], row["display"]) for row in notes] == [
+        ("fork-check", True),
+        ("fork-check", False),
+    ]
+    [compaction] = [row for row in rows if row["type"] == "compaction"]
+    [kept] = [row for row in rows if row["id"] == compaction["firstKeptEntryId"]]
+    assert kept["message"]["content"] == [_said("SRC_SECOND_QUESTION")]
+    result, last = (row["message"] for row in rows[-4:-2])
+    assert (result["isError"], result["toolName"]) == (True, "screenshot")
+    original = source[-2]["message"]["content"][1]
+    assert {key: result["content"][1][key] for key in original} == original
+    assert (last["api"], last["provider"], last["model"], last["timestamp"]) == (
+        "openai-responses",
+        "fork-check",
+        "fork-check-model",
+        source[-1]["message"]["timestamp"],
     )
-    assert assistant["usage"]["totalTokens"] == 0
-    assert assistant["usage"]["cost"]["total"] == 0
-    assert "responseId" not in assistant
-    assert (native[-1]["provider"], native[-1]["modelId"], native[-1]["parentId"]) == (
-        DEST_PROVIDER,
-        DEST_MODEL,
-        native[-2]["id"],
+    assert (last["usage"]["totalTokens"], last["usage"]["cost"]["total"]) == (0, 0)
+    assert rows[-2]["name"] == f"Fork of {SOURCE_ID}"
+    assert (rows[-1]["type"], rows[-1]["provider"], rows[-1]["modelId"]) == (
+        "model_change",
+        PROVIDER,
+        MODEL,
     )
+
+
+def test_a_plain_text_session_still_forks(convert: Callable[..., Rows]) -> None:
+    rows = convert(_user("SRC_ASKED"), _answer("SRC_ANSWERED"))
+    assert [row["type"] for row in rows] == [
+        "session",
+        "message",
+        "message",
+        "session_info",
+        "model_change",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fields", "text"),
+    [
+        ({}, "```\nSRC_OUT\n```"),
+        ({"output": ""}, "(no output)"),
+        ({"cancelled": True, "exitCode": 1}, "```\nSRC_OUT\n```\n\n(command cancelled)"),
+        ({"exitCode": 3}, "```\nSRC_OUT\n```\n\nCommand exited with code 3"),
+        ({"truncated": True}, "```\nSRC_OUT\n```\n\n[Output truncated]"),
+        (
+            {"truncated": True, "fullOutputPath": "/tmp/full"},
+            "```\nSRC_OUT\n```\n\n[Output truncated. Full output: /tmp/full]",
+        ),
+        (
+            {"truncated": True, "fullOutputError": "disk full"},
+            "```\nSRC_OUT\n```\n\n[Output truncated. Could not save the full output: disk full]",
+        ),
+    ],
+)
+def test_a_shell_command_becomes_the_text_pi_sends(
+    convert: Callable[..., Rows], fields: dict[str, Any], text: str
+) -> None:
+    shell = {"role": "bashExecution", "command": "SRC_RUN", "output": "SRC_OUT", "exitCode": 0}
+    rows = convert(_user("SRC_ASKED"), _answer("SRC_A"), {**shell, **fields}, _answer("SRC_B"))
+    assert _spoken(rows)[2] == ("user", f"Ran `SRC_RUN`\n{text}")
+
+
+def _edited(target: int, replacement: Any) -> dict[str, Any]:
+    return {"type": "context_edit", "targetId": f"{target:08d}", "replacement": replacement}
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        (_edited(1, {"content": "SRC_NEW"}), ["SRC_NEW", "SRC_A", "Ran", "SRC_B"]),
+        (_edited(2, {"content": [_said("SRC_NEW")]}), ["SRC_ASKED", "SRC_NEW", "Ran", "SRC_B"]),
+        (_edited(1, None), ["SRC_A", "Ran", "SRC_B"]),
+        (_edited(3, None), ["SRC_ASKED", "SRC_A", "SRC_B"]),
+        (_edited(3, {"content": "SRC_NEW"}), ["SRC_ASKED", "SRC_A", "Ran", "SRC_B"]),
+        (_edited(4, {"content": "SRC_NEW"}), ["SRC_ASKED", "SRC_A", "Ran", "SRC_B"]),
+        (_edited(99, None), ["SRC_ASKED", "SRC_A", "Ran", "SRC_B"]),
+    ],
+)
+def test_edits_apply_where_pi_applies_them(
+    world: World, fork: Call, edit: dict[str, Any], expected: list[str]
+) -> None:
+    shell = {"role": "bashExecution", "command": "x", "output": "", "exitCode": 0}
+    excluded = {**shell, "excludeFromContext": True}
+    entries = (_user("SRC_ASKED"), _answer("SRC_A"), shell, excluded, edit, _answer("SRC_B"))
+    world.seal(jsonl(_session(*entries)))
+    result = fork()
+    spoken = _spoken(records(Path(result["native_path"]).read_bytes()))
+    assert [text.split(" ")[0] for _, text in spoken] == expected
+    assert "edited_messages" in result["omitted_setup"]
+
+
+def _compaction(first: int, summary: str) -> dict[str, Any]:
+    kept = f"{first:08d}"
+    return {
+        "type": "compaction",
+        "firstKeptEntryId": kept,
+        "summary": summary,
+        "tokensBefore": 1,
+    }
+
+
+def test_an_older_compaction_in_the_kept_range_is_left_out(world: World, fork: Call) -> None:
+    entries = (
+        _user("SRC_OLD"),
+        _answer("SRC_OLD_ANSWER"),
+        _user("SRC_KEPT"),
+        _answer("SRC_KEPT_ANSWER"),
+        _compaction(3, "SRC_OLDER_SUMMARY"),
+        _user("SRC_NEXT"),
+        _answer("SRC_NEXT_ANSWER"),
+        _compaction(3, "SRC_NEWER_SUMMARY"),
+        _user("SRC_LAST"),
+        _answer("SRC_DONE"),
+    )
+    world.seal(jsonl(_session(*entries)))
+    result = fork()
+    rows = records(Path(result["native_path"]).read_bytes())
+    [compaction] = [row for row in rows if row["type"] == "compaction"]
+    [kept] = [row for row in rows if row["id"] == compaction["firstKeptEntryId"]]
+    assert (compaction["summary"], kept["message"]["content"]) == (
+        "SRC_NEWER_SUMMARY",
+        [_said("SRC_KEPT")],
+    )
+    assert "superseded_summaries" in result["omitted_setup"]
+
+
+def test_separate_compactions_are_all_kept(convert: Callable[..., Rows]) -> None:
+    rows = convert(
+        _user("SRC_ONE"),
+        _answer("SRC_A"),
+        _compaction(2, "SRC_FIRST_SUMMARY"),
+        _user("SRC_TWO"),
+        _answer("SRC_B"),
+        _compaction(5, "SRC_SECOND_SUMMARY"),
+        _user("SRC_THREE"),
+        _answer("SRC_C"),
+    )
+    assert [row["summary"] for row in rows if row["type"] == "compaction"] == [
+        "SRC_FIRST_SUMMARY",
+        "SRC_SECOND_SUMMARY",
+    ]
+
+
+def test_a_compaction_with_an_edit_after_it_becomes_ordinary_history(
+    world: World, fork: Call
+) -> None:
+    entries = (
+        _user("SRC_OLD"),
+        _answer("SRC_OLD_ANSWER"),
+        _user("SRC_KEPT"),
+        _answer("SRC_KEPT_ANSWER"),
+        _compaction(3, "SRC_SUMMARY"),
+        _edited(3, {"content": "SRC_EDITED"}),
+        _user("SRC_LAST"),
+        _answer("SRC_DONE"),
+    )
+    world.seal(jsonl(_session(*entries)))
+    result = fork()
+    spoken = _spoken(records(Path(result["native_path"]).read_bytes()))
+    assert spoken == [
+        ("user", f"{SUMMARY_PREFIX}SRC_SUMMARY\n</summary>"),
+        ("user", "SRC_EDITED"),
+        ("assistant", "SRC_KEPT_ANSWER"),
+        ("user", "SRC_LAST"),
+        ("assistant", "SRC_DONE"),
+    ]
+    assert {"edited_messages", "summarized_history"} <= set(result["omitted_setup"])
+
+
+def test_failed_turns_go_and_a_noted_error_leaves_its_answer(world: World, fork: Call) -> None:
+    entries = (
+        _user("SRC_ASKED"),
+        _answer("SRC_STOPPED", stopReason="aborted", errorMessage="SRC_ERROR"),
+        _user("SRC_AGAIN"),
+        _answer("SRC_ANSWERED", errorMessage="SRC_ERROR"),
+    )
+    world.seal(jsonl(_session(*entries)))
+    result = fork()
+    assert _spoken(records(Path(result["native_path"]).read_bytes())) == [
+        ("user", "SRC_ASKED"),
+        ("user", "SRC_AGAIN"),
+        ("assistant", "SRC_ANSWERED"),
+    ]
+    assert {"failed_turns", "error_details"} <= set(result["omitted_setup"])
+
+
+def test_a_call_that_an_earlier_turn_left_open_gets_pis_own_result(
+    convert: Callable[..., Rows],
+) -> None:
+    rows = convert(_user("SRC_ASKED"), _calls("open"), _user("SRC_AGAIN"), _answer("SRC_DONE"))
+    result = rows[3]["message"]
+    assert (result["toolCallId"], result["isError"], result["content"]) == (
+        "open",
+        True,
+        [_said("No result provided")],
+    )
+
+
+def _pairs(rows: Rows) -> list[tuple[str, str]]:
+    return [
+        (row["message"]["toolCallId"], row["message"]["content"][0]["text"])
+        for row in rows
+        if row.get("message", {}).get("role") == "toolResult"
+    ]
+
+
+def _called(rows: Rows) -> list[str]:
+    return [
+        block["id"]
+        for row in rows
+        if row.get("message", {}).get("role") == "assistant"
+        for block in row["message"]["content"]
+        if block["type"] == "toolCall"
+    ]
+
+
+def test_openai_item_ids_go_and_results_stay_with_their_calls(
+    convert: Callable[..., Rows],
+) -> None:
+    rows = convert(
+        _user("SRC_ASKED"),
+        _calls("call_1|fc_1", "call_2|ctc_2"),
+        _result("call_2|ctc_2", "SRC_TWO"),
+        _result("call_1|fc_1", "SRC_ONE"),
+        _answer("SRC_DONE"),
+    )
+    assert _called(rows) == ["call_1", "call_2"]
+    assert _pairs(rows) == [("call_2", "SRC_TWO"), ("call_1", "SRC_ONE")]
+
+
+def test_equal_shortened_call_ids_stay_distinct(convert: Callable[..., Rows]) -> None:
+    rows = convert(
+        _user("SRC_ASKED"),
+        _calls("same|fc_1", "same|fc_2"),
+        _result("same|fc_1", "SRC_ONE"),
+        _result("same|fc_2", "SRC_TWO"),
+        _calls("same|fc_1"),
+        _result("same|fc_1", "SRC_THREE"),
+        _answer("SRC_DONE"),
+    )
+    called = _called(rows)
+    assert len(set(called)) == 3
+    assert _pairs(rows) == list(zip(called, ["SRC_ONE", "SRC_TWO", "SRC_THREE"], strict=True))
+
+
+def test_custom_messages_keep_their_type_and_report_only_plain_names(
+    world: World, fork: Call
+) -> None:
+    note = {"type": "custom_message", "content": "SRC_NOTE"}
+    entries = (
+        _user("SRC_ASKED"),
+        {**note, "customType": "plan-mode.v2", "display": False},
+        {**note, "customType": "SRC_ secret words", "display": False},
+        {**note, "customType": "old-file"},
+        {"role": "custom", "customType": "stored", "content": "SRC_NOTE", "display": True},
+        _answer("SRC_DONE"),
+    )
+    world.seal(jsonl(_session(*entries)))
+    result = fork()
+    assert result["hidden_context"] == [
+        {"kind": "custom_message:old-file", "count": 1},
+        {"kind": "custom_message:plan-mode.v2", "count": 1},
+        {"kind": "custom_message:unrecognized", "count": 1},
+    ]
+    rows = records(Path(result["native_path"]).read_bytes())
     assert [
-        (row["message"]["role"], row["message"]["content"][0]["text"], row["message"]["timestamp"])
-        for row in native[1:3]
-    ] == [("user", "TURN_雪", MILLIS), ("assistant", "answer-0", MILLIS + 11)]
-    assert _call(world.args(), capsys) == {**result, "status": "already_created"}
-    assert world.child_paths() == [child]
-    assert world.source.read_bytes() == source_bytes
-    assert world.source.stat().st_mtime_ns == source_stat.st_mtime_ns
-    assert SOURCE_SYSTEM not in (world.journal / OPERATION / "artifacts.json").read_text()
+        (row["customType"], row["display"]) for row in rows if row["type"] == "custom_message"
+    ] == [
+        ("plan-mode.v2", False),
+        ("SRC_ secret words", False),
+        ("old-file", False),
+        ("stored", True),
+    ]
 
 
-def test_explicit_id_conflicts_across_home_and_changed_valid_source(
-    world: World, capsys: pytest.CaptureFixture[str]
+def test_a_branch_summary_stays_in_the_history(convert: Callable[..., Rows]) -> None:
+    rows = convert(
+        _user("SRC_ASKED"),
+        {"type": "branch_summary", "fromId": "root", "summary": "SRC_CAME_BACK"},
+        _answer("SRC_DONE"),
+    )
+    role, text = _spoken(rows)[1]
+    assert (role, "SRC_CAME_BACK" in text) == ("user", True)
+
+
+def test_a_fork_can_be_forked_again(world: World, fork: Call) -> None:
+    first = fork()
+    rows = records(Path(first["native_path"]).read_bytes())
+    turn = _session(_user("SRC_CONTINUED"), _answer("SRC_CONTINUED_ANSWER"))[1:]
+    turn[0]["parentId"] = rows[-1]["id"]
+    world.seal(jsonl([*rows, *turn]))
+    second = fork(source_id=first["session_id"], operation_id="b" * 32)
+    again = records(Path(second["native_path"]).read_bytes())
+    assert _spoken(again) == [
+        *_spoken(rows),
+        ("user", "SRC_CONTINUED"),
+        ("assistant", "SRC_CONTINUED_ANSWER"),
+    ]
+    assert second["hidden_context"] == first["hidden_context"]
+
+
+def test_retry_accepts_a_new_sealed_copy_of_the_same_bytes(world: World, fork: Call) -> None:
+    created = fork()
+    world.seal(FIXTURE.read_bytes())
+    assert fork() == {**created, "status": "already_created"}
+
+
+def test_changed_requests_conflict_with_the_operation_id(
+    world: World, fork: Call, refuse: Call
 ) -> None:
-    created = _call(world.args(), capsys)
-    alternate = world.root / "other-agent"
-    alternate.mkdir()
-    _refuse(world, capsys, "operation_conflict", destination_home=str(alternate))
-    assert list(alternate.iterdir()) == []
-    _refuse(world, capsys, "operation_conflict", destination_cwd=str(alternate))
-    _refuse(world, capsys, "operation_conflict", destination_provider="alternate")
-    _refuse(world, capsys, "operation_conflict", destination_model="other-model")
+    fork()
+    other = world.root / "other"
+    other.mkdir()
+    refuse("operation_conflict", destination_home=str(other))
+    refuse("operation_conflict", destination_cwd=str(other))
+    refuse("operation_conflict", destination_provider="other-provider")
+    refuse("operation_conflict", destination_model="other-model")
     rows = _rows()
-    rows[-1]["message"]["content"][0]["text"] = "different complete answer"
-    world.seal(rows)
-    _refuse(world, capsys, "operation_conflict")
-    assert world.child_paths() == [Path(created["native_path"])]
+    rows[-1]["message"]["content"][0]["text"] = "SRC_CHANGED"
+    world.seal(jsonl(rows))
+    refuse("operation_conflict")
+    assert len(world.children()) == 1
+    assert list(other.iterdir()) == []
 
 
-def test_retry_recovers_published_file_after_registry_failure(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def fail_registry(_: ConversionService, name: str, operation: Operation) -> None:
-        if name == "before:registry:action":
-            raise OSError("simulated registry failure")
+def _last(**message: Any) -> Callable[[Rows], bytes]:
+    def change(rows: Rows) -> bytes:
+        rows[-1]["message"].update(message)
+        return jsonl(rows)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(ConversionService, "_point", fail_registry)
-        _refuse(world, capsys, "publication_failed")
-    [child] = world.child_paths()
-    complete_bytes = child.read_bytes()
-    assert [row["type"] for row in records(complete_bytes)] == NATIVE_TYPES
-    recovered = _call(world.args(), capsys)
-    assert (recovered["status"], recovered["native_path"]) == ("already_created", str(child))
-    assert world.child_paths() == [child]
-    assert child.read_bytes() == complete_bytes
-
-
-def test_retry_after_interrupted_journal_initialization(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    atomic_write = operations.atomic_write_bytes
-
-    def interrupt_artifact_write(path: Path, data: bytes) -> None:
-        atomic_write(path, data)
-        if path.name == "artifacts.json":
-            raise OSError("interrupted before journal became visible")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(operations, "atomic_write_bytes", interrupt_artifact_write)
-        _refuse(world, capsys, "publication_failed")
-    assert OperationStore(world.journal).ids() == ()
-    assert list(world.destination.iterdir()) == []
-    result = _call(world.args(), capsys)
-    assert result["status"] == "created"
-    assert _call(world.args(), capsys) == {**result, "status": "already_created"}
-    assert world.child_paths() == [Path(result["native_path"])]
+    return change
 
 
 @pytest.mark.parametrize(
-    "boundary, visible",
+    "change",
     [
-        ("after:create", False),
-        ("before:file:0:action", False),
-        ("after:file:0:action", True),
+        lambda rows: jsonl(rows)[:-1],
+        lambda rows: jsonl(rows[:1]),
+        lambda rows: jsonl(rows[:-1]),
+        lambda rows: jsonl(rows[:-2]),
+        lambda rows: jsonl(rows[:-3]),
+        lambda rows: jsonl(
+            [*rows, {**rows[-1], "id": "0000ffff", "parentId": rows[-1]["id"], "type": "custom"}]
+        ),
+        lambda rows: jsonl([*rows[:-2], {**rows[-1], "parentId": rows[-3]["id"]}]),
+        _last(stopReason="toolUse"),
+        _last(stopReason="length"),
+        _last(stopReason="aborted"),
+        _last(stopReason="error"),
+        _last(stopReason=None),
+        _last(role="user"),
+        _last(content=[]),
+        _last(content=[{"type": "text", "text": " \n"}]),
+        _last(content=[{"type": "thinking", "thinking": "SRC_"}]),
+        _last(
+            content=[_said("SRC_"), {"type": "toolCall", "id": "x", "name": "y", "arguments": {}}]
+        ),
     ],
 )
-def test_retry_completes_durable_intent_once(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    boundary: str,
-    visible: bool,
+def test_refuses_an_unfinished_last_turn(
+    world: World, refuse: Call, change: Callable[[Rows], bytes]
 ) -> None:
-    def interrupt(_: ConversionService, name: str, operation: Operation) -> None:
-        if name == boundary:
-            raise OSError("interrupted at durable boundary")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(ConversionService, "_point", interrupt)
-        _refuse(world, capsys, "publication_failed")
-    store = OperationStore(world.journal)
-    operation = store.load(OPERATION)
-    stage = store.artifacts(operation).stage
-    target = world.destination / stage.source_ref
-    assert world.child_paths() == ([target] if visible else [])
-    _refuse(world, capsys, "operation_conflict", destination_model="other-model")
-    assert world.child_paths() == ([target] if visible else [])
-    result = _call(world.args(), capsys)
-    assert (result["status"], result["session_id"], result["native_path"]) == (
-        "already_created",
-        operation.target.native_id,
-        str(target),
-    )
-    assert world.child_paths() == [target]
-    assert target.read_bytes() == stage.files[0].data
-    assert store.load(OPERATION).state == "complete"
+    world.seal(change(_rows()))
+    refuse("unfinished_turn")
+    assert list(world.destination.iterdir()) == []
 
 
-def test_retry_with_unowned_private_publisher_does_not_delete_or_publish(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def interrupt(_: ConversionService, name: str, operation: Operation) -> None:
-        if name == "before:file:0:action":
-            raise OSError("interrupted before link")
+def _replaced(index: int, **fields: Any) -> Callable[[Rows], bytes]:
+    def change(rows: Rows) -> bytes:
+        rows[index].update(fields)
+        return jsonl(rows)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(ConversionService, "_point", interrupt)
-        _refuse(world, capsys, "publication_failed")
-    [publisher] = list(world.destination.rglob("*.pending"))
-    displaced = publisher.with_suffix(".unclaimed")
-    publisher.rename(displaced)
-    original = displaced.read_bytes()
-    publisher.write_bytes(original)
-    _refuse(world, capsys, "operation_conflict")
-    assert world.child_paths() == []
-    assert publisher.read_bytes() == displaced.read_bytes() == original
-
-
-def test_retry_refuses_missing_child(world: World, capsys: pytest.CaptureFixture[str]) -> None:
-    result = _call(world.args(), capsys)
-    child = Path(result["native_path"])
-    child.rename(child.with_suffix(".removed"))
-    _refuse(world, capsys, "operation_conflict")
-    assert world.child_paths() == []
-
-
-def test_retry_refuses_changed_child(world: World, capsys: pytest.CaptureFixture[str]) -> None:
-    result = _call(world.args(), capsys)
-    child = Path(result["native_path"])
-    child.write_bytes(child.read_bytes() + b"\n")
-    _refuse(world, capsys, "operation_conflict")
-    assert world.child_paths() == [child]
-
-
-def test_concurrent_retries_publish_one_child(world: World) -> None:
-    request = pi_checkpoint.CheckpointRequest(
-        world.source.parent,
-        world.source.name,
-        "pi",
-        SOURCE_ID,
-        digest(world.source.read_bytes()),
-        world.destination,
-        world.cwd,
-        DEST_PROVIDER,
-        DEST_MODEL,
-        OPERATION,
-        world.verified,
-        world.journal,
-    )
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(pi_checkpoint.fork_checkpoint, (request, request)))
-    assert {result.status for result in results} == {"created", "already_created"}
-    [child] = world.child_paths()
-    assert {result.native_path for result in results} == {str(child)}
-    assert len({result.session_id for result in results}) == 1
+    return change
 
 
 @pytest.mark.parametrize(
-    "variant",
+    "change",
     [
-        "branched",
-        "active",
-        "aborted",
-        "late-system",
-        "opaque-system",
-        "image",
-        "unknown",
-        "signed-text",
-        "thinking",
-        "tool",
-        "duplicate-id",
-        "malformed-id",
-        "invalid-ms",
-        "invalid-entry-time",
-        "missing-model",
+        lambda rows: jsonl(rows)[:-40],
+        lambda rows: b"SRC_ not json\n" + jsonl(rows),
+        lambda rows: b'["SRC_"]\n' + jsonl(rows),
+        lambda rows: b'{"SRC_":1,"SRC_":2}\n' + jsonl(rows),
+        lambda rows: b"\xff\xfeSRC_\n" + jsonl(rows),
+        lambda rows: jsonl(rows) + b'{"a":' * 100_000 + b"\n",
+        _replaced(0, type="SRC_header"),
+        _replaced(0, version=2),
+        _replaced(5, type="SRC_unknown"),
+        _replaced(5, type=7),
+        _replaced(5, message="SRC_"),
+        _replaced(5, message={"role": "SRC_role", "content": []}),
+        _replaced(5, message={"role": "user", "content": [{"type": "SRC_block"}]}),
+        _replaced(5, message={"role": "user", "content": {"SRC_": 1}}),
+        _replaced(5, timestamp="SRC_", message={"role": "user", "content": "SRC_"}),
+        _replaced(-1, parentId="SRC_missing"),
+        _replaced(-1, id="000000a4"),
+        _replaced(10, firstKeptEntryId="SRC_missing"),
+        _last(model=None),
+        _last(timestamp=10**20),
+        lambda rows: jsonl(
+            _session(_user("SRC_"), _calls("a", "a"), _result("a", "SRC_"), _answer("SRC_DONE"))
+        ),
+        lambda rows: jsonl(
+            _session(
+                _user("SRC_"),
+                _calls("late"),
+                _user("SRC_"),
+                _result("late", "SRC_"),
+                _answer("SRC_DONE"),
+            )
+        ),
     ],
 )
-def test_unsupported_history_refuses_before_writing(
-    world: World, capsys: pytest.CaptureFixture[str], variant: str
+def test_refuses_broken_content_without_quoting_it(
+    world: World, refuse: Call, change: Callable[[Rows], bytes]
 ) -> None:
-    rows = _rows()
-    if variant == "branched":
-        rows[-1]["parentId"] = rows[3]["id"]
-    elif variant == "active":
-        rows.append(dict(rows[-2], id="deadbeef", parentId=rows[-1]["id"]))
-    elif variant == "aborted":
-        rows[-1]["message"]["stopReason"] = "aborted"
-    elif variant == "late-system":
-        rows.append(dict(rows[3], id="deadbeef", parentId=rows[-1]["id"]))
-    elif variant == "opaque-system":
-        rows[3]["message"] = {"role": "system", "content": SOURCE_SYSTEM, "timestamp": MILLIS}
-    elif variant == "image":
-        rows[-2]["message"]["content"] = [
-            {"type": "image", "data": "AA==", "mimeType": "image/png"}
-        ]
-    elif variant == "signed-text":
-        rows[-1]["message"]["content"][0]["textSignature"] = "signature"
-    elif variant in ("thinking", "tool"):
-        rows[-1]["message"]["content"].append(
-            {"type": "thinking" if variant == "thinking" else "toolCall"}
-        )
-    elif variant == "duplicate-id":
-        rows[-1]["id"] = rows[-2]["id"]
-    elif variant == "malformed-id":
-        rows[-1]["id"] = "non-native-id"
-    elif variant == "invalid-ms":
-        rows[-1]["message"]["timestamp"] = 10**20
-    elif variant == "invalid-entry-time":
-        rows[-1]["timestamp"] = "not-a-time"
-    elif variant == "missing-model":
-        del rows[-1]["message"]["model"]
-    else:
-        rows.append(
-            {"type": "custom", "id": "deadbeef", "parentId": rows[-1]["id"], "timestamp": ISO}
-        )
-    world.seal(rows)
-    _refuse(world, capsys, "unsupported_history")
+    world.seal(change(_rows()))
+    assert " at " in refuse("unsupported_history")
+    assert list(world.destination.iterdir()) == []
+    assert world.leaks() == []
+
+
+def test_refuses_another_session_and_another_harness(world: World, refuse: Call) -> None:
+    refuse("source_identity_mismatch", source_id="6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891")
+    refuse("unsupported_harness", source_agent="droid")
+    with pytest.raises(checkpoint.CheckpointRefusal, match="Only Pi is supported"):
+        pi_checkpoint.fork_checkpoint(replace(world.request(), source_agent="codex"))
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {"source_id": "7c1d2e3f"},
+        {"operation_id": "../other"},
+        {"source_sha256": "a" * 63},
+        {"destination_provider": "provider *"},
+        {"destination_model": "model\nother"},
+    ],
+)
+def test_refuses_invalid_coordinates(world: World, refuse: Call, flags: dict[str, str]) -> None:
+    refuse("invalid_request", **flags)
     assert list(world.destination.iterdir()) == []
 
 
-@pytest.mark.parametrize("location", ["header", "assistant-row", "assistant-message"])
-def test_refuses_extra_fields_in_header_or_assistant_row(
-    world: World, capsys: pytest.CaptureFixture[str], location: str
+def test_refuses_unsealed_or_misplaced_sources(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rows = _rows()
-    if location == "header":
-        rows[0]["extra"] = "unexpected"
-    elif location == "assistant-row":
-        rows[-1]["extra"] = "unexpected"
-    else:
-        rows[-1]["message"]["extra"] = "unexpected"
-    world.seal(rows)
-    _refuse(world, capsys, "unsupported_history")
-    assert list(world.destination.iterdir()) == []
-
-
-def test_refuses_missing_final_newline(world: World, capsys: pytest.CaptureFixture[str]) -> None:
-    world.source.unlink()
-    world.source.write_bytes(jsonl(_rows())[:-1])
+    refuse("source_changed", source_sha256="0" * 64)
+    refuse("unsafe_path", source_file="../complete.jsonl")
+    for mode in (0o600, 0o440, 0o444, 0o500):
+        world.source.chmod(mode)
+        refuse("unsafe_source")
     world.source.chmod(0o400)
-    _refuse(world, capsys, "unsupported_history")
-    assert list(world.destination.iterdir()) == []
-
-
-def test_refuses_unsealed_aliases_and_wrong_identity(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _refuse(
-        world, capsys, "source_identity_mismatch", source_id="6e4ad1f3-37c3-4f4a-af73-aa7f8e98f891"
-    )
-    _refuse(world, capsys, "source_changed", source_sha256="0" * 64)
-    _refuse(world, capsys, "unsupported_harness", source_agent="droid")
-    _refuse(world, capsys, "unsupported_writer", verified=str(world.root / "unverified.json"))
-    _refuse(world, capsys, "unsafe_path", source_file="../complete.jsonl")
     alias = world.source.with_name("alias.jsonl")
     alias.symlink_to(world.source)
-    _refuse(world, capsys, "unsafe_source", source_file=alias.name)
+    refuse("unsafe_source", source_file=alias.name)
     alias.unlink()
     alias.hardlink_to(world.source)
-    _refuse(world, capsys, "unsafe_source")
+    refuse("unsafe_source")
     alias.unlink()
-    world.source.chmod(0o600)
-    _refuse(world, capsys, "unsafe_source")
+    for name in (".pi", "SeSsIoNs"):
+        store = world.root / name
+        store.mkdir()
+        os.link(world.source, store / world.source.name)
+        refuse("unsafe_path", source_home=str(store))
+        (store / world.source.name).unlink()
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint.os, "geteuid", lambda: world.source.stat().st_uid + 1)
+        refuse("unsafe_source")
+    limit = world.source.stat().st_size - 1
+    monkeypatch.setattr(pi_checkpoint, "HARNESS", replace(pi_checkpoint.HARNESS, max_bytes=limit))
+    refuse("unsafe_source")
     assert list(world.destination.iterdir()) == []
 
 
 @pytest.mark.parametrize(
-    "flag, relative",
+    ("flag", "relative"),
     [
-        ("destination_home", "checkpoint"),
-        ("destination_home", "checkpoint/sub"),
+        ("destination_home", "staging"),
+        ("destination_home", "staging/sub"),
         ("destination_home", "."),
-        ("destination_cwd", "checkpoint"),
-        ("destination_cwd", "checkpoint/sub"),
+        ("destination_cwd", "staging"),
+        ("destination_cwd", "staging/sub"),
         ("destination_cwd", "missing"),
-        ("operations", "checkpoint/ops"),
+        ("operations", "staging/ops"),
         ("operations", "pi-agent/ops"),
         ("operations", "."),
     ],
 )
 def test_refuses_unsafe_root_relationships(
-    world: World, capsys: pytest.CaptureFixture[str], flag: str, relative: str
+    world: World, refuse: Call, flag: str, relative: str
 ) -> None:
     (world.source.parent / "sub").mkdir()
-    source_bytes = world.source.read_bytes()
-    _refuse(world, capsys, "unsafe_path", **{flag: str(world.root / relative)})
-    assert world.source.read_bytes() == source_bytes
+    refuse("unsafe_path", **{flag: str(world.root / relative)})
+    assert world.source.read_bytes() == FIXTURE.read_bytes()
     assert list(world.destination.iterdir()) == []
     assert sorted(path.name for path in world.source.parent.iterdir()) == ["complete.jsonl", "sub"]
-    assert sorted(path.name for path in world.root.iterdir()) == [
-        "checkpoint",
-        "cwd",
-        "pi-agent",
-        "verified.json",
-        "verified.json.lock",
-    ]
+    assert world.journal.exists() is False
 
 
 def test_containment_uses_physical_ancestor_identity(
@@ -539,182 +935,438 @@ def test_containment_uses_physical_ancestor_identity(
     assert checkpoint._disjoint(nested, world.destination)
 
 
-def test_native_store_case_alias_is_not_source_staging(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    store = world.root / "SeSsIoNs"
-    store.mkdir()
-    native = store / world.source.name
-    native.write_bytes(world.source.read_bytes())
-    native.chmod(0o400)
-    _refuse(world, capsys, "unsafe_path", source_home=str(store))
-    assert list(world.destination.iterdir()) == []
-    assert native.read_bytes() == world.source.read_bytes()
-
-
-@pytest.mark.parametrize("unsafe", ["owner", "size"])
-def test_source_security_metadata_is_checked(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unsafe: str
-) -> None:
-    if unsafe == "owner":
-        monkeypatch.setattr(checkpoint.os, "geteuid", lambda: world.source.stat().st_uid + 1)
-    else:
-        monkeypatch.setattr(checkpoint, "MAX_CHECKPOINT_BYTES", world.source.stat().st_size - 1)
-    _refuse(world, capsys, "unsafe_source")
-    assert list(world.destination.iterdir()) == []
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        {"source_id": "38ee11a6"},
-        {"operation_id": "../other"},
-        {"source_sha256": "a" * 63},
-        {"destination_provider": "provider *"},
-        {"destination_model": "model\nother"},
-    ],
-)
-def test_invalid_coordinates_are_refused(
-    world: World, capsys: pytest.CaptureFixture[str], flags: dict[str, str]
-) -> None:
-    _refuse(world, capsys, "invalid_request", **flags)
-    assert list(world.destination.iterdir()) == []
-
-
-@pytest.mark.parametrize("proof", ["version", "unverified-binary", "stale-harness"])
-def test_writer_requires_exact_version_installation_and_current_harness(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], proof: str
-) -> None:
-    if proof == "version":
-        monkeypatch.setattr(
-            pi_checkpoint.ProbeRunner, "run", lambda *_: RunResult(0, b"1.10.0\n", b"")
-        )
-    elif proof == "unverified-binary":
-        monkeypatch.setattr(pi_checkpoint, "installation_identity", lambda _: "unknown")
-    else:
-        record_verified(
-            world.verified,
-            VerificationRecord(
-                "pi",
-                "1.11.0",
-                HARNESS_VERSION["pi"],
-                TIERS["pi"],
-                ISO,
-                "pi-installation",
-                "stale",
-            ),
-        )
-    _refuse(world, capsys, "unsupported_writer")
-    assert list(world.destination.iterdir()) == []
-
-
-def test_checkpoint_verification_input_is_pi_specific() -> None:
-    filenames = ["pi_checkpoint.py", "pi.py", "service.py"]
-    assert _input_names(filenames, "pi") == (
-        "checkpoint.py",
-        "pi.py",
-        "pi_checkpoint.py",
-        "private.py",
-        "service.py",
-        "verify/pi.py",
-    )
-    assert all(
-        "pi_checkpoint.py" not in _input_names(filenames, agent)
-        for agent in ("codex", "claude-code", "droid", "opencode")
-    )
-
-
-def test_refuses_symlink_destination_store(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_refuses_a_symlinked_session_store(world: World, refuse: Call) -> None:
     unrelated = world.root / "unrelated"
     unrelated.mkdir()
     (world.destination / "sessions").symlink_to(unrelated, target_is_directory=True)
-    _refuse(world, capsys, "unsafe_path")
+    refuse("unsafe_path")
     assert list(unrelated.iterdir()) == []
 
 
-def test_refuses_source_replacement_during_probe(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"installation": "0" * 64},
+        {"installation": None},
+        {"version": "1.10.0"},
+        {"inputs": "stale"},
+        {"harness_version": 2},
+    ],
+)
+def test_requires_a_passing_check_of_this_installation(
+    world: World, refuse: Call, record: dict[str, Any]
 ) -> None:
-    once = True
-
-    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
-        nonlocal once
-        if once:
-            once = False
-            world.seal(_rows())
-        return RunResult(0, b"1.11.0\n", b"")
-
-    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
-    _refuse(world, capsys, "source_changed")
+    _verify(world, **record)
+    assert "rl doctor --verify-conversion pi" in refuse("unsupported_writer")
     assert list(world.destination.iterdir()) == []
 
 
-def test_refuses_changed_installation(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_requires_a_check_of_the_program_that_pi_runs(world: World, refuse: Call) -> None:
+    world.bundle.write_text("updated in place")
+    refuse("unsupported_writer")
+
+
+def test_reports_a_missing_or_incomplete_pi(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (world.bundle.parents[1] / "core/session-manager.js").unlink()
+    assert "Could not read the Pi installation" in refuse("unsupported_writer")
+    monkeypatch.setattr(pi_checkpoint.shutil, "which", lambda _: None)
+    assert refuse("unsupported_writer") == "Pi is not on PATH"
+
+
+def test_refuses_an_installation_that_changes_during_the_fork(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
-        monkeypatch.setattr(pi_checkpoint, "installation_identity", lambda _: "changed")
+        world.bundle.write_text("updated during the fork")
         return RunResult(0, b"1.11.0\n", b"")
 
     monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
-    _refuse(world, capsys, "writer_changed")
+    refuse("writer_changed")
     assert list(world.destination.iterdir()) == []
 
 
-def test_refuses_root_folder_replaced_during_preparation(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_refuses_a_source_replaced_during_conversion(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    moved = world.root / "replaced-destination"
-    once = True
+    def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
+        world.seal(FIXTURE.read_bytes())
+        return RunResult(0, b"1.11.0\n", b"")
+
+    monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
+    refuse("source_changed")
+    assert list(world.destination.iterdir()) == []
+
+
+def test_refuses_a_root_folder_replaced_during_conversion(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved = world.root / "moved"
 
     def probe(_: pi_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
-        nonlocal once
-        if once:
-            once = False
+        if not moved.exists():
             world.destination.rename(moved)
             world.destination.mkdir()
         return RunResult(0, b"1.11.0\n", b"")
 
     monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", probe)
-    _refuse(world, capsys, "unsafe_path")
-    assert list(world.destination.iterdir()) == []
-    assert list(moved.iterdir()) == []
+    refuse("unsafe_path")
+    assert (list(world.destination.iterdir()), list(moved.iterdir())) == ([], [])
 
 
-@pytest.mark.parametrize("retain_artifacts", [False, True])
-def test_retry_refuses_rolled_back_journal(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    retain_artifacts: bool,
+BEFORE_LINK = [
+    "after:create",
+    "before:prepare:0:intent",
+    "after:prepare:0:intent",
+    "before:prepare:0:action",
+    "before:prepare:0:owner",
+    "after:prepare:0:owner",
+    "after:prepare:0:action",
+    "before:prepare:0:done",
+    "after:prepare:0:done",
+    "before:file:0:intent",
+    "after:file:0:intent",
+    "before:file:0:action",
+]
+AFTER_LINK = [
+    "after:file:0:action",
+    "before:file:0:done",
+    "after:file:0:done",
+    "before:registry:intent",
+    "after:registry:intent",
+    "before:registry:action",
+    "after:registry:action",
+    "before:registry:done",
+    "after:registry:done",
+    "before:complete",
+]
+COMPLETE = ["after:complete", "before:cleanup", "after:cleanup"]
+
+
+def test_every_publication_step_has_an_interruption_test(
+    world: World, fork: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def interrupt(_: ConversionService, name: str, operation: Operation) -> None:
-        if name == "after:create":
-            raise OSError("interrupted before publication")
+    seen: list[str] = []
+    monkeypatch.setattr(ConversionService, "_point", lambda _, name, operation: seen.append(name))
+    fork()
+    assert seen == ["before:create", *BEFORE_LINK, *AFTER_LINK, *COMPLETE]
+
+
+def test_the_leak_search_finds_each_private_file(
+    world: World, fork: Call, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action")
+        refuse("publication_failed")
+    [pending] = world.private()
+    assert world.leaks() == sorted([world.copy(), pending])
+    child = Path(fork()["native_path"])
+    assert world.leaks() == [child]
+    kept = sorted(path.name for path in (world.journal / OPERATION).iterdir())
+    assert kept == ["journal.json", "receipt.json"]
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("label", ["before:create", *BEFORE_LINK, *AFTER_LINK, *COMPLETE])
+def test_a_retry_finishes_an_interrupted_fork(
+    world: World,
+    fork: Call,
+    refuse: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+    error: type[BaseException],
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, label, error)
+        if error is OSError:
+            refuse("publication_failed")
+        else:
+            with pytest.raises(KeyboardInterrupt):
+                main(_argv("fork-checkpoint", world.flags()))
+    visible = world.children()
+    assert len(visible) == (label in [*AFTER_LINK, *COMPLETE])
+    assert world.leaks(*visible, *world.private(), world.copy()) == []
+    result = fork()
+    assert result["status"] == ("created" if label == "before:create" else "already_created")
+    [child] = world.children()
+    assert visible in ([], [child])
+    assert result["native_path"] == str(child)
+    unproven = 1 if label == "before:prepare:0:owner" else 0
+    assert [path.stat().st_size for path in world.private()] == [0] * unproven
+    assert world.leaks() == [child]
+
+
+@pytest.mark.parametrize(
+    "interrupted",
+    [["receipt.json"], ["journal.json"], ["artifacts.json"], ["artifacts.json", "receipt.json"]],
+)
+def test_a_crash_while_writing_the_journal_converts_again(
+    world: World,
+    fork: Call,
+    refuse: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupted: list[str],
+) -> None:
+    write = operations.atomic_write_bytes
+
+    def before(name: str) -> Callable[..., None]:
+        def interrupt(path: Path, data: bytes, **options: Any) -> None:
+            if path.name == name:
+                raise OSError("interrupted")
+            write(path, data, **options)
+
+        return interrupt
+
+    for name in interrupted:
+        with monkeypatch.context() as patch:
+            patch.setattr(operations, "atomic_write_bytes", before(name))
+            refuse("publication_failed")
+    assert world.leaks() == []
+    result = fork()
+    assert result["status"] == "created"
+    assert fork() == {**result, "status": "already_created"}
+    assert len(world.children()) == 1
+
+
+def test_errors_never_store_their_message(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:registry:action", ValueError)
+        assert "ValueError at " in refuse("publication_failed")
+    assert OperationStore(world.journal).load(OPERATION).last_error == "ValueError"
+
+
+def test_a_replaced_private_file_is_neither_published_nor_deleted(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action")
+        refuse("publication_failed")
+    [pending] = world.private()
+    data = pending.read_bytes()
+    pending.rename(world.root / "displaced")
+    pending.write_bytes(data)
+    refuse("operation_conflict")
+    assert (world.children(), pending.read_bytes()) == ([], data)
+
+
+def test_an_undeletable_copy_is_reported_and_deleted_later(
+    world: World, fork: Call, refuse: Call, discard: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unlink = Path.unlink
+
+    def deny(path: Path, *, missing_ok: bool = False) -> None:
+        if path.name == "artifacts.json":
+            raise PermissionError(13, "Permission denied", str(path))
+        unlink(path, missing_ok=missing_ok)
 
     with monkeypatch.context() as patch:
-        patch.setattr(ConversionService, "_point", interrupt)
-        _refuse(world, capsys, "publication_failed")
-    registry = world.destination / ".ringleader-checkpoints" / "registry.json"
-    rollback_args = [
-        "data",
-        "transaction",
-        "rollback",
-        OPERATION,
-        "--operations",
-        str(world.journal),
-        "--registry",
-        str(registry),
-    ]
-    if retain_artifacts:
-        with monkeypatch.context() as patch:
-            patch.setattr(OperationStore, "discard_artifacts", lambda *_: None)
-            assert main(rollback_args) == 0
-    else:
-        assert main(rollback_args) == 0
-    capsys.readouterr()
-    assert OperationStore(world.journal).load(OPERATION).state == "rolled_back"
-    _refuse(world, capsys, "operation_conflict")
+        patch.setattr(Path, "unlink", deny)
+        message = refuse("cleanup_failed")
+        [child] = world.children()
+        assert (str(child) in message, "Permission denied" in message) == (True, True)
+        assert discard(exit_code=1)["error"]["code"] == "cleanup_failed"
+    assert world.leaks() == sorted([world.copy(), child])
+    assert discard()["status"] == "already_created"
+    assert world.leaks() == [child]
+    assert fork()["native_path"] == str(child)
+
+
+@pytest.mark.parametrize("change", ["missing", "continued", "replaced"])
+def test_a_changed_child_conflicts_and_is_left_alone(
+    world: World, fork: Call, refuse: Call, change: str
+) -> None:
+    child = Path(fork()["native_path"])
+    data = child.read_bytes()
+    child.rename(world.root / "moved")
+    if change != "missing":
+        child.write_bytes(data + (b"{}\n" if change == "continued" else b""))
+    before = child.read_bytes() if child.exists() else None
+    refuse("operation_conflict")
+    assert (child.read_bytes() if child.exists() else None) == before
+
+
+def test_a_damaged_copy_stops_recovery(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action")
+        refuse("publication_failed")
+    world.copy().write_bytes(world.copy().read_bytes() + b"SRC_")
+    refuse("publication_failed")
+    world.copy().unlink()
+    refuse("operation_conflict")
+    assert world.children() == []
+
+
+def test_concurrent_retries_publish_one_child(world: World) -> None:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(pi_checkpoint.fork_checkpoint, [world.request()] * 4))
+    assert sorted(result.status for result in results) == ["already_created"] * 3 + ["created"]
+    [child] = world.children()
+    assert {result.native_path for result in results} == {str(child)}
+    assert world.leaks() == [child]
+
+
+def _fork_the_former_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The writer before the private journal: an ordinary operation that keeps its copy."""
+
+    def project(*args: Any) -> Any:
+        return SimpleNamespace(**vars(pi_checkpoint._project(*args)))
+
+    monkeypatch.setattr(pi_checkpoint, "HARNESS", replace(pi_checkpoint.HARNESS, project=project))
+
+
+@pytest.mark.parametrize(
+    ("label", "stand"),
+    [
+        *((label, "before it published session {session}") for label in BEFORE_LINK[:9]),
+        *(
+            (label, "session {session} may already exist")
+            for label in [*BEFORE_LINK[10:], *AFTER_LINK]
+        ),
+        ("after:complete", "it published session {session}"),
+    ],
+)
+def test_an_operation_of_the_former_writer_is_refused_with_its_stand(
+    world: World,
+    refuse: Call,
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+    stand: str,
+) -> None:
+    with monkeypatch.context() as patch:
+        _fork_the_former_way(patch)
+        _crash_at(patch, label, KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(_argv("fork-checkpoint", world.flags()))
+    assert not (world.journal / OPERATION / "receipt.json").exists()
+    children = world.children()
+    session = OperationStore(world.journal).load(OPERATION).target.native_id
+    files = {path: path.read_bytes() for path in world.leaks()}
+    message = refuse("operation_conflict")
+    assert stand.format(session=session) in message
+    assert "new operation ID" in message
+    assert (str(world.copy().parent) in message) == ("before it published" in stand)
+    error = discard(exit_code=1)["error"]
+    assert (error["code"], stand.format(session=session) in error["message"]) == (
+        "operation_conflict",
+        True,
+    )
+    assert world.children() == children
+    assert {path: path.read_bytes() for path in world.leaks()} == files
+
+
+def test_an_unreadable_operation_of_the_former_writer_may_have_a_session(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        _fork_the_former_way(patch)
+        _crash_at(patch, "after:create", KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(_argv("fork-checkpoint", world.flags()))
+    (world.journal / OPERATION / "journal.json").write_text("{SRC_")
+    assert "its session may already exist" in refuse("operation_conflict")
+    assert world.children() == []
+
+
+def test_discard_blocks_an_id_that_never_ran(world: World, refuse: Call, discard: Call) -> None:
+    world.journal.mkdir()
+    expected = {
+        "operation_id": OPERATION,
+        "session_id": None,
+        "native_path": None,
+        "unverified_files": [],
+    }
+    assert discard() == {"status": "discarded", **expected}
+    assert discard() == {"status": "already_discarded", **expected}
+    refuse("operation_discarded")
     assert list(world.destination.iterdir()) == []
+
+
+@pytest.mark.parametrize("label", [*BEFORE_LINK, *AFTER_LINK])
+def test_discard_deletes_the_copy_of_an_interrupted_fork(
+    world: World, refuse: Call, discard: Call, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, label, KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(_argv("fork-checkpoint", world.flags()))
+    assert world.copy() in world.leaks()
+    unproven = [str(path) for path in world.private()] if label == "before:prepare:0:owner" else []
+    children = world.children()
+    result = discard()
+    assert result == {
+        "status": "discarded",
+        "operation_id": OPERATION,
+        "session_id": records(children[0].read_bytes())[0]["id"] if children else None,
+        "native_path": str(children[0]) if children else None,
+        "unverified_files": unproven,
+    }
+    assert [path.stat().st_size for path in world.private()] == [0 for _ in unproven]
+    assert (world.children(), world.leaks()) == (children, children)
+    assert discard() == {**result, "status": "already_discarded"}
+    refuse("operation_discarded")
+    assert world.children() == children
+    assert len(unfinished_rows(_service(world))) == len(unproven)
+
+
+@pytest.mark.parametrize("label", COMPLETE)
+def test_discard_of_a_published_fork_only_deletes_its_copy(
+    world: World,
+    fork: Call,
+    refuse: Call,
+    discard: Call,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, label)
+        refuse("publication_failed")
+    [child] = world.children()
+    assert (world.copy() in world.leaks()) == (label != "after:cleanup")
+    assert discard()["status"] == "already_created"
+    assert world.leaks() == [child]
+    assert fork()["native_path"] == str(child)
+
+
+@pytest.mark.parametrize("stage", ["copy", "publisher"])
+def test_an_interrupted_discard_already_blocks_the_id_and_can_be_repeated(
+    world: World, refuse: Call, discard: Call, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action")
+        refuse("publication_failed")
+    [pending] = world.private()
+
+    def fail(*_: Any) -> None:
+        raise OSError("SRC_interrupted")
+
+    with monkeypatch.context() as patch:
+        if stage == "copy":
+            patch.setattr(OperationStore, "delete_copy", fail)
+        else:
+            patch.setattr(private, "_discard_publishers", fail)
+        assert discard(exit_code=1)["error"]["code"] == "discard_failed"
+    assert world.leaks() == ([world.copy(), pending] if stage == "copy" else [pending])
+    refuse("operation_discarded")
+    assert discard()["status"] == "already_discarded"
+    assert (world.leaks(), unfinished_rows(_service(world))) == ([], [])
+
+
+def test_the_fork_check_depends_on_its_own_files() -> None:
+    names = ["pi_history.py", "pi_checkpoint.py", "pi.py", "service.py", "verify/pi_fork.py"]
+    assert _input_names(names, "pi") == (
+        "checkpoint.py",
+        "pi.py",
+        "pi_checkpoint.py",
+        "pi_history.py",
+        "private.py",
+        "service.py",
+        "verify/pi.py",
+        "verify/pi_fork.py",
+    )
+    assert _input_names(names, "codex") == _input_names(["service.py"], "codex")

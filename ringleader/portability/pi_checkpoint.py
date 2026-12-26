@@ -3,13 +3,15 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import native
+from . import native, pi_history
 from .capabilities import (
     Adapter,
     Compatibility,
@@ -19,44 +21,28 @@ from .capabilities import (
     TargetRequest,
 )
 from .checkpoint import (
-    SELECTOR_ID,
     CheckpointHarness,
     CheckpointRefusal,
     CheckpointRequest,
     CheckpointResult,
-    Projection,
+    PrivateProjection,
+    hiding_content,
     publish_checkpoint,
 )
+from .compare import flattened
 from .launch import ProbeRunner
-from .model import Conversation, Identity, PreservationError
-from .pi import PROFILE, SESSION_VERSION, PiAdapter, read
+from .model import Checkpoint, Conversation, Identity, PreservationError
+from .operations import ContextCount, digest, encode
+from .pi import PROFILE, PiAdapter, read_rows
 from .snapshot import SourceSnapshot
 from .verification import TIERS, VerificationRecord, load_verified
-from .verify.common import VerificationFailed
-from .verify.pi import installation_identity
 from .verify.wrapper import with_wrapper_hint
 
-TARGET_VERSION = "1.11.0"
-MAX_TIMESTAMP_MS = 253_402_300_799_999
-ENTRY_ID = re.compile(r"[0-9a-f]{8}")
-
-ENTRY_FIELDS = {"type", "id", "parentId", "timestamp"}
-USER_FIELDS = {"role", "content", "timestamp"}
-ASSISTANT_FIELDS = USER_FIELDS | {
-    "api",
-    "provider",
-    "model",
-    "usage",
-    "stopReason",
-    "responseId",
-    "rawStopReason",
-    "durationMs",
-    "thinkingLevel",
-}
-SETUP_FIELDS = {
-    "model_change": {"provider", "modelId"},
-    "thinking_level_change": {"thinkingLevel"},
-}
+AGENT = "pi"
+MAX_BYTES = 128 * 1024 * 1024
+UNSUPPORTED = "Expected a complete Pi session that this version can convert"
+UNRECOGNIZED = "unrecognized"
+KIND = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -67,192 +53,233 @@ class AssistantOrigin:
 
 
 @dataclass(frozen=True)
-class CheckpointProjection(Projection):
-    assistant_origins: tuple[AssistantOrigin, ...]
+class CustomKind:
+    name: str
+    shown: bool
 
 
-def _unsupported() -> CheckpointRefusal:
-    return HARNESS.refuse_history()
+@dataclass(frozen=True)
+class PiProjection(PrivateProjection):
+    origins: dict[str, AssistantOrigin]
+    customs: dict[str, CustomKind]
 
 
-def _text(message: dict[str, Any]) -> bool:
-    content = message.get("content")
-    if message.get("role") == "user" and isinstance(content, str):
-        return bool(content)
-    return (
-        isinstance(content, list)
-        and bool(content)
-        and all(
-            isinstance(block, dict)
-            and set(block) == {"type", "text"}
-            and block["type"] == "text"
-            and isinstance(block["text"], str)
-            for block in content
-        )
+def _refuse_unfinished(problem: str) -> CheckpointRefusal:
+    return CheckpointRefusal(
+        "unfinished_turn",
+        f"The copy must end with the last row of a completed turn: {problem}",
     )
 
 
-def _initial_system(message: dict[str, Any]) -> bool:
-    sections = message.get("sections")
-    return (
-        set(message) == USER_FIELDS | {"sections"}
-        and message.get("content") == ""
-        and type(message.get("timestamp")) is int
-        and isinstance(sections, dict)
-        and {"preamble", "cwd"} <= set(sections)
-        and all(
-            re.fullmatch(r"[a-z][a-z0-9_-]*", key) and isinstance(value, str)
-            for key, value in sections.items()
+def _origins(path: list[dict[str, Any]]) -> dict[str, AssistantOrigin]:
+    return {
+        row["id"]: AssistantOrigin(
+            *(native.string(message.get(field), field) for field in ("api", "provider", "model"))
         )
-    )
+        for row in path
+        if (message := pi_history.message_of(row)) is not None
+        and message.get("role") == "assistant"
+        and message.get("stopReason") not in pi_history.FAILED
+    }
 
 
-def _assistant_origin(message: dict[str, Any]) -> AssistantOrigin:
-    api, provider, model = (message.get(field) for field in ("api", "provider", "model"))
-    if not (
-        isinstance(api, str)
-        and SELECTOR_ID.fullmatch(api)
-        and isinstance(provider, str)
-        and SELECTOR_ID.fullmatch(provider)
-        and isinstance(model, str)
-        and SELECTOR_ID.fullmatch(model)
-    ):
-        raise _unsupported()
-    return AssistantOrigin(api, provider, model)
+def _customs(path: list[dict[str, Any]]) -> dict[str, CustomKind]:
+    return {
+        row["id"]: CustomKind(name, pi_history.is_shown(row))
+        for row in path
+        if (name := pi_history.custom_type(row)) is not None
+    }
 
 
-def _entry_time(value: object) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        return datetime.fromisoformat(value).tzinfo is not None
-    except ValueError:
-        return False
-
-
-def _snapshot(request: CheckpointRequest, data: bytes, identity: Identity) -> CheckpointProjection:
-    if not data.endswith(b"\n"):
-        raise _unsupported()
-    rows = native.records(data)
-    header = rows[0]
-    if header.get("id") != identity.native_id:
-        raise CheckpointRefusal(
-            "source_identity_mismatch", "Checkpoint header does not match the supplied source ID"
-        )
-    if (
-        set(header) != {"type", "version", "id", "timestamp", "cwd"}
-        or header["type"] != "session"
-        or type(header["version"]) is not int
-        or header["version"] != SESSION_VERSION
-        or not _entry_time(header["timestamp"])
-        or not isinstance(header["cwd"], str)
-        or not Path(header["cwd"]).is_absolute()
-    ):
-        raise _unsupported()
-    parent = None
-    seen: set[str] = set()
-    messages: list[dict[str, Any]] = []
-    omitted: list[str] = []
-    assistant_origins: list[AssistantOrigin] = []
-    role = "user"
-    for row in rows[1:]:
-        entry_id = row.get("id")
-        if (
-            not isinstance(entry_id, str)
-            or not ENTRY_ID.fullmatch(entry_id)
-            or entry_id in seen
-            or "parentId" not in row
-            or row["parentId"] != parent
-            or not _entry_time(row.get("timestamp"))
-        ):
-            raise _unsupported()
-        seen.add(entry_id)
-        parent = entry_id
-        kind = row.get("type")
-        if isinstance(kind, str) and kind in SETUP_FIELDS and not messages:
-            fields = SETUP_FIELDS[kind]
-            if (
-                kind in omitted
-                or "system" in omitted
-                or set(row) != ENTRY_FIELDS | fields
-                or not all(isinstance(row[k], str) for k in fields)
-            ):
-                raise _unsupported()
-            omitted.append(kind)
-            continue
-        message = row.get("message")
-        if (
-            kind != "message"
-            or set(row) != ENTRY_FIELDS | {"message"}
-            or not isinstance(message, dict)
-        ):
-            raise _unsupported()
-        if message.get("role") == "system":
-            if messages or tuple(omitted) != tuple(SETUP_FIELDS) or not _initial_system(message):
-                raise _unsupported()
-            omitted.append("system")
-            continue
-        fields = USER_FIELDS if role == "user" else ASSISTANT_FIELDS
-        if (
-            message.get("role") != role
-            or not USER_FIELDS <= set(message) <= fields
-            or type(message["timestamp"]) is not int
-            or not 0 <= message["timestamp"] <= MAX_TIMESTAMP_MS
-            or not _text(message)
-            or (role == "assistant" and message.get("stopReason") != "stop")
-        ):
-            raise _unsupported()
-        if role == "assistant":
-            assistant_origins.append(_assistant_origin(message))
-        messages.append(row)
-        role = "assistant" if role == "user" else "user"
-    if not messages or role != "user":
-        raise _unsupported()
-    linear = [
-        header,
-        *[
-            dict(row, parentId=messages[i - 1]["id"] if i else None)
-            for i, row in enumerate(messages)
-        ],
+def _hidden(conversation: Conversation, customs: dict[str, CustomKind]) -> tuple[ContextCount, ...]:
+    names = [
+        custom.name if KIND.fullmatch(custom.name) else UNRECOGNIZED
+        for message in conversation.context
+        if (custom := customs.get(message.id)) is not None and not custom.shown
     ]
-    conversation = read(native.jsonl(linear), identity)
-    snapshot = SourceSnapshot(
-        conversation,
-        (),
-        PROFILE.name,
-        (
-            ("detached-pi-checkpoint", str(request.source_home)),
-            ("checkpoint-file", request.source_file),
-            ("checkpoint-sha256", request.source_sha256),
-        ),
+    return tuple(
+        ContextCount(f"custom_message:{name}", count)
+        for name, count in sorted(Counter(names).items())
     )
-    return CheckpointProjection(snapshot, tuple(omitted), tuple(assistant_origins))
+
+
+def _expressible(checkpoint: Checkpoint, positions: dict[str, int]) -> bool:
+    retained = [positions[key] for key in checkpoint.retained_message_ids]
+    end = positions[checkpoint.after_message_id] + 1
+    return (
+        checkpoint.retained_context is None
+        and checkpoint.following_context is None
+        and retained == list(range(end - len(retained), end))
+    )
+
+
+def _expressed(conversation: Conversation) -> Conversation:
+    """The conversation with only checkpoints that a Pi file can hold; Pi reads the last one only."""
+    if not conversation.checkpoints:
+        return conversation
+    positions = {message.id: index for index, message in enumerate(conversation.history)}
+    *older, latest = conversation.checkpoints
+    if not _expressible(latest, positions):
+        return flattened(conversation)
+    kept = tuple(item for item in older if _expressible(item, positions))
+    return replace(conversation, checkpoints=(*kept, latest))
+
+
+def _reduced(before: Conversation, after: Conversation) -> Iterator[str]:
+    if len(after.checkpoints) < len(before.checkpoints):
+        yield "superseded_summaries"
+    if before.checkpoints and not after.checkpoints:
+        yield "summarized_history"
+
+
+def _project(request: CheckpointRequest, data: bytes, identity: Identity) -> PiProjection:
+    with hiding_content("unsupported_history", UNSUPPORTED):
+        rows = native.records(data)
+        header = rows[0]
+        if header.get("type") == "session" and header.get("id") != identity.native_id:
+            raise CheckpointRefusal(
+                "source_identity_mismatch", "The copy does not belong to the supplied session UUID"
+            )
+        if not data.endswith(b"\n"):
+            raise _refuse_unfinished("its last row is cut off")
+        if len(rows) == 1:
+            raise _refuse_unfinished("it holds no answer")
+        path = native.chain(rows[1:], "id", "parentId", None)
+        problem = pi_history.unfinished(path)
+        if problem is not None:
+            raise _refuse_unfinished(problem)
+        start = {key: value for key, value in header.items() if key != "ringleaderSession"}
+        original = read_rows([start, *pi_history.readable(path)], identity)
+        conversation = _expressed(original)
+        customs = _customs(path)
+        omitted = {
+            "system_prompt",
+            *pi_history.omitted(header, rows[1:], path),
+            *_reduced(original, conversation),
+        }
+        return PiProjection(
+            SourceSnapshot(conversation, (), PROFILE.name),
+            tuple(sorted(omitted)),
+            _hidden(conversation, customs),
+            _origins(path),
+            customs,
+        )
+
+
+def session_module(executable: str) -> Path:
+    path = Path(executable).resolve()
+    package_name = "@earendil-works/pi-coding-agent"
+    candidates = (
+        *(parent for parent in path.parents if parent.as_posix().endswith(f"/{package_name}")),
+        path.parent.parent / "node_modules" / package_name,
+        path.parent.parent / package_name,
+    )
+    for package in candidates:
+        module = package / "dist/core/session-manager.js"
+        if module.is_file():
+            return module.resolve()
+    raise PreservationError(f"No Pi session-manager module beside {executable}")
+
+
+def installation_files(executable: str) -> tuple[Path, ...]:
+    module = session_module(executable)
+    package = module.parents[2]
+    return (
+        Path(executable),
+        module,
+        package / "package.json",
+        module.with_name("messages.js"),
+        *sorted((package / "dist/bundle").rglob("*.js")),
+    )
+
+
+def installation_identity(executable: str) -> str:
+    files = installation_files(executable)
+    return digest(encode(tuple(digest(path.read_bytes()) for path in files)))
+
+
+@dataclass(frozen=True)
+class Installation:
+    executable: str
+    identity: str
+    seal: tuple[tuple[int, ...], ...]
+
+
+def _installed(executable: str | None = None) -> str | None:
+    found = executable or shutil.which("pi")
+    return str(Path(found).resolve()) if found else None
+
+
+def _seal(executable: str) -> tuple[tuple[int, ...], ...]:
+    return tuple(
+        (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        for path in installation_files(executable)
+        for info in (path.stat(),)
+    )
+
+
+def installation(named: str | None = None) -> Installation | None:
+    executable = _installed(named)
+    if executable is None:
+        return None
+    seal = _seal(executable)
+    return Installation(executable, installation_identity(executable), seal)
+
+
+def _displayed(row: dict[str, Any], shown: bool) -> dict[str, Any]:
+    annotations = row["ringleader"]
+    provenance = annotations["provenance"]
+    prefix, _, _ = provenance["evidence"].rpartition(";")
+    evidence = f"{prefix};display={shown}"
+    return {
+        **row,
+        "display": shown,
+        "ringleader": {**annotations, "provenance": {**provenance, "evidence": evidence}},
+    }
+
+
+def _published_row(row: dict[str, Any], projection: PiProjection) -> dict[str, Any]:
+    if row["type"] != "message":
+        return row
+    message = {**row["message"], "timestamp": round(row["message"]["timestamp"])}
+    key = row["ringleader"]["provenance"]["locator"]
+    if message["role"] == "assistant":
+        origin = projection.origins[key]
+        message |= {"api": origin.api, "provider": origin.provider, "model": origin.model}
+    custom = projection.customs.get(key)
+    if custom is None:
+        return {**row, "message": message}
+    entry = {name: value for name, value in row.items() if name != "message"}
+    entry |= {
+        "type": "custom_message",
+        "customType": custom.name,
+        "content": message["content"],
+    }
+    return _displayed(entry, custom.shown)
 
 
 class CheckpointWriter(PiAdapter):
     def __init__(
         self,
-        executable: str,
+        installed: Installation,
         records: tuple[VerificationRecord, ...],
         request: CheckpointRequest,
-        projection: CheckpointProjection,
+        projection: PiProjection,
+        named: str | None = None,
     ) -> None:
-        super().__init__(executable, records)
-        self.installations = frozenset(record.schema_identity for record in records)
+        super().__init__(installed.executable, records)
+        self.installed = installed
+        self.named = named
         self.provider = request.destination_provider
         self.model = request.destination_model
-        self.origins = projection.assistant_origins
+        self.projection = projection
 
     def stage(self, conversation: Conversation, request: TargetRequest) -> NativeStage:
         stage = super().stage(conversation, request)
+        if any(item.kind == "flattened-checkpoint" for item in stage.normalizations or ()):
+            raise PreservationError("Pi staged fork reduced its history without naming it")
         (transcript,) = stage.files
-        rows = native.records(transcript.data)
-        messages = [row["message"] for row in rows if row["type"] == "message"]
-        for message in messages:
-            message["timestamp"] = round(message["timestamp"])
-        assistants = [message for message in messages if message["role"] == "assistant"]
-        for message, origin in zip(assistants, self.origins, strict=True):
-            message.update(asdict(origin))
+        rows = [_published_row(row, self.projection) for row in native.records(transcript.data)]
         rows[0]["ringleaderCheckpoint"] = {"importedUsage": "synthetic-zero"}
         selection_id = uuid4().hex[:8]
         if any(row["id"] == selection_id for row in rows):
@@ -269,90 +296,108 @@ class CheckpointWriter(PiAdapter):
         )
         return replace(stage, files=(replace(transcript, data=native.jsonl(rows)),))
 
+    def read_stage(self, stage: NativeStage) -> Conversation:
+        (transcript,) = stage.files
+        rows = [
+            _displayed(row, True) if row["type"] == "custom_message" else row
+            for row in native.records(transcript.data)
+        ]
+        return read_rows(rows, stage.identity)
+
+    def _require_unchanged(self) -> None:
+        installed = self.installed
+        if (
+            _installed(self.named) != installed.executable
+            or _seal(installed.executable) != installed.seal
+        ):
+            raise CheckpointRefusal(
+                "writer_changed",
+                with_wrapper_hint("The Pi installation changed", AGENT, installed.executable),
+            )
+
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         try:
-            initial = installation_identity(self.executable)
-            if initial not in self.installations:
-                raise CheckpointRefusal(
-                    "unsupported_writer",
-                    with_wrapper_hint(
-                        "This Pi installation does not match the offline verification",
-                        "pi",
-                        self.executable,
-                    ),
-                )
+            self._require_unchanged()
             result = super().inspect_target(roots, runner)
-            if result.runtime_version != TARGET_VERSION or not result.supported:
-                raise CheckpointRefusal(
-                    "unsupported_writer",
-                    with_wrapper_hint(
-                        "Requires an offline-verified Pi 1.11.0 writer", "pi", self.executable
-                    ),
-                )
-            if installation_identity(self.executable) != initial:
-                raise CheckpointRefusal(
-                    "writer_changed",
-                    with_wrapper_hint(
-                        "Pi installation changed during verification", "pi", self.executable
-                    ),
-                )
-        except (OSError, subprocess.SubprocessError, VerificationFailed) as exc:
+            self._require_unchanged()
+        except CheckpointRefusal:
+            raise
+        except (OSError, subprocess.SubprocessError, PreservationError):
             raise CheckpointRefusal(
                 "unsupported_writer",
                 with_wrapper_hint(
-                    "Could not verify the installed Pi writer", "pi", self.executable
+                    "Could not check the installed Pi", AGENT, self.installed.executable
                 ),
-            ) from exc
+            ) from None
+        if not result.supported or result.runtime_version not in self.verified:
+            raise _unverified(self.installed.executable)
         return replace(
             result,
             target_configuration=(
-                ("executable", self.executable),
-                ("installation", initial),
+                ("executable", self.installed.executable),
+                ("installation", self.installed.identity),
                 ("destination_provider", self.provider),
                 ("destination_model", self.model),
             ),
         )
 
 
-def _writer(request: CheckpointRequest, projection: CheckpointProjection) -> CheckpointWriter:
+def _unverified(executable: str | None = None) -> CheckpointRefusal:
+    return CheckpointRefusal(
+        "unsupported_writer",
+        with_wrapper_hint(
+            "The installed Pi has no passing fork check. Run "
+            "rl doctor --verify-conversion pi --verified PATH, and again after every Pi update",
+            AGENT,
+            executable,
+        ),
+    )
+
+
+def _adapter(
+    request: CheckpointRequest, projection: PiProjection, *, executable: str | None = None
+) -> Adapter:
     try:
+        installed = installation(executable)
         records = tuple(
             item
             for item in load_verified(request.verified)
-            if item.agent == "pi" and item.version == TARGET_VERSION and item.tier == TIERS["pi"]
+            if installed is not None
+            and (item.agent, item.tier) == (AGENT, TIERS[AGENT])
+            and item.installation == installed.identity
         )
-    except PreservationError as exc:
-        raise CheckpointRefusal("unsupported_writer", "Invalid Pi verification record") from exc
-    executable = shutil.which("pi")
-    if not records or not executable:
+    except (OSError, PreservationError):
         raise CheckpointRefusal(
             "unsupported_writer",
             with_wrapper_hint(
-                "Run rl doctor --verify-conversion pi --verified PATH with Pi 1.11.0 on PATH",
-                "pi",
-                executable,
+                "Could not read the Pi installation or its verification",
+                AGENT,
+                executable or shutil.which("pi"),
             ),
-        )
-    return CheckpointWriter(str(Path(executable).resolve()), records, request, projection)
-
-
-def _adapter(request: CheckpointRequest, projection: CheckpointProjection) -> Adapter:
-    writer = _writer(request, projection)
-    return Adapter("pi", writer, writer)
+        ) from None
+    if installed is None:
+        raise CheckpointRefusal("unsupported_writer", "Pi is not on PATH")
+    if not records:
+        raise _unverified(installed.executable)
+    writer = CheckpointWriter(installed, records, request, projection, executable)
+    return Adapter(AGENT, writer, writer)
 
 
 HARNESS = CheckpointHarness(
-    "pi",
+    AGENT,
     "Pi",
     frozenset({".pi", "sessions"}),
     ("sessions",),
-    "Expected one Pi v3 branch of completed user/assistant text turns",
-    _snapshot,
+    UNSUPPORTED,
+    _project,
     _adapter,
+    max_bytes=MAX_BYTES,
+    source_mode=0o400,
 )
 
 
-def fork_checkpoint(request: CheckpointRequest) -> CheckpointResult:
-    if request.source_agent != "pi":
+def fork_checkpoint(request: CheckpointRequest, executable: str | None = None) -> CheckpointResult:
+    if request.source_agent != AGENT:
         raise CheckpointRefusal("unsupported_harness", "Only Pi is supported")
-    return publish_checkpoint(request, HARNESS, ProbeRunner())
+    harness = replace(HARNESS, adapter=partial(_adapter, executable=executable))
+    return publish_checkpoint(request, harness, ProbeRunner())

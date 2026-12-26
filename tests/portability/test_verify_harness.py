@@ -313,3 +313,71 @@ def test_the_claude_fork_check_detects_what_a_wrong_fork_would_send():
     ):
         with pytest.raises(VerificationFailed):
             fork._require_history(*wrong)
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_a_failed_pi_fork_check_withholds_only_forking(tmp_path, monkeypatch, passes):
+    from ringleader.portability.verify import pi
+
+    monkeypatch.setattr(pi.shutil, "which", lambda _: "/usr/bin/node")
+    monkeypatch.setattr(pi, "installation_identity", lambda _: "identity")
+    monkeypatch.setattr(pi, "source_conversation", lambda _: None)
+    monkeypatch.setattr(pi, "native_case", lambda *_: None)
+    replies = {"--version": "1.11.0", "--help": "--session"}
+    monkeypatch.setattr(pi, "run_native", lambda argv, *_: replies[argv[-1]])
+
+    def check(*_):
+        if not passes:
+            raise VerificationFailed("no notice")
+
+    monkeypatch.setattr(pi, "verify_checkpoint_fork", check)
+    result = pi.run("pi", tmp_path / "work")
+    assert (result.schema_identity, result.installation, result.warning) == (
+        ("identity", "identity", None)
+        if passes
+        else (
+            "identity",
+            None,
+            "fork-checkpoint stays refused, its check did not pass: no notice",
+        )
+    )
+
+
+def _pi_request(fork, *texts, **changes):
+    system = {"role": "developer", "content": fork.CHILD_NOTICES[0]}
+    call = {"type": "function_call", "call_id": "call_1", "name": "read"}
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "text"}
+    said = [{"role": "user", "content": text} for text in texts]
+    return {"model": fork.MODEL, "input": [system, call, output, *said], **changes}
+
+
+def test_the_pi_fork_check_detects_what_a_wrong_fork_would_send(monkeypatch):
+    from types import SimpleNamespace
+
+    from ringleader.portability.verify import pi_fork as fork
+
+    texts = (*fork.CARRIED, fork.CHILD_QUESTION)
+    right = _pi_request(fork, *texts)
+    checked = SimpleNamespace(
+        request=SimpleNamespace(destination_model=fork.MODEL), unforked=lambda: right
+    )
+    fork._require_history(checked, right, fork.CARRIED)
+    system, call, output, *said = right["input"]
+    wrong = {
+        "the fork starts with its recorded model": {**right, "model": fork.OTHER_MODEL},
+        "the notice of the first resume": {**right, "input": right["input"][1:]},
+        "converted history reaches the model": _pi_request(fork, *texts[1:]),
+        "the history keeps its order": _pi_request(fork, *reversed(texts)),
+        f"{fork.REASONING} stays out": _pi_request(fork, *texts, fork.REASONING),
+        f"{fork.SOURCE_NOTICE} stays out": _pi_request(fork, *texts, fork.SOURCE_NOTICE),
+        f"{fork.ABANDONED} stays out": _pi_request(fork, *texts, fork.ABANDONED),
+        f"{fork.AFTER_CUT} stays out": _pi_request(fork, *texts, fork.AFTER_CUT),
+        "tool calls do not name the reasoning": {
+            **right,
+            "input": [system, {**call, "id": "fc_1"}, output, *said],
+        },
+        "the fork continues as the source does": _pi_request(fork, *texts, "one more message"),
+    }
+    for problem, body in wrong.items():
+        with pytest.raises(VerificationFailed, match=problem):
+            fork._require_history(checked, body, fork.CARRIED)

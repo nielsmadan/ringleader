@@ -64,6 +64,30 @@ def _load(store: OperationStore, operation_id: str) -> tuple[Operation, Receipt 
         raise OperationConflict("Operation ID has an incomplete journal") from exc
 
 
+def _foreign(store: OperationStore, operation_id: str) -> str:
+    """How an operation without a receipt stands; it cannot be continued on the private path."""
+    start = "Operation ID belongs to another command or an earlier version, which cannot continue"
+    try:
+        operation = store.load(operation_id)
+    except UNREADABLE:
+        return (
+            f"{start}: its journal is unreadable, so its session may already exist. "
+            "Look for it in the destination before you use a new operation ID"
+        )
+    session = operation.target.native_id
+    if operation.state == "complete":
+        return f"{start}: it published session {session}. Use a new operation ID for another one"
+    if any(not step.name.startswith("prepare:") for step in operation.steps):
+        return (
+            f"{start}: it was interrupted and session {session} may already exist. "
+            "Look for it in the destination before you use a new operation ID"
+        )
+    return (
+        f"{start}: it was interrupted before it published session {session}. Use a new operation "
+        f"ID; {store.directory(operation_id)} still holds its copy of the conversation"
+    )
+
+
 def _not_deleted(store: OperationStore, operation_id: str, error: OSError) -> str:
     reason = os.strerror(error.errno) if error.errno else type(error).__name__
     return (
@@ -152,7 +176,7 @@ class PrivateConversionService(ConversionService):
         if self.store.is_discarded(operation_id):
             raise OperationDiscarded("Operation ID was discarded; use a new operation ID")
         if not self.store.is_private(operation_id):
-            raise OperationConflict("Operation ID is already bound to another operation")
+            raise OperationConflict(_foreign(self.store, operation_id))
         operation, receipt = _load(self.store, operation_id)
         if operation.key != requested.key() or operation.registry_path != requested.registry_path:
             raise OperationConflict("Operation ID is already bound to another fork")
@@ -247,7 +271,9 @@ def _record(store: OperationStore, operation_id: str, *, finished: bool) -> None
 def discard(store: OperationStore, operation_id: str) -> Discard | Receipt:
     with store.lock():
         if store.directory(operation_id).exists() and not store.is_private(operation_id):
-            raise OperationConflict("Only a private checkpoint fork can be discarded")
+            raise OperationConflict(
+                f"Only a private checkpoint fork can be discarded. {_foreign(store, operation_id)}"
+            )
         readable, begun = True, None
         try:
             begun = _begun(store, operation_id)

@@ -191,7 +191,8 @@ without hidden notes or synthetic tool results.
 Targets without a hidden form (Pi, Codex, OpenCode) write the hidden notes as
 ordinary messages under their declared `model-view-history` normalization, and Pi
 also flattens the checkpoint; Claude keeps them as `isMeta` rows and Droid as
-`llm_only` ones. Both `firstKeptEntryId` and
+`llm_only` ones. A Pi [checkpoint fork](../tech/session-portability.md#detached-pi-checkpoint-handoff)
+is the exception: it writes `custom_message` rows and keeps the checkpoint. Both `firstKeptEntryId` and
 documented embedded `retainedTail` checkpoints are readable.
 
 `role: "system"` message entries are dropped unconditionally: Pi recomputes its
@@ -229,7 +230,9 @@ multiple results or mixed results/prose within one canonical message, shell
 `bashExecution` messages with either `excludeFromContext` value, assistant
 `errorMessage` payloads, assistant images, pending assistant states, missing or
 unknown assistant stop reasons, interrupted pending tool exchanges, unknown
-roles/blocks, and non-image attachments.
+roles/blocks, and non-image attachments. A checkpoint fork carries `bashExecution`,
+`errorMessage` and a compaction inside a later one's kept range the way Pi sends them; see its
+table of rows.
 
 Pi tool results must follow their calling assistant contiguously. Prose within
 that assistant and several contiguous results are supported; `_validate_replay`
@@ -351,6 +354,17 @@ Measured the same day, on 2.1.355 in print mode, with `--append-system-prompt`: 
 across `/compact` and automatic compaction. With snapshots on, the recorded text is sent until
 a compaction, and the launch in which the compaction happens decides what is recorded next. The
 automatic compaction was triggered by a mock response that reported 990,000 input tokens.
+
+The Pi checkpoint fork case (`verify/pi_fork.py`) drives the installed Pi in RPC mode against a
+loopback OpenAI Responses provider. Pi writes the source: `read` calls, two of them in one turn,
+reasoning, `compact`, an answer on another branch, a shown and a hidden custom message, and a
+later turn that the sealed copy leaves out. A third copy continues that file with rows that are
+hard to provoke: shell commands, a failed tool result with an image, an error turn, a context edit
+and a compaction inside a later one's kept range. For each copy the check resumes the fork and the
+unforked copy with the same question and compares the two requests without reasoning, system
+messages and item IDs, and with tool call IDs numbered by first use, because Pi renames them for
+another model. Measured 2026-12-26 with 1.11.0: all three pairs are equal, and the fork's function
+calls carry no item ID. A retry, a new turn, `compact` in the fork and another resume pass too.
 
 Pi's installed SessionManager lists targets, reads full history and rebuilds
 context through `convertToLlm`. `transformMessages` and the installed Anthropic
@@ -958,8 +972,8 @@ Conversion journals under `conversion/` are never pruned. Each operation keeps i
 the source snapshot, the staged target bytes, and the publication intents, so one converted
 session accumulates three to four full copies of its content on disk, indefinitely. This is a
 known gap, not an oversight: nothing currently calls for it to be bounded, and recovery depends
-on the journal being present until a human or `rl data transaction` acts on it. A Claude Code
-`fork-checkpoint` is the exception: see its
+on the journal being present until a human or `rl data transaction` acts on it. A Claude Code or
+Pi `fork-checkpoint` is the exception: see its
 [private journal](../tech/session-portability.md#private-journal-and-recovery).
 
 ## Final pairwise conversion sweep
