@@ -2,7 +2,7 @@
 
 ## What archiving does
 
-For file-backed Claude Code and Codex sessions, `rl session archive <id>` **moves** the transcript out of the agent's store into
+For file-backed sessions, `rl session archive <id>` **moves** the transcript out of the agent's store into
 `~/.local/share/ringleader/archive/`. Because Claude Code builds its resume picker by scanning
 the project directory, a moved file is genuinely invisible to `claude --resume` — treat
 archiving as ending the thread.
@@ -10,6 +10,11 @@ archiving as ending the thread.
 Archiving deletes nothing by itself. `rl session unarchive <id>` moves it back and drops the tombstone until a retention cutoff below passes.
 
 If `rl` is killed (for example by `SIGKILL` or power loss) after moving a transcript into the default archive directory (`~/.local/share/ringleader/archive/`) and before saving `registry.json`, the next scan checks the archive for any missing thread by filename and records it under `archived` instead of marking it deleted. `rl session unarchive <id>` does the same lookup before the next scan, refuses if a file already exists at the original path or multiple archive matches exist, and points to the hand-restore steps below if an earlier scan already marked the session deleted. Excluded sessions are left alone without being opened.
+
+Unarchive leaves companions that are still in the live store where they are. If the agent
+recreated the transcript, close the session and move the recreated transcript aside before
+retrying. `rl prune --delete` removes a recreated transcript only after finding the recorded
+archived transcript and verifying a byte-for-byte archive copy of each live companion file.
 
 OpenCode and Devin CLI sessions are rows rather than files. Ringleader opens those databases
 read-only, so archive, unarchive, delete, prune, finish, complete and sweep explicitly decline
@@ -127,14 +132,10 @@ registry record is gone — here is the full procedure. `<slug>` is the encoded-
    `tool-results/` data. Check the live side doesn't already hold either name first —
    `rl session archive` aborts on that collision, and the reverse move deserves the same care.
 
-2. **Delete the session's entry from `archived` in `registry.json`. Not optional.**
+2. **Delete the session's entry from `archived` in `registry.json`.**
 
-   A scan skips any session that still carries an `archived` record — that is what stops an
-   agent from undoing an archive by recreating its transcript. Leave the record in place and
-   `rl session refresh` never mentions the restored session at all: absent from `pending`,
-   uncounted in `total`, never re-registered. `rl prune` will then list the file you just moved
-   back as a resurrected stub, and `rl prune --delete` will unlink it — and since restoring
-   *moved* the transcript out of `archive/`, that is the only copy.
+   Refresh skips sessions that still carry an `archived` record. Removing it allows the
+   next scan to register the restored session.
 
 3. **Re-scan** — `rl overview`, or any command run without `--no-scan`.
 
@@ -144,14 +145,20 @@ registry record is gone — here is the full procedure. `<slug>` is the encoded-
 
 Then `cd <project> && claude --resume`.
 
-### The registry record does not come back
+The manual procedure discards the saved thread metadata. Run triage again to restore the
+session's classification.
 
-Archiving pops the thread record, so a restored session returns as a **brand-new unclassified,
-unnamed thread**. Its name, `whatItIs`, decision, tags, `harvestPath` and reviewed/classified
-markers are gone. Re-run the `triage` or `cleanup` skill to rebuild them.
+## Restoring after an interrupted unarchive
 
-Both `archive/` and `registry.json` live under `~/.local/share/ringleader/`, outside the repo,
-so none of this touches tracked files.
+If unarchive is killed after moving the transcript back, its companions may still be in the
+archive. Prune and retention keep the split session and leave its archived record in place.
+
+1. Close the session. Find its `originalPath` and `archivePath` in the `archived` entry
+   in `registry.json` under `~/.local/share/ringleader/` or `$XDG_DATA_HOME/ringleader/`.
+2. Pause scheduled cleanup and back up the transcript. Check that the transcript is at
+   the original path and the archive path is vacant. Move the transcript to the archive path.
+3. Run `rl session unarchive <id>` again. It puts the transcript and any remaining
+   companions back in the agent's store and clears the archived record. Resume scheduled cleanup.
 
 ## Pruning live sessions
 

@@ -14,13 +14,16 @@ from .. import exclusions, scanner
 from ..agents import source_of
 from ..archive_paths import (
     archive_file,
+    claimed_archive_paths,
+    interrupted_restore_reason,
     lifecycle_thread,
     recorded_locations,
+    resolved_uncompressed,
     session_glob,
     session_transcripts,
     under,
 )
-from ..compressed import is_transcript, other_form, uncompressed_path
+from ..compressed import is_transcript, other_form, prefer_plain, uncompressed_path
 from ..durations import Duration, is_past
 from ..overview import parse_instant
 from ..stateio import atomic_write_text, sync_directory
@@ -278,26 +281,50 @@ def _removal_refusal(
     return None
 
 
-def _original_transcript(record: dict[str, Any], archive_root: Path) -> Path | None:
-    found = archive_file(record, archive_root)
-    if found is not None:
+def archive_deletion_target(record: dict[str, Any], root: Path, reg: dict[str, Any]) -> Path | None:
+    if found := archive_file(record, root, recorded_only=True):
         return found
-    digest = archived_digest(record, archive_root)
-    return None if digest is None else transcript_beside_digest(record, digest)
+    if digest := recorded_digest(record, root):
+        return transcript_beside_digest(record, digest)
+    matches = prefer_plain([p for p in session_transcripts(record, root) if p.is_file()])
+    for digest in session_glob(record, root, DIGEST_SUFFIX):
+        if digest.is_file():
+            matches.append(transcript_beside_digest(record, digest))
+    if not matches:
+        return None
+    places = {resolved_uncompressed(path) for path in matches}
+    buckets = ("threads", "archived", "deleted")
+    others = [row for bucket in buckets for row in reg.get(bucket, ()) if row is not record]
+    claims = {"archived": [row for row in others if row.get("archivePath")]}
+    duplicate_id = any(row["sessionId"] == record["sessionId"] for row in others)
+    if len(places) != 1 or duplicate_id or places & claimed_archive_paths(claims, root):
+        raise RuntimeError(f"ambiguous archive lookup for {record['sessionId']}; kept {matches[0]}")
+    return matches[0]
 
 
 def remove_originals(
-    record: dict[str, Any], archive_root: Path, report: Callable[[str], None]
+    record: dict[str, Any],
+    archive_root: Path,
+    report: Callable[[str], None],
+    *,
+    reg: dict[str, Any] | None = None,
 ) -> int | None:
     exclusions.check_record(record)
     session_id = record.get("sessionId")
-    transcript = _original_transcript(record, archive_root)
+    transcript = archive_deletion_target(record, archive_root, reg or {})
+    if reason := interrupted_restore_reason(
+        record, transcript if transcript is not None and transcript.is_file() else None
+    ):
+        report(f"kept originals of {session_id}: {reason}")
+        return None
     if transcript is None:
         missing = _missing_reason(record, archive_root)
         report(f"kept originals of {session_id}: {missing}, and no digest was found")
         return None
     alternate = other_form(transcript)
     companions = scanner.companion_paths(source_of(record), transcript)
+    exclusions.check(transcript)
+    scanner.check_companions(companions)
     others = [p for p in (alternate, *companions) if p is not None and os.path.lexists(p)]
     targets = [*others, *([transcript] if os.path.lexists(transcript) else [])]
     if reason := _removal_refusal(record, transcript, targets, archive_root):

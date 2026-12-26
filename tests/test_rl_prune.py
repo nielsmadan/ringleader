@@ -333,6 +333,10 @@ def test_archive_project_scope_limits_purge(tmp_path):
 # --- resurrected stub (transcript recreated after archiving) ---
 
 
+def _stub_archive_row(tmp_path, sid):
+    return _archived_rec(sid, _archive_files(tmp_path, "repo", sid), datetime.now(UTC).isoformat())
+
+
 def test_prune_lists_a_resurrected_archived_transcript(tmp_path, monkeypatch, capsys):
     projects_dir = tmp_path / "projects" / "-w-x"
     projects_dir.mkdir(parents=True)
@@ -347,7 +351,7 @@ def test_prune_lists_a_resurrected_archived_transcript(tmp_path, monkeypatch, ca
                 "version": 2,
                 "threads": [],
                 "deleted": [],
-                "archived": [{"sessionId": "s1", "archivedAt": "2026-08-28T09:00:00+00:00"}],
+                "archived": [_stub_archive_row(tmp_path, "s1")],
             }
         )
     )
@@ -379,7 +383,7 @@ def test_prune_delete_removes_a_resurrected_archived_transcript(tmp_path, monkey
                 "version": 2,
                 "threads": [live_thread],
                 "deleted": [],
-                "archived": [{"sessionId": "s1", "archivedAt": "2026-08-28T09:00:00+00:00"}],
+                "archived": [_stub_archive_row(tmp_path, "s1")],
             }
         )
     )
@@ -418,7 +422,7 @@ def test_prune_delete_reports_a_stub_it_cannot_unlink(tmp_path, monkeypatch, cap
                 "version": 2,
                 "threads": [],
                 "deleted": [],
-                "archived": [{"sessionId": "s1", "archivedAt": "2026-08-28T09:00:00+00:00"}],
+                "archived": [_stub_archive_row(tmp_path, "s1")],
             }
         )
     )
@@ -452,10 +456,7 @@ def test_prune_scopes_resurrected_stubs_by_project(tmp_path, monkeypatch, capsys
                 "version": 2,
                 "threads": [],
                 "deleted": [],
-                "archived": [
-                    {"sessionId": "sa", "archivedAt": "2026-08-28T09:00:00+00:00"},
-                    {"sessionId": "sb", "archivedAt": "2026-08-28T09:00:00+00:00"},
-                ],
+                "archived": [_stub_archive_row(tmp_path, sid) for sid in ("sa", "sb")],
             }
         )
     )
@@ -497,7 +498,7 @@ def test_stub_deletion_clears_the_picker_entry_first(tmp_path, monkeypatch, caps
                 "version": 2,
                 "threads": [],
                 "deleted": [],
-                "archived": [{"sessionId": "s1", "archivedAt": "2026-08-28T09:00:00+00:00"}],
+                "archived": [_stub_archive_row(tmp_path, "s1")],
             }
         )
     )
@@ -529,7 +530,7 @@ def test_stub_deletion_skips_a_transcript_whose_picker_entry_survives(
                 "version": 2,
                 "threads": [],
                 "deleted": [],
-                "archived": [{"sessionId": "s1", "archivedAt": "2026-08-28T09:00:00+00:00"}],
+                "archived": [_stub_archive_row(tmp_path, "s1")],
             }
         )
     )

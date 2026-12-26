@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import sqlite3
@@ -15,31 +16,44 @@ from unittest import mock
 
 import pytest
 import zstandard
-from ringleader import archive_paths, lifecycle, paths, registry
+from ringleader import archive_paths, lifecycle, paths, registry, scanner
+from ringleader.compaction.apply import digest_path
 from tests.cleanup_world import (
     AGENTS,
     add,
+    allow,
     exclude,
     opened_files,
     owned_files,
     rl,
+    rl_json,
     session_id,
+    set_config,
     set_presence,
+    snapshot,
 )
 
 REPO = Path(__file__).resolve().parent.parent
 
 _KILL_RUNNER = """\
 import signal, sys
-from ringleader import registry
-from ringleader.commands import archive
+from ringleader import cli, lifecycle, registry
 
 def _pause(*args, **kwargs):
     print("READY", flush=True)
     signal.pause()
 
-registry.commit_registry = _pause
-archive.cmd_archive(sys.argv[1:])
+def _move_and_pause(src, dest):
+    move(src, dest)
+    if str(src).endswith(".jsonl"):
+        _pause()
+
+if sys.argv[1] == "move":
+    move = lifecycle.shutil.move
+    lifecycle.shutil.move = _move_and_pause
+else:
+    registry.commit_registry = _pause
+sys.exit(cli.main(["session", *sys.argv[2:]]))
 """
 
 
@@ -47,25 +61,31 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _sigkill_archive(selector: str, reg_path: Path) -> None:
+def _sigkill_lifecycle(
+    selector: str, reg_path: Path, *, verb: str = "archive", after_transcript: bool = False
+) -> None:
+    phase = "move" if after_transcript else "commit"
     with subprocess.Popen(
-        [sys.executable, "-c", _KILL_RUNNER, selector, "--registry", str(reg_path)],
+        [sys.executable, "-c", _KILL_RUNNER, phase, verb, selector, "--registry", str(reg_path)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         cwd=REPO,
         env=os.environ.copy(),
     ) as proc:
+        ready = ""
         try:
             assert proc.stdout is not None
-            ready = proc.stdout.readline().strip()
-            assert ready == "READY", proc.stderr.read() if proc.stderr else ""
-            os.kill(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
+            if select.select([proc.stdout], [], [], 10)[0]:
+                ready = proc.stdout.readline().strip()
+            if ready == "READY":
+                os.kill(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+        assert ready == "READY", (ready, proc.stderr.read() if proc.stderr else "")
     assert proc.returncode == -signal.SIGKILL
 
 
@@ -115,7 +135,7 @@ def test_sigkill_gap_recovery_all_agents(capsys, agent: str, scan_first: bool) -
     )
     registry.commit_registry(reg_path, reg)
 
-    _sigkill_archive(selector, reg_path)
+    _sigkill_lifecycle(selector, reg_path)
 
     assert not src.exists()
     reg_after_kill = json.loads(reg_path.read_text(encoding="utf-8"))
@@ -149,6 +169,247 @@ def test_sigkill_gap_recovery_all_agents(capsys, agent: str, scan_first: bool) -
     assert final_reg["deleted"] == []
     restored = next(t for t in final_reg["threads"] if t["sessionId"] == sid)
     assert restored["whatItIs"] == f"work on {agent}"
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "cursor"])
+@pytest.mark.parametrize("scan_first", [False, True])
+def test_sigkill_archive_before_companion_can_be_restored(
+    capsys, agent: str, scan_first: bool
+) -> None:
+    src = add(agent, "split-restore")
+    selector = f"{agent}:{src.stem}"
+    (companion,) = scanner.companion_paths(agent, src)
+    before = snapshot(companion)
+    transcript = src.read_bytes()
+    code, _, err = rl(capsys, "session", "refresh")
+    assert code == 0, err
+
+    _sigkill_lifecycle(selector, paths.default_registry(), after_transcript=True)
+
+    archived = paths.archive_root() / "app" / src.name
+    assert archived.read_bytes() == transcript
+    assert snapshot(companion) == before
+    assert not src.exists()
+    assert not archived.with_suffix("").exists()
+
+    if scan_first:
+        code, _, err = rl(capsys, "session", "refresh")
+        assert code == 0, err
+    code, out, err = rl(capsys, "session", "unarchive", selector)
+    assert code == 0, err
+    assert str(src) in out
+    assert src.read_bytes() == transcript
+    assert snapshot(companion) == before
+
+
+def _change_companion_copy(
+    state: str, agent: str, companion: Path, archived: Path, tmp_path: Path
+) -> Path:
+    rel = Path("meta.json" if agent == "cursor" else "subagents/agent-a1.jsonl")
+    live_member, archive_member = companion / rel, archived / rel
+    if state == "changed":
+        info = live_member.stat()
+        original = live_member.read_bytes()
+        changed = original.replace(
+            b"canary" if agent == "cursor" else b"side",
+            b"CANARY" if agent == "cursor" else b"else",
+        )
+        assert len(original) == len(changed)
+        assert original != changed
+        live_member.write_bytes(changed)
+        os.utime(live_member, ns=(info.st_atime_ns, info.st_mtime_ns))
+        assert live_member.stat().st_mtime_ns == archive_member.stat().st_mtime_ns
+    elif state == "symlink":
+        archive_member.unlink()
+        archive_member.symlink_to(live_member)
+    else:
+        exclude(tmp_path, folders=[archive_member])
+    return archive_member
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "cursor"])
+@pytest.mark.parametrize(
+    "companion_state",
+    ["copy", "interrupted", "changed", "symlink", "excluded", "unreadable", "late"],
+)
+def test_prune_stub_requires_archived_companion_copy(
+    capsys, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str, companion_state: str
+) -> None:
+    src = add(agent, "split-prune")
+    selector = f"{agent}:{src.stem}"
+    (companion,) = scanner.companion_paths(agent, src)
+    transcript = src.read_bytes()
+    _run_ok(capsys, "session", "refresh")
+    archived = paths.archive_root() / "app" / src.name
+    archived_companion = archived.with_suffix("")
+
+    if companion_state == "interrupted":
+        _sigkill_lifecycle(selector, paths.default_registry(), after_transcript=True)
+    else:
+        _run_ok(capsys, "session", "archive", selector)
+    _run_ok(capsys, "session", "refresh")
+    reg = registry.load_registry(paths.default_registry())
+    row = registry.find_session(reg, selector, bucket="archived")
+    assert row is not None
+    if companion_state != "interrupted":
+        shutil.copytree(archived_companion, companion)
+    if companion_state in {"changed", "symlink", "excluded"}:
+        archive_member = _change_companion_copy(
+            companion_state, agent, companion, archived_companion, tmp_path
+        )
+    if companion_state == "excluded":
+        set_config(archive_delete_after="30d")
+        row["archivedAt"] = (datetime.now(UTC) - timedelta(days=60)).isoformat()
+        registry.commit_registry(paths.default_registry(), reg)
+    before = snapshot(companion)
+    assert before
+    archived_before = snapshot(archived_companion)
+    stub = transcript.splitlines(keepends=True)[0]
+    src.write_bytes(stub)
+    real_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        if path.is_relative_to(archived_companion):
+            raise PermissionError("unreadable companion")
+        return real_open(path, *args, **kwargs)
+
+    def write_late(_thread):
+        (companion / "late.txt").write_text("only copy")
+
+    with monkeypatch.context() as patch, opened_files() as opened:
+        if companion_state == "unreadable":
+            patch.setattr(Path, "open", guarded_open)
+        if companion_state == "late":
+            patch.setattr(scanner, "hide_from_picker", write_late)
+        patch.setattr("builtins.input", lambda _: "y")
+        out, err = _run_ok(capsys, "prune", "--delete")
+
+    assert archived.read_bytes() == transcript
+    assert snapshot(archived_companion) == archived_before
+    if companion_state == "copy":
+        assert "removed 1 resurrected" in out
+        assert not companion.exists()
+        assert not src.exists()
+    elif companion_state == "late":
+        assert src.read_bytes() == stub
+        assert (companion / "late.txt").read_text() == "only copy"
+        assert f"skipped {src.stem}" in err
+        assert str(companion) in err
+    else:
+        assert before == snapshot(companion)
+        assert src.read_bytes() == stub
+        if companion_state == "excluded":
+            assert str(archive_member.resolve()) not in {os.path.realpath(p) for p in opened}
+            assert "excluded session" in err
+        else:
+            assert "could not verify an archived copy" in err
+
+
+def _run_ok(capsys, *args: str) -> tuple[str, str]:
+    code, out, err = rl(capsys, *args)
+    assert code == 0, err
+    return out, err
+
+
+def _prepare_retention(reg_path: Path, selector: str, retention: str) -> Path:
+    reg = registry.load_registry(reg_path)
+    record = registry.find_session(reg, selector, bucket="archived")
+    assert record is not None
+    archived = Path(record["archivePath"])
+    if retention in {"expired", "collision"}:
+        set_config(archive_delete_after="30d")
+        record["archivedAt"] = (datetime.now(UTC) - timedelta(days=60)).isoformat()
+        if retention == "collision":
+            foreign = paths.archive_root() / "other" / archived.name
+            foreign.parent.mkdir()
+            foreign.write_text("another source's transcript")
+            reg["archived"].append(
+                {
+                    "archivePath": str(foreign),
+                    "sessionId": record["sessionId"],
+                    "source": "droid",
+                    "archivedAt": datetime.now(UTC).isoformat(),
+                }
+            )
+        registry.commit_registry(reg_path, reg)
+    elif retention == "grace":
+        digest = digest_path(archived)
+        digest.write_text("## Summary\nSynthetic digest\n", encoding="utf-8")
+        record["compactedAt"] = (datetime.now(UTC) - timedelta(days=8)).isoformat()
+        record["compaction"] = {"digestSha256": _sha256(digest)}
+        registry.commit_registry(reg_path, reg)
+    return archived
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "cursor"])
+@pytest.mark.parametrize("retention", ["fresh", "expired", "grace", "collision"])
+def test_sigkill_unarchive_preserves_split_session(
+    capsys, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str, retention: str
+) -> None:
+    src = add(agent, "split-unarchive")
+    selector = f"{agent}:{src.stem}"
+    transcript = src.read_bytes()
+    code, _, err = rl(capsys, "session", "refresh")
+    assert code == 0, err
+    code, _, err = rl(capsys, "session", "archive", selector)
+    assert code == 0, err
+    reg_path = paths.default_registry()
+    archived = _prepare_retention(reg_path, selector, retention)
+    companion = archived.with_suffix("")
+    before = snapshot(companion)
+    assert before
+
+    _sigkill_lifecycle(selector, reg_path, verb="unarchive", after_transcript=True)
+
+    assert src.read_bytes() == transcript
+    assert snapshot(companion) == before
+    assert not archived.exists()
+    for verb in ("archive", "unarchive"):
+        code, _, err = rl(capsys, "session", verb, selector)
+        assert code == 1, err
+        assert (
+            "unknown session" if verb == "archive" else "Restoring after an interrupted unarchive"
+        ) in err
+        assert src.read_bytes() == transcript
+        assert snapshot(companion) == before
+
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    set_config(cleanup_delete=True)
+    set_presence()
+    listed = allow(tmp_path, (agent, src.stem))
+    with opened_files() as opened:
+        code, report = rl_json(capsys, "cleanup", "apply", "--sessions", listed)
+    assert code == 0, report
+    assert report["sessions"][0]["reason"] == "already_archived"
+    assert str(src) not in opened
+    assert snapshot(companion) == before
+    assert src.read_bytes() == transcript
+
+    code, out, err = rl(capsys, "prune", "--delete")
+
+    assert code == 0, err
+    assert "resurrected archived transcript(s)" not in out
+    assert snapshot(companion) == before
+    assert src.read_bytes() == transcript
+    reg = registry.load_registry(reg_path)
+    assert registry.find_session(reg, selector, bucket="archived") is not None
+    if retention != "fresh":
+        code, _, err = rl(capsys, "retention", "--apply", "--yes")
+        assert code == 0, err
+        expected = (
+            "ambiguous archive lookup"
+            if retention == "collision"
+            else ("Restoring after an interrupted unarchive")
+        )
+        assert expected in err
+        assert snapshot(companion) == before
+        assert src.read_bytes() == transcript
+        reg = registry.load_registry(reg_path)
+        assert registry.find_session(reg, selector, bucket="archived") is not None
+    if retention == "collision":
+        assert (
+            paths.archive_root() / "other" / src.name
+        ).read_text() == "another source's transcript"
 
 
 def test_codex_compressed_archive_recovery(capsys) -> None:

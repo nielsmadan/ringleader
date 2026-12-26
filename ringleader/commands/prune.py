@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import os
+import stat
 import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from .. import overview, projects, prune, registry, scanner
+from .. import archive_paths, exclusions, overview, projects, prune, registry, scanner, stateio
 from ..config import (
     announce_delete_gate,
     delete_after_or_never,
@@ -17,7 +19,7 @@ from ..config import (
 )
 from ..durations import Duration
 from ..paths import archive_root, handoffs_dir
-from ..sources.base import NormalizedSession
+from ..sources.base import NormalizedSession, stat_fingerprint
 from . import default_registry
 
 
@@ -31,15 +33,6 @@ def _now() -> str:
 
 def _label(t: dict[str, Any]) -> str:
     return cast(str, t.get("title") or t.get("suggestedName") or t["sessionId"][:8])
-
-
-def stub_candidates(
-    reg: dict[str, Any], sessions: list[NormalizedSession]
-) -> list[NormalizedSession]:
-    """Transcripts on disk whose session was already archived — recreated by an agent
-    that wrote after the archive moved the file."""
-    archived = {registry.identity(x) for x in reg.get("archived", [])}
-    return [s for s in sessions if (s.source, s.session_id) in archived]
 
 
 def _project_shim(s: NormalizedSession) -> dict[str, Any]:
@@ -65,15 +58,26 @@ def _scope_stubs(
 
 
 def _find_stubs(reg: dict[str, Any], selectors: list[str] | None = None) -> list[NormalizedSession]:
-    if not reg.get("archived"):
+    archived = {registry.identity(row): row for row in reg["archived"]}
+    if not archived:
         return []
     scanned = scanner.scan(
         sources=scanner.active_sources(recorded_threads=reg["threads"]),
         cached_threads=reg["threads"],
     )
-    stubs = stub_candidates(reg, scanned)
-    if selectors:
-        stubs = _scope_stubs(stubs, selectors)
+    candidates = [s for s in scanned if (s.source, s.session_id) in archived]
+    scoped = _scope_stubs(candidates, selectors) if selectors else candidates
+    stubs = []
+    root = archive_root()
+    for session in scoped:
+        if not session.file:
+            continue
+        try:
+            _stub_archive(Path(session.file), archived[session.source, session.session_id], root)
+        except (OSError, RuntimeError) as error:
+            _warn(f"skipped {session.session_id}: {error}")
+        else:
+            stubs.append(session)
     return stubs
 
 
@@ -83,27 +87,110 @@ def _report_stubs(stubs: list[NormalizedSession]) -> None:
     print(f"\n{len(stubs)} resurrected archived transcript(s)")
 
 
-def _delete_stubs(stubs: list[NormalizedSession]) -> int:
+type CompanionEntry = tuple[Path, os.stat_result]
+
+
+def _same_contents(path: Path, copy: Path) -> bool:
+    with path.open("rb") as live, copy.open("rb") as archived:
+        return all(
+            chunk == archived.read(len(chunk)) for chunk in iter(lambda: live.read(65536), b"")
+        ) and not archived.read(1)
+
+
+def _verified_entries(live: Path, archived: Path) -> list[CompanionEntry]:
+    pending = [(live, archived)]
+    checked = []
+    while pending:
+        path, copy = pending.pop()
+        file, backup = path.lstat(), copy.lstat()
+        if stat.S_ISDIR(file.st_mode) and stat.S_ISDIR(backup.st_mode):
+            pending.extend((child, copy / child.name) for child in path.iterdir())
+        elif (
+            not stat.S_ISREG(file.st_mode)
+            or not stat.S_ISREG(backup.st_mode)
+            or file.st_size != backup.st_size
+            or not _same_contents(path, copy)
+        ):
+            raise RuntimeError(f"{path} differs from {copy}")
+        checked.append((path, file))
+    return checked
+
+
+def _remove_verified_entries(entries: list[CompanionEntry]) -> None:
+    for path, before in reversed(entries):
+        current = path.lstat()
+        if stat.S_ISDIR(before.st_mode) and os.path.samestat(before, current):
+            path.rmdir()
+        elif stat.S_ISREG(before.st_mode) and stat_fingerprint(before) == stat_fingerprint(current):
+            path.unlink()
+        else:
+            raise RuntimeError(f"kept changed companion {path}")
+
+
+def _stub_archive(live: Path, record: dict[str, Any], root: Path) -> Path:
+    exclusions.check_record(record)
+    archived = archive_paths.archive_file(record, root, recorded_only=True)
+    if archived is None or archived.resolve() == live.resolve():
+        reason = archive_paths.interrupted_restore_reason(record, None)
+        raise RuntimeError(reason or f"kept {live}: no archived transcript could be verified")
+    exclusions.check(archived)
+    return archived
+
+
+def _stub_companions(source: str, live: Path, record: dict[str, Any]) -> list[CompanionEntry]:
+    root = archive_root()
+    archived = _stub_archive(live, record, root)
+    entries = []
+    for path, copy in scanner.companion_moves(source, live, archived):
+        scanner.check_companions((copy,))
+        try:
+            if not archive_paths.under(copy, root) or copy.resolve() == path.resolve():
+                raise RuntimeError("archive copy is not a separate path under the archive root")
+            entries.extend(_verified_entries(path, copy))
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(
+                f"kept {live} and {path}: could not verify an archived copy at {copy} ({error}). "
+                "See What archiving does in docs/user/archives-and-retention.md"
+            ) from error
+    return entries
+
+
+def _delete_stubs(
+    archived: dict[tuple[str, str], dict[str, Any]], stubs: list[NormalizedSession]
+) -> int:
     removed = 0
     for s in stubs:
         thread = {"source": s.source, "sessionId": s.session_id, "file": s.file}
         try:
+            record = archived.get((s.source, s.session_id))
+            if record is None:
+                raise RuntimeError(f"kept {s.file}: the session is no longer archived")
             f = scanner.filesystem_path(thread, "prune")
-            companions = scanner.companion_paths(s.source, f)
+            companions = _stub_companions(s.source, f, record)
             # same order as prune.delete_sessions: deleting first would strand a live
             # entry in the agent's picker, pointing at a transcript that is gone
             scanner.hide_from_picker(thread)
-        except RuntimeError as e:
-            print(f"skipped {s.session_id}: {e}", file=sys.stderr)
-            continue
-        try:
+            _remove_verified_entries(companions)
             f.unlink(missing_ok=True)
-            scanner.remove_companions(companions)
-        except OSError as e:
+        except (OSError, RuntimeError) as e:
             print(f"skipped {s.session_id}: {e}", file=sys.stderr)
             continue
         removed += 1
     return removed
+
+
+def _prune_archives(
+    registry_path: str, candidates: list[dict[str, Any]], stubs: list[NormalizedSession], now: str
+) -> tuple[int, int]:
+    with stateio.publish_lock():
+        reg = registry.load_registry(registry_path)
+        archived = {registry.identity(row): row for row in reg["archived"]}
+        removed_stubs = _delete_stubs(archived, stubs)
+        selected = {registry.identity(row): row for row in candidates}
+        unchanged = [row for key, row in archived.items() if selected.get(key) == row]
+        purged = prune.purge_archived(reg, unchanged, now, archive_root_path=str(archive_root()))
+        registry.commit_registry(registry_path, reg)
+    return purged, removed_stubs
 
 
 def _report_candidates(cands: list[dict[str, Any]], now: str, total: int) -> None:
@@ -228,13 +315,11 @@ def cmd_prune(argv: list[str]) -> int:
         return 0
 
     deleted = prune.delete_sessions(reg, cands, now)
-    purged = prune.purge_archived(reg, arch, now, archive_root_path=str(archive_root()))
-    removed_stubs = _delete_stubs(stubs)
+    purged, removed_stubs = _prune_archives(args.registry, arch, stubs, now)
     removed_handoffs = prune.purge_handoffs(
         handoffs_dir(), handoffs, time.time(), delete_after=retention
     )
     skipped = len(cands) - deleted
-    registry.commit_registry(args.registry, reg)
     summary = (
         f"deleted {deleted} sessions, skipped {skipped}, purged {purged} archived, "
         f"removed {removed_stubs} resurrected"

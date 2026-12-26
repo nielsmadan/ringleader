@@ -671,7 +671,9 @@ def test_originals_stay_recorded_when_removal_fails(reg_path, port, monkeypatch,
     _save(reg_path, [_archived("due", COMPACT_DUE)])
     assert _run(reg_path, "--apply", "--yes") == 0
 
-    def remove(row: dict[str, Any], root: Path, report: Callable[[str], None]) -> int | None:
+    def remove(
+        row: dict[str, Any], root: Path, report: Callable[[str], None], *, reg: dict[str, Any]
+    ) -> int | None:
         if outcome == "raise":
             raise OSError("permission denied")
         report(f"kept originals of {row['sessionId']}: refused")

@@ -398,7 +398,9 @@ def _run_locked(  # noqa: PLR0913 -- injection points the suite drives
     if not cancelled():
         progress(RoundupProgress("purge", 0, purge_total))
         try:
-            purged = _purge(plan, archive_root_path, warnings.append) if purge_total else 0
+            if purge_total:
+                with stateio.publish_lock():
+                    purged = _purge(plan, archive_root_path, warnings.append)
         except (RuntimeError, OSError) as error:
             errors += 1
             warnings.append(f"purge: {error}")

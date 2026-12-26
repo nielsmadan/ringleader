@@ -597,3 +597,21 @@ def test_purging_finds_a_digest_by_session_id_when_the_recorded_slug_is_gone(tmp
     assert purge_archived(_reg_ts([row]), [row], NOW, archive_root_path=str(root)) == 1
 
     assert sorted(p.name for p in slug.iterdir()) == ["b.jsonl"]
+
+
+@pytest.mark.parametrize("bucket", ["threads", "archived", "deleted"])
+def test_purge_keeps_renamed_archive_if_another_row_claims_it(tmp_path, bucket):
+    root = tmp_path / "archive"
+    slug = root / "repo"
+    slug.mkdir(parents=True)
+    transcript = slug / "a.jsonl"
+    transcript.write_text("shared path")
+    row = _archived_ts("a", OLD, archive_path=str(root / "old-slug" / "a.jsonl"))
+    other = {**_archived_ts("b", NOW, archive_path=str(transcript)), "source": "cursor"}
+    reg = _reg_ts([row])
+    reg[bucket].append(other)
+
+    messages = []
+    assert purge_archived(reg, [row], NOW, archive_root_path=str(root), report=messages.append) == 0
+    assert transcript.read_text() == "shared path"
+    assert "ambiguous archive lookup" in messages[0]
