@@ -142,14 +142,19 @@ output, counts the session once in `excluded_sessions`, and warns on stderr (wit
 path) so you can list its path too (this warning is not emitted for subagents skipped via an
 excluded parent or root).
 
-Use `rl usage daily` to retrieve native usage observations as versioned JSON, without the
-aggregation and pricing in `rl usage local`. For example, with verified synthetic stores:
+Use `rl usage daily` to retrieve native usage observations as versioned JSON, or pass
+`--totals` for deduplicated, non-overlapping per-session and per-model totals for that day,
+without the pricing in `rl usage local`. For example, with verified synthetic stores:
 
 ```sh
 rl usage daily --zone Europe/Berlin --day 2026-07-02 \
   --source claude exclusive /synthetic/claude/projects \
   --source pi exclusive /synthetic/pi/sessions \
   --repo /synthetic/work/checkout
+
+rl usage daily --totals --zone Europe/Berlin --day 2026-07-02 \
+  --source claude exclusive /synthetic/claude/projects \
+  --source pi exclusive /synthetic/pi/sessions
 ```
 
 With no `--day`, the target is yesterday in the caller's local time zone. `--zone` selects
@@ -202,9 +207,48 @@ both. Missing usage
 figures written by an agent (`missing_usage`) are not reading gaps and leave `day_complete` true;
 they are counted in `day_missing_usage` (for the asked day) and `undated_missing_usage` (when
 undated). Each fact also carries `parent_session_id` (the direct parent for Codex and Pi, the top
-session for Claude, and `null` for Antigravity, forks, resumes, and top-level sessions).
+session for Claude, and `null` for Antigravity, forks, resumes, and top-level sessions) and
+`root_session_id` (the top-level session of a subagent, or `null` for top-level sessions, forks,
+resumes, or a broken/cyclic parent chain whose top session cannot be confirmed).
+
+### Daily totals (`--totals`)
+
+Passing `--totals` switches the output to `"kind": "usage_daily_totals"` (`version: 1`) with
+deduplicated, non-overlapping integer token counts (`input`, `output`, `cache_read`, `cache_write`)
+and `requests` grouped by `(harness, session_id, model)` in fixed order, along with each session's
+`parent_session_id` and `root_session_id` and a per-harness `coverage` summary (containing no file
+or directory paths).
+
+- **Counting per agent:**
+  - **Claude:** streaming blocks sharing a `message.id` within one file collapse to the final line,
+    and copies across files are counted once in sorted file order. `input`, `cache_read`, and
+    `cache_write` are already disjoint; `5m`/`1h` cache-write subsets are not added again.
+  - **Codex:** counts incremental `codex_last_token_usage` only, subtracting `cached_input_tokens`
+    from `input_tokens` so `input` and `cache_read` do not overlap (records with
+    `cached_input_tokens > input_tokens` are skipped and mark `invalid_usage`). Paired
+    `codex_total_token_usage` snapshots deduplicate repeated rate-limit emissions and archived
+    copies without being added; unmatched non-zero cumulative snapshots mark `cumulative_only`.
+    The carry-over seed row written into a Ringleader Codex fork counts zero requests, and its
+    all-zero cumulative baseline does not mark `cumulative_only`.
+  - **Pi and Antigravity:** incremental entries are deduplicated by
+    `(session_id, native_field, native_event_id)` in sorted `(source, record_line)` order.
+    Untimed and whole-session facts are never added to totals and mark `unallocated_facts`.
+- **Filters:** `--folder`, `--tree`, and `--repo` run **after** deduplication, so a duplicate copy
+  in another folder is already removed and only the surviving occurrence's recorded folder decides
+  whether the request matches. `unknown_folder_facts` counts deduplicated day requests omitted for
+  missing or unusable folder metadata.
+- **Coverage and exit codes:** `coverage` has one row per requested harness across all of its
+  sources, in sorted harness order, with distinct `excluded_sessions` (`null` if an excluded folder
+  could not be listed), `complete`, `day_complete`, `undated_gaps`, `day_missing_usage`,
+  `undated_missing_usage`, a single `reason` (`null` when `complete`, else the highest-precedence
+  gap code, with `missing_usage` lowest), and `gaps` counting every diagnostic and counting-stage
+  issue code. Problems found while counting (`invalid_usage`, `cumulative_only`,
+  `unallocated_facts`, `unsupported_format`, `missing_session_id`, `invalid_timestamp`) make both
+  `complete` and `day_complete` false and count in `gaps`. Exit codes (`0`, `1`, `2`) and messages
+  match the raw form.
+
 Exit `2` means invalid arguments, with no JSON. See the [schema and interpretation
-notes](../tech/usage.md#daily-export-json-v1) before using facts as input to another tool.
+notes](../tech/usage.md#daily-export-json-v1) before using facts or totals as input to another tool.
 
 ## One session
 
