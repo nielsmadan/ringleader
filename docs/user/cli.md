@@ -830,10 +830,10 @@ Codex checkpoint; see the input and result contracts for
 [Claude Code](../tech/session-portability.md#detached-claude-code-checkpoint-handoff),
 [Pi](../tech/session-portability.md#detached-pi-checkpoint-handoff) and
 [Codex](../tech/session-portability.md#detached-codex-checkpoint-handoff).
-It neither looks up sessions nor starts the agent. For Claude Code, run
-`rl doctor --verify-conversion claude` again after every Claude update.
-`fork-checkpoint-discard` blocks a Claude Code operation ID and deletes the private copy of
-an unfinished fork; it never deletes a finished session.
+It neither looks up sessions nor starts the agent. For Claude Code and Pi, run
+`rl doctor --verify-conversion claude` or `pi` again after every update of that agent.
+`fork-checkpoint-discard` blocks a Claude Code or Pi operation ID and deletes the private copy
+of an unfinished fork; it never deletes a finished session.
 
 fork defaults `--to` to the source agent and defaults `--resume` off; handoff requires
 `--to` and always launches. Convert's `--from` and `--workspace` filters apply with

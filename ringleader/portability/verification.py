@@ -16,7 +16,7 @@ USER_OVERRIDE: Tier = "user-override"
 HARNESS_VERSION: dict[str, int] = {
     "claude-code": 6,
     "codex": 5,
-    "pi": 2,
+    "pi": 3,
     "opencode": 3,
     "droid": 3,
 }
@@ -69,7 +69,17 @@ _AGENT_FILES: dict[str, frozenset[str]] = {
             "verify/codex.py",
         }
     ),
-    "pi": frozenset({"checkpoint.py", "pi.py", "pi_checkpoint.py", "private.py", "verify/pi.py"}),
+    "pi": frozenset(
+        {
+            "checkpoint.py",
+            "pi.py",
+            "pi_checkpoint.py",
+            "pi_history.py",
+            "private.py",
+            "verify/pi.py",
+            "verify/pi_fork.py",
+        }
+    ),
     "droid": frozenset({"droid.py", "pi.py", "verify/droid.py"}),
     "opencode": frozenset({"opencode.py", "opencode_state.py", "verify/opencode.py"}),
 }

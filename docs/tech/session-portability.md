@@ -16,13 +16,10 @@ for a sealed, detached v3 JSONL. The producer selects a completed turn and owns
 staging. File safety checks do not prove that the bytes came from the selected
 session. Do not pass an actual Pi store or use this interface to capture a session.
 Use canonical absolute directories without symlinks, and a relative `.jsonl` under
-`--source-home`. The file must be owned by the caller, read-only, regular, singly
-linked, and at most 16 MiB. Both destination directories must already exist. Use
-separate, caller-controlled source, destination home, and operation directories.
-The destination cwd must be outside source staging. Directory identity checks
-include physical ancestors on case-insensitive volumes.
-
-With the verified Pi 1.11.0 executable on `PATH`:
+`--source-home`. The file must be a regular file owned by the caller, with one link.
+Both destination directories must already exist. Use separate, caller-controlled source,
+destination home, and operation directories. The destination cwd must be outside source
+staging. Directory identity checks include physical ancestors on case-insensitive volumes.
 
 ```sh
 rl doctor --verify-conversion pi --verified "$verification_file"
@@ -34,6 +31,20 @@ rl session fork-checkpoint \
   --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
 ```
 
+The fork carries a full working session: tool calls and results, images, custom messages,
+branch summaries and compactions. It reads and writes through the ordinary Pi adapter and
+`ConversionService`. `pi_checkpoint.py` adds the rules for the sealed copy, the destination
+model and the installed Pi; `pi_history.py` puts rows that the ordinary reader refuses into the
+form in which Pi sends them to the model.
+
+**Pi must be verified again after every update.** The record binds a digest of the `pi`
+executable on `PATH` and of the package files it runs, so an updated Pi refuses with
+`unsupported_writer` until `rl doctor --verify-conversion pi` has passed for it. The same holds
+after a Ringleader build that changes the conversion code. There is no fixed version. The check
+lets the installed Pi write a session offline, forks it, and compares the fork's next request
+with the one that Pi sends when it continues the copy itself. If only that case fails,
+conversion stays verified, `rl doctor` prints why, and this command refuses.
+
 `--destination-home` is exactly `PI_CODING_AGENT_DIR`; no suffix is added. The
 writer publishes into its `sessions/` directory, with receipt registry state
 under `.ringleader-checkpoints/`. The explicit caller-owned operation directory
@@ -41,80 +52,96 @@ and 32 lowercase hex operation ID form the retry key. Keep the same namespace
 on retry; that includes retries against a different destination, which conflict.
 A matching retry checks the existing child against its receipt; missing, edited,
 or retired children are never silently recreated. Retry the creation step before
-launch: once Pi appends to the child, the creation receipt no longer matches. This command never launches Pi.
-The caller supplies the exact destination provider and complete model ID; both are
-bound to the operation and returned. The child records that pair as its final native
-model selection. Before launching, the consumer must confirm that the exact pair is
-usable in the destination catalog. Refuse an unavailable pair instead of letting
-Pi select another model. The launch uses the returned agent directory and cwd with
-`pi --provider "$destination_provider" --model "$destination_model" --session "$native_path"`.
-The writer neither loads model configuration nor checks credentials or starts Pi.
+launch: once Pi appends to the child, the creation receipt no longer matches. This command
+never launches Pi, loads model configuration or checks credentials.
 There are no default stores, fuzzy IDs, or writer fallbacks.
 
-The supported history is a single linear sequence of completed user/assistant
-text turns. Authored roles, text, timestamps and order survive. An initial Pi
-model setting, thinking setting, and structured system setup are omitted where
-present; only the setup categories are returned. The destination initializes its
-own policy. Validated assistant API/provider/model identifiers describe the historical
-answer only. Pi requires usage counters for native rendering; imported answers use
-synthetic zero counters, identified by `ringleaderCheckpoint.importedUsage` in the
-header. This avoids charging historical tokens to the child; zeros do not mean the
-original turns cost nothing. Source usage and response metadata are not copied.
-Branches, compaction, tools, images, thinking content, signed text, arbitrary system
-messages, unfamiliar records and incomplete turns refuse. The sealed source stays byte-for-byte intact;
-neither its raw native records nor omitted setup are copied to the journal. Other
-Pi writer versions are unsupported by this command; [Codex](#detached-codex-checkpoint-handoff)
-and [Claude Code](#detached-claude-code-checkpoint-handoff) have their own writers.
+### Pi input
+
+- The copy holds the session's unedited bytes from offset 0, with all branches, through the
+  newline of its last row. That row is a `message` row with `role` `assistant`, `stopReason`
+  `stop`, answer text and no tool call. Anything else refuses with `unfinished_turn`, and so
+  does a tool call in the last turn without a result.
+- The active branch is the chain of parents of that last row. Other branches are left out.
+- The file mode is exactly 0400 and the size at most 128 MiB. No staging path component may
+  be `.pi` or `sessions`.
+- The provider and the complete model ID are exact, and both are bound to the operation.
+- Content the Pi reader refuses in an ordinary conversion refuses here with
+  `unsupported_history`, apart from the rows below. That includes unfamiliar row types, a
+  tool call that is answered only after a later message, and a compaction with no message
+  before it.
+
+How the fork treats rows that Pi itself treats specially:
+
+| Row | In the fork |
+|---|---|
+| shell command (`!`) | the user text that Pi sends for it; it no longer looks like a shell command in Pi |
+| shell command kept from the model (`!!`) | left out |
+| aborted or failed turn | left out, as Pi does when it sends the history |
+| completed answer with an error text | the answer stays, the error text goes |
+| tool call without a result in an earlier turn | Pi's own result `No result provided` |
+| failed tool result with an image | kept, with the image |
+| custom message, also a hidden one | kept, with its type, and hidden if it was hidden |
+| context edit | applied: the fork holds the edited text, and the last edit of an entry counts |
+| context edit that removes the summary of the latest compaction | refused with `unsupported_history` |
+| compaction | kept, with the history before it |
+| compaction inside the range that a later one keeps | its summary is left out, because Pi ignores it; the messages stay |
+| context edit in a compacted session, if it changes what follows the summary or was kept | the fork holds only what the model sees: summary, kept messages and later turns. `omitted_setup` then names `summarized_history` |
+| OpenAI item ID in a tool call ID (`call_…\|fc_…`) | dropped: OpenAI refuses it without its reasoning item |
+| token usage | zero, marked by `ringleaderCheckpoint.importedUsage` in the header; the original turns are not charged to the fork |
+
+### Pi result
 
 Success (exit 0) is one JSON object with `version: 1`, `status: "created"` or
 `"already_created"`, `operation_id`, `harness: "pi"`, `session_id`,
 `destination_home`, `cwd`, `native_path`, `destination_provider`, `destination_model`,
-and `omitted_setup` (array of category
-names). Refusal (nonzero) is `{ "version": 1, "status": "refused", "error": {
+`omitted_setup` and `hidden_context`. The new session's title is `Fork of <source UUID>`.
+
+- `omitted_setup` names what was left out: `reasoning`, `system_prompt`, `session_settings`
+  (model and thinking level changes), `title`, `other_branches`, `failed_turns`,
+  `error_details`, `excluded_commands`, `edited_messages` (their text before the edit),
+  `superseded_summaries`, `summarized_history` (messages before a compaction that had to become
+  ordinary history), `extension_state`, `labels`, `usage_records`, `message_details` (fields
+  that the model never sees, such as provider metadata, signatures and tool result details)
+  and `session_records`. `system_prompt` is always listed: the fork never holds the source's
+  recorded prompt.
+- `hidden_context` lists the hidden messages in the model's context, as `kind` and `count`. The
+  kind is `custom_message:` and the type that the extension gave it. A type that does not look
+  like an identifier is listed as `unrecognized`.
+
+Refusal (nonzero) is `{ "version": 1, "status": "refused", "error": {
 "code": "…", "message": "…" } }`. Branch on `code`, not the explanatory
 message: `invalid_request`, `unsupported_harness`, `unsafe_path`, `unsafe_source`,
-`source_changed`, `source_identity_mismatch`, `unsupported_history`,
-`unsupported_writer`, `writer_changed`, `operation_conflict`, or
-`publication_failed`. Journal initialization makes the receipt and artifacts visible
-together. After interruption, retry with the same bound inputs rather than minting
-another ID. An incomplete file intent can be completed only from its recorded
-unchanged private inode; an already acknowledged missing child is not recreated.
+`source_changed`, `source_identity_mismatch`, `unfinished_turn`, `unsupported_history`,
+`unsupported_writer`, `writer_changed`, `operation_conflict`, `operation_discarded`,
+`cleanup_failed` or `publication_failed`.
 
-**Leftover files after a forced end.** Always retry with the same bound inputs and
-`--operation-id` first, before deleting anything. If the process is killed (for example
-with `SIGKILL`), these owner-only files and folders can remain — unlike Claude's
-[private journal](#private-journal-and-recovery), Pi uses the ordinary journal and keeps
-the projected conversation in `artifacts.json`:
+The fork uses the [private journal](#private-journal-and-recovery): retries, discarding, and
+what a forced end can leave behind are described there.
 
-- `.initializing-<random>/` in `--operations` (`0700`): staging folder created while
-  initializing the operation directory. If killed before the atomic rename, it holds
-  `operation/` (`0700`) with `journal.json` (`0600`, metadata) and `artifacts.json`
-  (`0600`, contains the projected conversation text); if killed right after the rename,
-  the folder is empty. Retries ignore it, and neither `rl doctor --operations` nor
-  `rl data transaction list --operations` shows it. It stays indefinitely until deleted
-  by hand; it is safe to delete once no `rl` process is using `--operations`.
-- `<operations>/<operation_id>/` (`0700`): holds `journal.json` (`0600`, metadata) and
-  `artifacts.json` (`0600`, contains the projected conversation text). While the
-  operation is unfinished (`prepared` or `running`), both `rl doctor --operations` and
-  `rl data transaction list --operations` list the operation ID. After a retry completes
-  it, `rl doctor` drops it and `rl data transaction list` reports `complete`, while
-  `artifacts.json` remains indefinitely until the operation directory is removed (or
-  rolled back with `rl data transaction rollback` before external visibility).
-- `.ringleader-<operation_id>-<index>.pending` (or `...-<token>.pending` on a retry
-  generation) beside the target transcript under
-  `<destination-home>/sessions/<cwd-slug>/` (`0600`; parent directories `0700`): holds
-  the converted conversation text once writing starts, or is empty (0 bytes) if killed
-  immediately after creation before its inode was journaled. Neither `rl doctor` nor
-  `rl data transaction list` prints the `.pending` filename (they show only the
-  unfinished operation ID while `running`). On retry with the same operation ID, a
-  recorded `.pending` file is reused to finish linking and then unlinked; an empty
-  `.pending` file created before its inode was recorded cannot be proved owned, so retry
-  abandons it (recording its path in `journal.json`'s `abandoned_private`), publishes
-  through a new `-<token>.pending` file, and leaves the empty file behind indefinitely.
-  Never delete a `.pending` file before retrying — removing a recorded `.pending` file
-  before the target is linked causes retry to refuse (`publication_failed` or
-  `operation_conflict`). Delete any remaining `.pending` file only after retry succeeds
-  (`complete`), or after you decide not to retry and no `rl` process is running.
+An operation that an earlier version of this command started for Pi has no private journal. Its
+ID refuses with `operation_conflict`, and so does a discard. The message says whether its session
+was published, may exist, or was never published. Look for the session in the destination before
+you fork again with a new operation ID, or the conversation can end up there twice. The message
+also names the two places that can still hold a copy of the conversation: the operation's folder,
+and a `.pending` file in the destination. Both are described for
+[Codex](#detached-codex-checkpoint-handoff).
+
+### Pi launch
+
+```sh
+cd "$cwd" && PI_CODING_AGENT_DIR="$destination_home" pi --session "$native_path"
+```
+
+- The fork records the destination provider and model as its last model selection, and Pi starts
+  with them. `--provider` and `--model` may be passed as well. Before launching, confirm that
+  the exact pair is usable in the destination's model catalog, or Pi selects another model.
+- Text such as "you are a fork" belongs in `--append-system-prompt`. Pass it on **every**
+  launch: each request carries the text of the launch that sends it, also after a compaction,
+  and a launch without it sends none.
+
+On a Mac Studio, a synthetic 128 MiB session with 42,000 rows and 15 compactions forked in about
+27 s with a peak of 1.8 GiB of memory. Both grow with the size and the number of rows.
 
 ## Detached Codex checkpoint handoff
 
@@ -125,11 +152,11 @@ only. This version gate is separate from the pinned versions `rl session convert
 and `fork` accept.
 
 The producer's artifact is the leading bytes of a native paginated rollout, from
-offset 0 through the newline of a successful turn's `task_complete`, sealed as
-described for Pi. No staging path component may be `.codex`, `sessions` or
-`archived_sessions`. Pass the native thread UUID and the artifact's SHA-256 out of
-band. Nothing here captures or stages that artifact, and the writer has not been
-checked against a capture from a running agent session.
+offset 0 through the newline of a successful turn's `task_complete`. The file rules are
+those of Pi, except that any read-only mode is accepted and the size is at most 16 MiB. No
+staging path component may be `.codex`, `sessions` or `archived_sessions`. Pass the native
+thread UUID and the artifact's SHA-256 out of band. Nothing here captures or stages that
+artifact, and the writer has not been checked against a capture from a running agent session.
 
 Every turn in the prefix must be exactly one authored text input and one successful
 text answer. A turn with reasoning, a tool call, an image, compaction, an error or an
@@ -180,40 +207,48 @@ instead records the configured default model and appends to it, after which the
 operation can no longer succeed. As with Pi, a retry after the child has run turns
 returns `operation_conflict`.
 
-**Leftover files after a forced end.** Codex uses the same ordinary journal and
-file-staging path as the [Pi handoff](#detached-pi-checkpoint-handoff) (see
-[Private journal and recovery](#private-journal-and-recovery) for Claude's separate
-handling), with the same owner-only permissions (`0700` directories, `0600` files),
-indefinite retention, and diagnostic visibility (`rl doctor --operations` lists only
-unfinished `<operation_id>` entries while `rl data transaction list --operations` lists
-journaled operations by ID; neither shows `.initializing-*` folders, and neither prints
-`.pending` paths while `running`):
+**Leftover files after a forced end.** Always retry with the same bound inputs and
+`--operation-id` first, before deleting anything and before Codex touches the destination
+home. If the process is killed (for example with `SIGKILL`), these owner-only files and folders
+can remain — unlike the [private journal](#private-journal-and-recovery) of Claude and Pi forks,
+Codex uses the ordinary journal and keeps the projected conversation in `artifacts.json`:
 
-- `.initializing-<random>/` in `--operations` (`0700`) and
-  `<operations>/<operation_id>/` (`0700`): `artifacts.json` (`0600`) inside either can
-  hold the projected conversation text (or `.initializing-<random>/` may be empty if
-  killed right after the rename). Retries ignore `.initializing-*` and keep
-  `<operation_id>/artifacts.json` after completion.
+- `.initializing-<random>/` in `--operations` (`0700`): staging folder created while
+  initializing the operation directory. If killed before the atomic rename, it holds
+  `operation/` (`0700`) with `journal.json` (`0600`, metadata) and `artifacts.json`
+  (`0600`, contains the projected conversation text); if killed right after the rename,
+  the folder is empty. Retries ignore it, and neither `rl doctor --operations` nor
+  `rl data transaction list --operations` shows it. It stays indefinitely until deleted
+  by hand; it is safe to delete once no `rl` process is using `--operations`.
+- `<operations>/<operation_id>/` (`0700`): holds `journal.json` (`0600`, metadata) and
+  `artifacts.json` (`0600`, contains the projected conversation text). While the
+  operation is unfinished (`prepared` or `running`), both `rl doctor --operations` and
+  `rl data transaction list --operations` list the operation ID. After a retry completes
+  it, `rl doctor` drops it and `rl data transaction list` reports `complete`, while
+  `artifacts.json` remains indefinitely until the operation directory is removed (or
+  rolled back with `rl data transaction rollback` before external visibility).
 - `.ringleader-<operation_id>-<index>.pending` (or `...-<token>.pending` on a retry
-  generation) beside the target rollout under `<destination-home>/sessions/YYYY/MM/DD/`
-  (`0600`): holds the converted conversation text once writing starts, or 0 bytes if
-  killed before its inode was journaled.
-
-Always retry with the same bound inputs and `--operation-id` first (and before Codex
-touches the destination home). Retry reuses and unlinks a recorded `.pending` file, or
-abandons an unrecorded 0-byte `.pending` file into `journal.json`'s `abandoned_private`
-and publishes via a new `-<token>.pending` file. Do not delete a `.pending` file before
-retrying; delete leftover `.initializing-*` folders or abandoned `.pending` files only
-after retry completes (or after abandoning the operation) and no `rl` process is using
-those directories.
+  generation) beside the target rollout under
+  `<destination-home>/sessions/YYYY/MM/DD/` (`0600`; parent directories `0700`): holds
+  the converted conversation text once writing starts, or is empty (0 bytes) if killed
+  immediately after creation before its inode was journaled. Neither `rl doctor` nor
+  `rl data transaction list` prints the `.pending` filename (they show only the
+  unfinished operation ID while `running`). On retry with the same operation ID, a
+  recorded `.pending` file is reused to finish linking and then unlinked; an empty
+  `.pending` file created before its inode was recorded cannot be proved owned, so retry
+  abandons it (recording its path in `journal.json`'s `abandoned_private`), publishes
+  through a new `-<token>.pending` file, and leaves the empty file behind indefinitely.
+  Never delete a `.pending` file before retrying — removing a recorded `.pending` file
+  before the target is linked causes retry to refuse (`publication_failed` or
+  `operation_conflict`). Delete any remaining `.pending` file only after retry succeeds
+  (`complete`), or after you decide not to retry and no `rl` process is running.
 
 ## Detached Claude Code checkpoint handoff
 
 `rl session fork-checkpoint --source-agent claude` takes the same flags, refusal shape,
-path rules and retry key as the [Pi handoff](#detached-pi-checkpoint-handoff). Unlike the
-other two it carries a full working session, with tool calls and results, images and
-compactions, because it reads and writes through the ordinary Claude adapter and
-`ConversionService`. `claude_checkpoint.py` adds only the rules for the sealed copy, the
+path rules and retry key as the [Pi handoff](#detached-pi-checkpoint-handoff). Like that one
+it carries a full working session, with tool calls and results, images and compactions, and
+reads and writes through the ordinary Claude adapter and `ConversionService`. `claude_checkpoint.py` adds only the rules for the sealed copy, the
 destination model and the installed executable.
 
 ```sh
@@ -252,8 +287,7 @@ prints why, and this command refuses.
 
 ### Result
 
-The fields are those of the Pi handoff with `harness: "claude-code"`, plus
-`hidden_context`. The new session's title is `Fork of <source UUID>`.
+The fields are those of the Pi handoff with `harness: "claude-code"`. The new session's title is `Fork of <source UUID>`.
 
 - `omitted_setup` names what was left out: `reasoning`, `system_prompt`, `request_records`,
   `generated_context` (reminders Claude writes again itself), `subagent_messages`,
@@ -284,7 +318,7 @@ Pass all of these on **every** launch and resume, not only the first:
 
 ### Private journal and recovery
 
-Session content can hold anything a tool printed, so this fork uses
+Session content can hold anything a tool printed, so Claude and Pi forks use
 `PrivateConversionService` (`private.py`), which any checkpoint writer can use by returning
 a `PrivateProjection`. Ordinary conversions keep their full copy in the journal as before.
 
@@ -298,7 +332,7 @@ a `PrivateProjection`. Ordinary conversions keep their full copy in the journal 
 
 A repeated command finishes an interrupted fork and returns `already_created`. If the copy
 was not yet stored it converts again. A repeat may use a new sealed copy of the same bytes.
-Once Claude has added to the child, a repeat returns `operation_conflict`.
+Once the agent has added to the child, a repeat returns `operation_conflict`.
 
 Further refusal codes: `cleanup_failed` means that the session exists but its private copy
 could not be deleted; fix access to the folder, then repeat the command or discard.
@@ -313,7 +347,7 @@ operation:
 | session visible but unfinished | `discarded`; the session stays, its ID and path are returned |
 | finished | `already_created` with the fork's receipt; the session stays |
 | repeated | `already_discarded` |
-| ordinary, Pi or Codex operation | refused with `operation_conflict` |
+| ordinary or Codex operation, or a Pi fork that an earlier version started | refused with `operation_conflict` |
 
 The operations directory must exist. Pass the same one as for the fork: with another folder
 the answer is `discarded` too, because an ID can be blocked before its first use, and the
@@ -328,7 +362,8 @@ message names its folder.
 `rl doctor` and `rl data transaction list` show the command that ends an unfinished fork, or
 a finished one whose copy is still stored. A discarded operation disappears from both once
 no private file of it is left. If `unverified_files` names a `.pending` file, delete it by
-hand and repeat the discard; it can hold the converted session. A forced end during directory initialization can also leave an
+hand and repeat the discard; it can hold the converted session. A forced end during
+directory initialization can also leave an
 `.initializing-<random>/` folder (`0700`) in `--operations` holding at most
 `operation/journal.json`, `operation/receipt.json`, or `operation/discarded.json`
 (`0600`) — never `artifacts.json` or conversation text; retries and `rl doctor` /
@@ -344,7 +379,7 @@ a peak of 1.0 GiB of memory.
 list (`PINNED` in `claude.py`/`codex.py`/`pi.py`; empty for `droid.py`, which pins
 nothing) or a version recorded in a local `verified-targets.json` after an offline
 harness pass. A record may also carry the digest of the executable that passed, which the
-Codex checkpoint writer requires. Harnesses live in `portability/verify/` — a loopback-HTTP model-request
+checkpoint writers require. Harnesses live in `portability/verify/` — a loopback-HTTP model-request
 capture for Claude Code/Codex/Pi/Droid (tier `model-request-capture`), a CLI-acceptance
 and schema check for OpenCode (tier `cli-acceptance`) — and run via
 `rl doctor --verify-conversion [AGENT]` or automatically, interactively only, from

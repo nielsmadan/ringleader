@@ -96,15 +96,15 @@ def test_a_checkpoint_of_an_excluded_session_is_not_opened(
     tmp_path,
     capsys,
 ):
-    args = staged.args()
+    argv = checkpoint._argv("fork-checkpoint", staged.flags())
     if excluded:
         world.exclude(tmp_path, sessions=[("pi", checkpoint.SOURCE_ID)])
 
     with world.opened_files() as opened:
-        code, _out, _err = rl(capsys, *args)
+        code, _out, _err = rl(capsys, *argv)
 
     read = any(name.endswith(staged.source.name) for name in opened)
-    assert (code, read, bool(staged.child_paths())) == (
+    assert (code, read, bool(staged.children())) == (
         (1, False, False) if excluded else (0, True, True)
     )
 

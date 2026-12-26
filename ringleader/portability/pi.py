@@ -495,7 +495,12 @@ def _entries(path: list[dict[str, Any]], identity: Identity, assets: list[Attach
 def read(data: bytes, identity: Identity, branch_id: str | None = None) -> Conversation:
     if identity.agent != "pi":
         raise PreservationError("Source identity does not belong to pi")
-    rows = native.records(data)
+    return read_rows(native.records(data), identity, branch_id)
+
+
+def read_rows(
+    rows: list[dict[str, Any]], identity: Identity, branch_id: str | None = None
+) -> Conversation:
     header = rows[0]
     if (
         header.get("type") != "session"
