@@ -205,7 +205,9 @@ UNTOUCHED = {
 SILENT = {
     ("doctor",): "reports on the setup",
     ("data", "exclusions", "--json"): "tells only of sessions on the list",
-    ("usage", "daily", "--source", "codex", "exclusive", "{cwd}"): "needs Slimetrail",
+    ("usage", "daily", "--source", "codex", "exclusive", "{cwd}"): (
+        "reads in Slugline (tested in test_exclusions_daily.py)"
+    ),
     ("session", "lineage", "{id}"): "gives the recorded IDs of forks",
     ("resume", "{filed}"): "asks to take the session out of the archive first",
 }
@@ -571,9 +573,7 @@ def test_opencode_rows_of_an_excluded_session_are_not_read(tmp_path, capsys):
     assert "canary-hidden" not in err
 
 
-def test_content_search_and_daily_usage_refuse_and_name_the_way_out(
-    store, tmp_path, capsys, monkeypatch
-):
+def test_content_search_refuses_and_names_the_way_out(store, tmp_path, capsys, monkeypatch):
     world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
     marker = tmp_path / "slimetrail-ran"
     stub_dir = tmp_path / "bin"
@@ -584,14 +584,10 @@ def test_content_search_and_daily_usage_refuse_and_name_the_way_out(
     monkeypatch.setenv("RINGLEADER_VENDOR_DIR", str(tmp_path / "_vendor"))
     monkeypatch.setenv("PATH", f"{stub_dir}:{slimetrail.os.environ.get('PATH', '')}")
 
-    for argv in (
-        ("session", "search", "--content", "canary"),
-        ("usage", "daily", "--source", "codex", "exclusive", str(tmp_path)),
-    ):
-        code, _out, err = rl(capsys, *argv)
-        assert code != 0
-        assert "cannot leave the excluded ones out" in err
-        assert "rl config set session.exclude_file none" in err
+    code, _out, err = rl(capsys, "session", "search", "--content", "canary")
+    assert code != 0
+    assert "cannot leave the excluded ones out" in err
+    assert "rl config set session.exclude_file none" in err
     with pytest.raises(slimetrail.SlimetrailUnavailable, match="exclusion list has entries"):
         slimetrail.start_index(["codex"])
     assert not marker.exists()

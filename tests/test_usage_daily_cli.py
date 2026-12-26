@@ -185,9 +185,10 @@ def test_mixed_batch_passed_once_to_native_reader(tmp_path, monkeypatch, capsys)
     calls: list[tuple[UsageSource, ...]] = []
     real_read = daily_cli.read_usage
 
-    def record(batch):
+    def record(batch, *, exclude_file=None):
         calls.append(tuple(batch))
-        return real_read(batch)
+        assert exclude_file is not None
+        return real_read(batch, exclude_file=exclude_file)
 
     monkeypatch.setattr(daily_cli, "read_usage", record)
     args = (*sources, "--source", "codex", "mixed_or_unknown", str(mixed), *DAY_ARGS)
@@ -212,40 +213,40 @@ def test_mixed_batch_passed_once_to_native_reader(tmp_path, monkeypatch, capsys)
     ]
 
 
-def test_exclusion_ids_refuse_even_exclusive_batch_without_calling_reader(
-    tmp_path, monkeypatch, capsys
-):
-    def no_read(_sources):
-        pytest.fail("reader called despite exclusion IDs")
-
-    monkeypatch.setattr(daily_cli, "read_usage", no_read)
+def test_exclusion_ids_skip_listed_sessions_and_echo_excluded_ids(tmp_path, capsys):
+    sources = _build_native_sources(tmp_path)
+    codex_id = "22222222-2222-4222-8222-222222222222"
+    pi_id = "44444444-4444-4444-8444-444444444444"
     args = (
-        *_build_native_sources(tmp_path),
+        *sources,
         *DAY_ARGS,
         "--exclude-id",
         "codex",
-        "Exact-ID",
+        codex_id,
         "--exclude-id",
         "pi",
-        "Pi-Exact",
+        pi_id,
     )
-    assert main(["usage", "daily", *args]) == 1
-    document = _json(_run(*args), 1)
+    assert main(["usage", "daily", *args]) == 0
+    document = _json(_run(*args), 0)
     assert document == json.loads(capsys.readouterr().out)
+    assert document["complete"] is True
+    assert document["excluded_sessions"] == 2
     assert document["excluded_ids"] == [
-        {"harness": "codex", "session_id": "Exact-ID"},
-        {"harness": "pi", "session_id": "Pi-Exact"},
+        {"harness": "codex", "session_id": codex_id},
+        {"harness": "pi", "session_id": pi_id},
     ]
-    assert [row["admission"] for row in document["coverage"]] == ["exclusive"] * 3
-    assert [(row["complete"], row["diagnostics"]) for row in document["coverage"]] == [
-        (False, [{"code": "exclusion_lineage_unverified", "source": None, "record_line": None}])
-    ] * 3
-    assert (
-        document["complete"],
-        document["increments"],
-        document["observations"],
-        document["unallocated"],
-    ) == (False, [], [], [])
+    assert [
+        (row["harness"], row["complete"], row["excluded_sessions"]) for row in document["coverage"]
+    ] == [
+        ("claude", True, 0),
+        ("codex", True, 1),
+        ("pi", True, 1),
+    ]
+    assert [row["diagnostics"] for row in document["coverage"]] == [[], [], []]
+    assert [row["harness"] for row in document["increments"]] == ["claude"]
+    assert document["observations"] == []
+    assert document["unallocated"] == []
 
 
 def test_cli_retains_diagnostic_location_and_unsupported_source(tmp_path):
@@ -300,8 +301,9 @@ def test_cli_keeps_whole_session_outside_daily_totals_and_counts_unknown_scope(
     sources = _build_native_sources(tmp_path)
     real_read = daily_cli.read_usage
 
-    def with_whole_session(batch):
-        result = real_read(batch)
+    def with_whole_session(batch, *, exclude_file=None):
+        assert exclude_file is not None
+        result = real_read(batch, exclude_file=exclude_file)
         return UsageRead(
             (*result.facts, raw, replace(raw, cwd=CWD)), result.coverage, result.complete
         )

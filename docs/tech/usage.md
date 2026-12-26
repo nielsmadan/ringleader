@@ -28,24 +28,37 @@ its reader, and is the authority for `--source`'s valid values.
 
 ### Daily retrieval core
 
-`daily_cli.py` sends every declared source to the pinned Slugline reader in one call, unless
-excluded IDs require a CLI refusal before that call. It adapts native facts to the day partition
-in `export_core.py` and preserves native coverage and structured diagnostics independently of
-date and path selection. See [Daily export](../user/usage-analytics.md#daily-export) for
-source admission requirements and invocations.
+`daily_cli.py` expands the configured exclusion list (including registry forks, moved archives and
+known transcript paths) plus any `--exclude-id` entries via `exclusions.full_list()`, writes it to
+a temporary mode `0600` JSON file (unlinked on exit, error, `KeyboardInterrupt` and `SIGTERM`), and
+sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.2.0`)
+in one call. Entries rejected by Slugline's stricter format stop the run without echoing configured
+paths or IDs. It adapts native facts to the day partition in `export_core.py`, drops any fact whose session ID or
+source path is covered by the configured exclusion list or `--exclude-id` (for a listed session
+stored in a file named after another ID that Slugline still opened, counting it once in
+`excluded_sessions` and warning on stderr without ID or path to list its path too), turns
+Slugline's list-excluded `excluded` diagnostics into distinct `excluded_sessions` counts without
+exposing configured paths or IDs, redacts covered paths on other diagnostics, and preserves native
+coverage and structured diagnostics independently of date and path selection. Because Slugline
+matches only file names and paths, a Codex child thread and a fork made in the agent need their own
+entries on the exclusion list. See [Daily export](../user/usage-analytics.md#daily-export) for source admission
+requirements and invocations.
 
 ### Daily export JSON v1
 
-`rl usage daily` emits one JSON object. These keys are always present in a result:
+`rl usage daily` emits one JSON object. `version` remains `1`; `excluded_sessions` (at top level
+and on each `coverage` row) was added without changing the meaning of any existing field. These
+keys are always present in a result:
 
 | Field | Meaning |
 | --- | --- |
 | `version`, `kind` | `1`, `"usage_daily"`. |
 | `day`, `zone` | Local ISO calendar date and zone name, or `"system-local"` when using the system zoneinfo file. No UTC bounds are implied: local dates can be non-contiguous. |
 | `filter` | `null` or `{kind, path}`, where kind is `folder`, `tree`, or `repo`. |
-| `complete` | Boolean for the requested reader scope, false on CLI refusal. Does not promise coverage of omitted roots, every native format, every selected folder, or total spend. |
-| `coverage` | One `{harness, root, admission, complete, diagnostics}` per declared source, in request order. Each diagnostic is `{code, source, record_line}`; the last two may be null. CLI exclusion-ID refusal uses `exclusion_lineage_unverified`; other diagnostics come from Slugline. |
-| `excluded_ids` | Exact requested `{harness, session_id}` entries, in request order. A nonempty array means the reader was not called. |
+| `complete` | Boolean for the requested reader scope. Stays `true` when nothing but listed sessions was skipped; any other diagnostic or whole-root refusal makes it `false`. Does not promise coverage of omitted roots, every native format, every selected folder, or total spend. |
+| `excluded_sessions` | Distinct sessions skipped across all declared sources (integer, or `null` if a listed folder could not be listed to count its sessions). A session with multiple files, a subagent folder, or copies in two places counts once; a listed session absent from all sources does not count. |
+| `coverage` | One `{harness, root, admission, complete, excluded_sessions, diagnostics}` per declared source, in request order. `excluded_sessions` is the source's distinct skipped-session count (or `null` when a listed folder could not be listed). Each diagnostic is `{code, source, record_line}`; the last two may be null. List-excluded diagnostics are omitted from `diagnostics`; other diagnostics come from Slugline, with `source` set to `null` if it is covered by the configured exclusion list. |
+| `excluded_ids` | Exact requested `{harness, session_id}` entries from `--exclude-id`, in request order. Those sessions are skipped alongside any configured exclusion list; configured list IDs are never echoed here. |
 | `increments` | Timed native incremental-shaped observations whose event time lands on the target day. Two rows can describe overlapping work. |
 | `observations` | Timed native cumulative snapshots on the target day, not deltas. A missing baseline or a decrease does not establish spend or prove a reset. |
 | `unallocated` | Matching untimed observations (of any kind) and all matching whole-session totals, even when a total has a timestamp. These may recur in different day exports. The pinned reader emits no whole-session totals. |
