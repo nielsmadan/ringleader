@@ -184,7 +184,11 @@ original snapshot unchanged:
    archive ([0005](../decisions/0005-archive-by-moving-not-deleting.md)).
 4. Threads not seen in the scan move to `deleted`, keeping their decision and harvest pointers —
    unless their source was unavailable, or the scan was `partial` (it looked at only part of each
-   source, so not seeing a thread proves nothing). Explicit source exclusions retire cached
+   source, so not seeing a thread proves nothing). Before tombstoning an unseen thread as `gc`
+   on a full scan, `reconcile` looks up its recorded filename under `archive/*/` (plus `.zst`
+   for Codex) without opening any file: a single unclaimed match moves the row into `archived`
+   with `archivedAt = now_iso`, and multiple matches are reported while keeping the row in
+   `threads`. A normal scan with no missing threads makes no archive lookup. Explicit source exclusions retire cached
    entries within the requested scope even during partial scans, with reason `excluded`
    and the prior thread preserved. A partial scan moves no clock. Otherwise each
    source the caller names in `scanned_sources` gets `now_iso` in `sourcesScannedAt` — except an

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import unicodedata
 from collections.abc import Callable, Iterable
 from copy import deepcopy
@@ -9,9 +10,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from . import exclusions, memory_catalog, namefilter, overview
+from . import archive_paths, exclusions, memory_catalog, namefilter, overview
 from .agents import canonical_agent, session_lineage, source_of
 from .memory_types import MemoryScan
+from .paths import archive_root as default_archive_root
 from .slug import is_beneath
 from .sources.base import NormalizedSession, RawRef
 from .stateio import atomic_write_text, registry_lock
@@ -281,8 +283,21 @@ def _merge_lifecycle_move(
     return _merge_fields(old.record, moved, latest.record)
 
 
+def _same_archived_file(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    left, right = first.get("archivePath"), second.get("archivePath")
+    if not isinstance(left, str) or not left or not isinstance(right, str) or not right:
+        return False
+    return archive_paths.resolved_uncompressed(Path(left)) == archive_paths.resolved_uncompressed(
+        Path(right)
+    )
+
+
 def _merge_sessions(  # noqa: PLR0912
-    before: dict[str, Any], after: dict[str, Any], current: dict[str, Any], *, scan: bool
+    before: dict[str, Any],
+    after: dict[str, Any],
+    current: dict[str, Any],
+    *,
+    scan: bool,
 ) -> None:
     old_rows, new_rows, latest_rows = map(_session_rows, (before, after, current))
     buckets = {
@@ -312,6 +327,17 @@ def _merge_sessions(  # noqa: PLR0912
             and latest.record.get("reason") == "gc"
         ):
             del buckets["deleted"][key]
+            latest = _SessionRow("threads", latest.record.get("thread") or old.record)
+            buckets["threads"][key] = latest.record
+        if (
+            not scan
+            and new is not None
+            and old.bucket == "threads"
+            and new.bucket == "archived"
+            and latest.bucket == "archived"
+            and _same_archived_file(latest.record, new.record)
+        ):
+            del buckets["archived"][key]
             latest = _SessionRow("threads", latest.record.get("thread") or old.record)
             buckets["threads"][key] = latest.record
         if new is None:
@@ -798,6 +824,37 @@ def _key(rec: dict[str, Any]) -> tuple[str, str]:
     return identity(rec)
 
 
+def _warn(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+def _recover_missing_thread(
+    thread: dict[str, Any],
+    *,
+    root: Path,
+    claimed: set[Path],
+    now_iso: str,
+    excluded: exclusions.Exclusions,
+    report: Callable[[str], None],
+) -> tuple[str, dict[str, Any] | None]:
+    match = archive_paths.unrecorded_archive_for_thread(
+        thread, root, claimed=claimed, excluded=excluded
+    )
+    if match.excluded:
+        return "keep", None
+    if len(match.matches) > 1:
+        key = _key(thread)
+        listed = ", ".join(str(p) for p in match.matches)
+        report(f"rl: ambiguous unrecorded archive for {key[0]}:{key[1]}: {listed}")
+        return "keep", None
+    if match.path is None:
+        return "delete", None
+    record = archive_paths.archived_record_from_thread(thread, match.path, now_iso)
+    if archive_paths.existing_live(record.get("originalPath")) is not None:
+        return "keep", None
+    return "archived", record
+
+
 def reconcile(  # noqa: PLR0912, PLR0913
     reg: dict[str, Any],
     scanned: Iterable[NormalizedSession],
@@ -807,12 +864,14 @@ def reconcile(  # noqa: PLR0912, PLR0913
     partial: bool = False,
     scanned_sources: Iterable[str] = (),
     excluded_sessions: frozenset[tuple[str, str]] = frozenset(),
+    archive_root_path: str | Path | None = None,
+    report: Callable[[str], None] = _warn,
 ) -> dict[str, Any]:
     """Fold a scan into the registry. A `partial` scan looked at only part of each source,
     so an unseen thread is kept unless explicitly excluded, and no clock moves. Otherwise
     each available source in `scanned_sources` gets `now_iso` in `sourcesScannedAt`, the
     baseline a later partial scan trusts, so `now_iso` must be read before discovery."""
-    user_excluded = exclusions.current()
+    user_excluded = exclusions.current(getattr(reg, "path", None))
     reg = deepcopy(reg)
     scanned_dicts = [_as_dict(m) for m in scanned]
     by_id = {_key(t): t for t in reg["threads"]}
@@ -853,6 +912,7 @@ def reconcile(  # noqa: PLR0912, PLR0913
     deleted = [row for row in reg.get("deleted", []) if _key(row) not in seen]
     archived = list(reg.get("archived", []))
     gone = {_key(x) for x in deleted} | {_key(x) for x in archived}
+    archive_lookup: tuple[Path, set[Path]] | None = None
     for t in reg["threads"]:
         sid = t["sessionId"]
         key = _key(t)
@@ -865,6 +925,32 @@ def reconcile(  # noqa: PLR0912, PLR0913
         ):
             threads.append(dict(t))
             continue
+        if not partial and key not in excluded_sessions:
+            if archive_lookup is None:
+                root = (
+                    Path(archive_root_path)
+                    if archive_root_path is not None
+                    else default_archive_root()
+                )
+                archive_lookup = (root, archive_paths.claimed_archive_paths(reg, root))
+            action, record = _recover_missing_thread(
+                t,
+                root=archive_lookup[0],
+                claimed=archive_lookup[1],
+                now_iso=now_iso,
+                excluded=user_excluded,
+                report=report,
+            )
+            if action == "archived" and record is not None:
+                archived.append(record)
+                gone.add(key)
+                archive_lookup[1].add(
+                    archive_paths.resolved_uncompressed(Path(record["archivePath"]))
+                )
+                continue
+            if action == "keep":
+                threads.append(dict(t))
+                continue
         deleted.append(
             {
                 "sessionId": sid,

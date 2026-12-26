@@ -9,6 +9,8 @@ archiving as ending the thread.
 
 Archiving deletes nothing by itself. `rl session unarchive <id>` moves it back and drops the tombstone until a retention cutoff below passes.
 
+If `rl` is killed (for example by `SIGKILL` or power loss) after moving a transcript into the default archive directory (`~/.local/share/ringleader/archive/`) and before saving `registry.json`, the next scan checks the archive for any missing thread by filename and records it under `archived` instead of marking it deleted. `rl session unarchive <id>` does the same lookup before the next scan, refuses if a file already exists at the original path or multiple archive matches exist, and points to the hand-restore steps below if an earlier scan already marked the session deleted. Excluded sessions are left alone without being opened.
+
 OpenCode and Devin CLI sessions are rows rather than files. Ringleader opens those databases
 read-only, so archive, unarchive, delete, prune, finish, complete and sweep explicitly decline
 their sessions instead of changing an archival timestamp or deleting rows.
