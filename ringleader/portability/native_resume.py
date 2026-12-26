@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from .. import naming, registry
+from .. import exclusions, naming, registry
 from ..agents import display_agent
 from . import native
 from .adapters import builtin_adapters
@@ -38,6 +38,7 @@ from .verify.workflow import HarnessFailed, Report, verify_and_record
 
 Outcome = Literal["converted", "reused", "forked", "refused", "would-convert", "would-verify"]
 _ERRORS = (OSError, ValueError, RuntimeError, TypeError, LookupError, AttributeError)
+_EXCLUSION_ERRORS = (exclusions.SessionExcluded, exclusions.ExclusionError)
 _REFUSALS = (PreservationError, OSError)
 _UNKNOWN_VERSION = "(unknown version)"
 
@@ -219,6 +220,8 @@ def _resumable(
         existing = worker.reusable(
             _request(worker, source, target, strict=strict, title=title), snapshot=snapshot
         )
+    except _EXCLUSION_ERRORS:
+        raise
     except _REFUSALS:
         return None
     except _ERRORS as exc:
@@ -264,7 +267,7 @@ def _validate(worker: ConversionService, target: str, cwd: Path) -> None:
 def _attempt[T](target: str, action: Callable[[], T]) -> T | NativeResume:
     try:
         return action()
-    except ConversionFailure:
+    except (ConversionFailure, *_EXCLUSION_ERRORS):
         raise
     except _REFUSALS as exc:
         return _refused(str(exc))
@@ -389,7 +392,7 @@ def _prepare_or_verify(  # noqa: PLR0913
             return _attempt(target, lambda: _would_verify(worker, target))
         if not allow_verify:
             return _refused(str(exc))
-    except ConversionFailure:
+    except (ConversionFailure, *_EXCLUSION_ERRORS):
         raise
     except _REFUSALS as exc:
         return _refused(str(exc))
@@ -408,6 +411,8 @@ def _prepare_or_verify(  # noqa: PLR0913
             confirm_unverified,
             snapshot=snapshot,
         )
+    except _EXCLUSION_ERRORS:
+        raise
     except (PreservationError, OSError) as exc:
         return _refused(str(exc))
     except _ERRORS as exc:
@@ -424,6 +429,8 @@ def _worker(paths: _Paths, agent: str) -> tuple[ConversionService, str] | Native
     try:
         worker = _service(paths)
         return worker, worker.adapters.get(agent).agent
+    except _EXCLUSION_ERRORS:
+        raise
     except _REFUSALS as exc:
         return _refused(str(exc))
     except _ERRORS as exc:
