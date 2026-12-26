@@ -6,6 +6,48 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.9.0 - 2026-12-26
+
+### Features
+
+- Export daily native usage observations (#30)
+- Fork detached Pi text checkpoints
+- Fork detached Codex text checkpoints
+- Add rl usage limits with Antigravity's allowance (#33)
+- Publish harvests on a branch with nobody watching (#34)
+- Fork Claude Code checkpoints (#35)
+- Capture Antigravity's allowance with rl install statusline (#36)
+- Clean up named sessions unattended and exclude sessions from every command (#37)
+- Sign in and show allowance on codex account add (#39)
+- Add on-demand Antigravity subscription usage (#38)
+- Name harvest repositories, filter injected instructions, and re-read cleanup outcomes (#40)
+- Require worthless outcome for cleanup deletion (#42)
+- Show queued messages, summaries and subagent reports in rl cleanup read (#46)
+- Search session content with a slimetrail from the PATH when none is bundled (#49)
+- Read archived sessions with rl cleanup read (#50)
+- Settle a landed publication after its repository moves (#55)
+- Fork checkpoint of ordinary Pi sessions with tools, branches and compactions (#58)
+- Add --check to rl data exclusions (#59)
+- Fork ordinary Codex sessions from a sealed copy (#61)
+- Skip excluded sessions in rl usage daily instead of refusing (#62)
+
+### Fixes
+
+- Repair setup-uv update check failure (#22) (#24)
+- Defer SIGTERM and SIGHUP process-wide during state transitions and stop inbox writer on exit (#41)
+- Keep workspace move and retarget consistent when interrupted (#44)
+- Act on the named repository when started from a Git hook (#43)
+- Keep an agent started from a Git hook in its own repository (#45)
+- Report damaged Claude and Antigravity usage captures in plain words (#47)
+- Keep reading past damaged Codex records and unreadable conversion journals (#48)
+- Finish removing excluded text from the analysis index after an interruption (#51)
+- Say when rl data exclusions --forget finds no analysis index (#54)
+- Name a possible wrapper script when a conversion check or fork fails (#52)
+- Count each usage home store once when it matches the default (#57)
+- Refuse copying sessions forked from excluded parents (#60)
+- Propagate exclusions across checkpoint forks and source parents (#63)
+- Update slimetrail to 0.4.0
+
 ## 0.8.0 - 2026-12-20
 
 ### Features
