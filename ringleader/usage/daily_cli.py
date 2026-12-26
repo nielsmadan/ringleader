@@ -8,15 +8,17 @@ import stat
 import sys
 import tempfile
 import threading
+import unicodedata
+from collections import deque
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from slugline import Agent
+from slugline import Agent, SessionKey
 from slugline.errors import SluglineError
 from slugline.usage import (
     UsageAdmission,
@@ -30,8 +32,9 @@ from slugline.usage import (
 from slugline.usage import UsageFact as NativeFact
 
 from .. import exclusions as exclusion_list
+from ..agents import canonical_agent
 from .codex import is_fork_seed_usage
-from .export_core import CounterSeries, UsageFact, partition_day
+from .export_core import CounterSeries, UsageFact, partition_day, timestamp_on_day
 
 _KINDS: dict[UsageKind, Literal["incremental", "cumulative", "whole_session"]] = {
     UsageKind.INCREMENTAL: "incremental",
@@ -119,6 +122,7 @@ def _fact(native: NativeFact) -> UsageFact:
         counter_series=CounterSeries(harness, session_id, native.source, scope) if scope else None,
         native_field=native.native_field,
         native_event_id=native.native_event_id,
+        parent_session_id=None if native.parent is None else native.parent.id,
     )
 
 
@@ -253,6 +257,14 @@ _ANTIGRAVITY_LOG_DEPTH = 5
 _ANTIGRAVITY_LOGS = frozenset({"transcript_full.jsonl", "transcript.jsonl"})
 
 
+type _ExcludedKey = tuple[str, str, str]
+type _SessionNode = tuple[str, str]
+
+
+def _norm_id(value: str) -> str:
+    return unicodedata.normalize("NFC", value).casefold()
+
+
 def _is_list_excluded(source: UsageSource, diagnostic: UsageDiagnostic) -> bool:
     return (
         source.admission == UsageAdmission.EXCLUSIVE
@@ -261,26 +273,26 @@ def _is_list_excluded(source: UsageSource, diagnostic: UsageDiagnostic) -> bool:
     )
 
 
-def _excluded_session_key(source: UsageSource, path: Path) -> tuple[str, ...]:
+def _excluded_session_key(source: UsageSource, path: Path) -> _ExcludedKey:
     harness = source.agent.value
     try:
         rel = path.relative_to(source.root)
     except ValueError:
         rel = None
     if source.agent == Agent.CLAUDE and rel is not None and len(rel.parts) >= _SESSION_DEPTH:
-        return (harness, "session", rel.parts[1].removesuffix(".jsonl").casefold())
+        return (harness, "session", _norm_id(rel.parts[1].removesuffix(".jsonl")))
     if (
         source.agent == Agent.ANTIGRAVITY
         and rel is not None
         and len(rel.parts) >= _SESSION_DEPTH
         and rel.parts[0] == "brain"
     ):
-        return (harness, "session", rel.parts[1].casefold())
+        return (harness, "session", _norm_id(rel.parts[1]))
     if (
         source.agent == Agent.CODEX or (source.agent == Agent.PI and path.name.endswith(".jsonl"))
     ) and (ids := exclusion_list.ids_in_names((path,))):
         return (harness, "session", ids[-1])
-    return (harness, "path", str(path).casefold())
+    return (harness, "path", _norm_id(str(path)))
 
 
 def _is_session_file(source: UsageSource, path: Path) -> bool:
@@ -338,16 +350,16 @@ def _walk_files_no_follow(root: Path) -> list[Path] | None:
     return files
 
 
-def _excluded_keys_for_path(source: UsageSource, path: Path) -> set[tuple[str, ...]] | None:
+def _excluded_keys_for_path(source: UsageSource, path: Path) -> set[_ExcludedKey] | None:
     try:
         rel = path.relative_to(source.root)
     except ValueError:
         rel = None
     if rel is not None and len(rel.parts) >= _SESSION_DEPTH:
         if source.agent == Agent.CLAUDE:
-            return {(source.agent.value, "session", rel.parts[1].removesuffix(".jsonl").casefold())}
+            return {(source.agent.value, "session", _norm_id(rel.parts[1].removesuffix(".jsonl")))}
         if source.agent == Agent.ANTIGRAVITY and rel.parts[0] == "brain":
-            return {(source.agent.value, "session", rel.parts[1].casefold())}
+            return {(source.agent.value, "session", _norm_id(rel.parts[1]))}
     try:
         st = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -362,47 +374,328 @@ def _excluded_keys_for_path(source: UsageSource, path: Path) -> set[tuple[str, .
     return {_excluded_session_key(source, f) for f in files if _is_session_file(source, f)}
 
 
-def _coverage(
+_WHOLE_SOURCE_CODES = frozenset(
+    {
+        UsageCode.EXCLUDED,
+        UsageCode.MIXED_OR_UNKNOWN,
+        UsageCode.CONFLICTING_ADMISSION,
+        UsageCode.INVALID_ROOT,
+        UsageCode.UNSUPPORTED_HARNESS,
+    }
+)
+
+_READING_GAP_CODES = frozenset(
+    {
+        UsageCode.UNSUPPORTED_FORMAT,
+        UsageCode.SOURCE_UNAVAILABLE,
+        UsageCode.UNSAFE_PATH,
+        UsageCode.SOURCE_CHANGED,
+        UsageCode.MALFORMED_RECORD,
+        UsageCode.INCOMPLETE_RECORD,
+        UsageCode.MISSING_SESSION_ID,
+        UsageCode.INVALID_USAGE,
+        UsageCode.INVALID_TIMESTAMP,
+    }
+)
+
+
+@dataclass(frozen=True)
+class _DayCoverage:
+    day_complete: bool
+    undated_gaps: int
+    day_missing_usage: int
+    undated_missing_usage: int
+
+
+@dataclass(frozen=True)
+class _ScannedCoverage:
+    source: UsageSource
+    report: UsageCoverage
+    kept: tuple[UsageDiagnostic, ...]
+    excluded_keys: set[_ExcludedKey]
+    seeded_sessions: set[_SessionNode]
+    count_unknown: bool
+    saw_list_excluded: bool
+
+
+@dataclass(frozen=True)
+class _FilteredFacts:
+    kept: list[UsageFact]
+    excluded: set[tuple[int | None, _ExcludedKey]]
+    purely_excluded_sources: frozenset[Path]
+    mixed_excluded_sources: frozenset[Path]
+    dropped_misnamed: bool
+
+
+def _store_roots(source: UsageSource) -> tuple[Path, ...]:
+    if source.agent == Agent.CODEX:
+        return (source.root, source.root / "sessions", source.root / "archived_sessions")
+    if source.agent == Agent.ANTIGRAVITY:
+        return (source.root, source.root / "brain")
+    return (source.root,)
+
+
+def _is_whole_source_diagnostic(diagnostic: UsageDiagnostic, store_roots: tuple[Path, ...]) -> bool:
+    return (
+        diagnostic.code in _WHOLE_SOURCE_CODES
+        or diagnostic.source is None
+        or (diagnostic.record_line is None and diagnostic.source in store_roots)
+    )
+
+
+def _classify_diagnostics(
     source: UsageSource,
-    report: UsageCoverage,
-    configured: exclusion_list.Exclusions,
-) -> tuple[dict[str, object], set[tuple[str, ...]] | None]:
-    excluded_keys: set[tuple[str, ...]] | None = set()
+    diagnostics: Sequence[UsageDiagnostic],
+    *,
+    complete: bool,
+    day: date,
+    zone: tzinfo,
+) -> _DayCoverage:
+    day_complete = complete or bool(diagnostics)
+    undated_gaps = 0
+    day_missing_usage = 0
+    undated_missing_usage = 0
+    store_roots = _store_roots(source)
+    for diagnostic in diagnostics:
+        if _is_whole_source_diagnostic(diagnostic, store_roots):
+            day_complete = False
+            continue
+        stamp = diagnostic.record_timestamp_ms
+        if diagnostic.code == UsageCode.MISSING_USAGE:
+            if stamp is None:
+                undated_missing_usage += 1
+            elif timestamp_on_day(stamp, day=day, zone=zone):
+                day_missing_usage += 1
+            continue
+        if diagnostic.code not in _READING_GAP_CODES:
+            day_complete = False
+            continue
+        if stamp is None:
+            undated_gaps += 1
+        elif timestamp_on_day(stamp, day=day, zone=zone):
+            day_complete = False
+    return _DayCoverage(
+        day_complete=day_complete,
+        undated_gaps=undated_gaps,
+        day_missing_usage=day_missing_usage,
+        undated_missing_usage=undated_missing_usage,
+    )
+
+
+def _session_node(key: SessionKey) -> _SessionNode:
+    return key.agent.value, _norm_id(key.id)
+
+
+def _agent_exclusions(
+    effective: exclusion_list.Exclusions, agent: Agent
+) -> exclusion_list.Exclusions:
+    canonical = canonical_agent(agent.value)
+    return exclusion_list.Exclusions(
+        sessions=tuple(
+            s
+            for s in (*effective.sessions, *effective.derived)
+            if canonical_agent(s[0]) == canonical
+        ),
+        paths=(*effective.paths, *effective.files),
+    )
+
+
+def _seeds_parent_session(source: UsageSource, path: Path) -> bool:
+    if source.agent != Agent.CLAUDE:
+        return True
+    try:
+        rel = path.relative_to(source.root)
+    except ValueError:
+        return False
+    return len(rel.parts) <= _SESSION_DEPTH
+
+
+def _scan_list_exclusions(source: UsageSource, report: UsageCoverage) -> _ScannedCoverage:
+    excluded_keys: set[_ExcludedKey] = set()
+    seeded_sessions: set[_SessionNode] = set()
+    count_unknown = False
     saw_list_excluded = False
     kept: list[UsageDiagnostic] = []
     for diagnostic in report.diagnostics:
         if _is_list_excluded(source, diagnostic) and diagnostic.source is not None:
             saw_list_excluded = True
-            if excluded_keys is not None:
-                found = _excluded_keys_for_path(source, diagnostic.source)
-                if found is None:
-                    excluded_keys = None
-                else:
-                    excluded_keys.update(found)
+            found = _excluded_keys_for_path(source, diagnostic.source)
+            if found is None:
+                count_unknown = True
+            else:
+                excluded_keys.update(found)
+                if _seeds_parent_session(source, diagnostic.source):
+                    for harness, kind, session_id in found:
+                        if kind == "session":
+                            seeded_sessions.add((harness, session_id))
         else:
             kept.append(diagnostic)
-    complete = report.complete or (not kept and saw_list_excluded)
+    return _ScannedCoverage(
+        source,
+        report,
+        tuple(kept),
+        excluded_keys,
+        seeded_sessions,
+        count_unknown,
+        saw_list_excluded,
+    )
+
+
+def _propagate_exclusions(
+    facts: Sequence[NativeFact],
+    effective: exclusion_list.Exclusions,
+    seeded_excluded: set[_SessionNode],
+) -> tuple[dict[SessionKey, _SessionNode], set[_SessionNode], set[_SessionNode]]:
+    path_only = exclusion_list.Exclusions(paths=(*effective.paths, *effective.files))
+    node_cache: dict[SessionKey, _SessionNode] = {}
+    session_cache: dict[_SessionNode, bool] = {}
+    path_cache: dict[Path, bool] = {}
+    directly_excluded: set[_SessionNode] = set()
+    children_of: dict[_SessionNode, set[_SessionNode]] = {}
+
+    def node_of(key: SessionKey) -> _SessionNode:
+        cached = node_cache.get(key)
+        if cached is None:
+            cached = _session_node(key)
+            node_cache[key] = cached
+        return cached
+
+    def session_covered(node: _SessionNode) -> bool:
+        cached = session_cache.get(node)
+        if cached is None:
+            cached = effective.covers_session(node[0], node[1])
+            session_cache[node] = cached
+        return cached
+
+    def path_covered(path: Path) -> bool:
+        cached = path_cache.get(path)
+        if cached is None:
+            cached = bool(path_only) and path_only.covers(path)
+            path_cache[path] = cached
+        return cached
+
+    for fact in facts:
+        node = node_of(fact.session)
+        if session_covered(node) or path_covered(fact.source):
+            directly_excluded.add(node)
+        if fact.parent is not None and (parent := node_of(fact.parent)) != node:
+            children_of.setdefault(parent, set()).add(node)
+        if fact.root_session is not None and (root := node_of(fact.root_session)) != node:
+            children_of.setdefault(root, set()).add(node)
+
+    seeds = (
+        directly_excluded | seeded_excluded | {anc for anc in children_of if session_covered(anc)}
+    )
+    excluded_descendants: set[_SessionNode] = set(seeded_excluded - directly_excluded)
+    queue = deque(seeds)
+    visited = set(seeds)
+    while queue:
+        current = queue.popleft()
+        for child in children_of.get(current, ()):
+            if child not in visited:
+                visited.add(child)
+                excluded_descendants.add(child)
+                queue.append(child)
+    return node_cache, directly_excluded, excluded_descendants
+
+
+def _filter_facts(
+    facts: Sequence[NativeFact],
+    sources: Sequence[UsageSource],
+    effective: exclusion_list.Exclusions,
+    seeded_excluded: set[_SessionNode],
+) -> _FilteredFacts:
+    if not effective and not seeded_excluded:
+        return _FilteredFacts(
+            [_fact(native_fact) for native_fact in facts],
+            set(),
+            frozenset(),
+            frozenset(),
+            False,
+        )
+    node_cache, directly_excluded, excluded_descendants = _propagate_exclusions(
+        facts, effective, seeded_excluded
+    )
+    source_idx_cache: dict[tuple[Agent, Path], int | None] = {}
+    kept_facts: list[UsageFact] = []
+    excluded: set[tuple[int | None, _ExcludedKey]] = set()
+    kept_sources: set[Path] = set()
+    dropped_sources: set[Path] = set()
+    dropped_misnamed = False
+    for native_fact in facts:
+        node = node_cache[native_fact.session]
+        if node in directly_excluded:
+            dropped_misnamed = True
+        elif node not in excluded_descendants:
+            kept_sources.add(native_fact.source)
+            kept_facts.append(_fact(native_fact))
+            continue
+        dropped_sources.add(native_fact.source)
+        cache_key = (native_fact.session.agent, native_fact.source)
+        if cache_key not in source_idx_cache:
+            source_idx_cache[cache_key] = _source_index_for_fact(sources, native_fact)
+        excluded.add((source_idx_cache[cache_key], (node[0], "session", node[1])))
+    return _FilteredFacts(
+        kept=kept_facts,
+        excluded=excluded,
+        purely_excluded_sources=frozenset(dropped_sources - kept_sources),
+        mixed_excluded_sources=frozenset(dropped_sources & kept_sources),
+        dropped_misnamed=dropped_misnamed,
+    )
+
+
+def _coverage_row(
+    scanned: _ScannedCoverage,
+    filtered: _FilteredFacts,
+    agent_exclusions: exclusion_list.Exclusions,
+    *,
+    day: date,
+    zone: tzinfo,
+) -> tuple[dict[str, object], _DayCoverage]:
+    saw_excluded = scanned.saw_list_excluded
+    kept: list[UsageDiagnostic] = []
+    for diagnostic in scanned.kept:
+        if diagnostic.source is not None and diagnostic.source in filtered.purely_excluded_sources:
+            saw_excluded = True
+        else:
+            kept.append(diagnostic)
+    complete = scanned.report.complete or (not kept and saw_excluded)
+    day_coverage = _classify_diagnostics(
+        scanned.source, kept, complete=complete, day=day, zone=zone
+    )
+    redaction_cache: dict[Path, bool] = {}
+
+    def redact(path: Path | None) -> str | None:
+        if path is None or path in filtered.mixed_excluded_sources:
+            return None
+        cached = redaction_cache.get(path)
+        if cached is None:
+            cached = bool(agent_exclusions) and agent_exclusions.covers(path)
+            redaction_cache[path] = cached
+        return None if cached else str(path)
+
     return (
         {
-            "harness": source.agent.value,
-            "root": str(source.root),
-            "admission": source.admission.value,
+            "harness": scanned.source.agent.value,
+            "root": str(scanned.source.root),
+            "admission": scanned.source.admission.value,
             "complete": complete,
-            "excluded_sessions": None if excluded_keys is None else len(excluded_keys),
+            "day_complete": day_coverage.day_complete,
+            "undated_gaps": day_coverage.undated_gaps,
+            "day_missing_usage": day_coverage.day_missing_usage,
+            "undated_missing_usage": day_coverage.undated_missing_usage,
+            "excluded_sessions": None if scanned.count_unknown else len(scanned.excluded_keys),
             "diagnostics": [
                 {
                     "code": diagnostic.code.value,
-                    "source": (
-                        None
-                        if diagnostic.source is None or configured.covers(diagnostic.source)
-                        else str(diagnostic.source)
-                    ),
+                    "source": redact(diagnostic.source),
                     "record_line": diagnostic.record_line,
+                    "record_timestamp_ms": diagnostic.record_timestamp_ms,
                 }
                 for diagnostic in kept
             ],
         },
-        excluded_keys,
+        day_coverage,
     )
 
 
@@ -429,35 +722,38 @@ def _document(
     payload = _expand_for_slugline(exclusion_list.full_list(extra))
     with _temp_exclude_file(payload) as exclude_path:
         result = read_usage(sources, exclude_file=exclude_path)
-    coverage: list[dict[str, object]] = []
-    source_excluded: list[set[tuple[str, ...]] | None] = []
-    all_excluded: set[tuple[str, ...]] | None = set()
-    for source, report in zip(sources, result.coverage, strict=True):
-        row, excluded_keys = _coverage(source, report, configured)
-        coverage.append(row)
-        source_excluded.append(excluded_keys)
-        if excluded_keys is None:
+    scanned = [
+        _scan_list_exclusions(source, report)
+        for source, report in zip(sources, result.coverage, strict=True)
+    ]
+    all_excluded: set[_ExcludedKey] | None = set()
+    seeded_excluded: set[_SessionNode] = set()
+    for item in scanned:
+        seeded_excluded.update(item.seeded_sessions)
+        if item.count_unknown:
             all_excluded = None
         elif all_excluded is not None:
-            all_excluded.update(excluded_keys)
-    kept_facts: list[UsageFact] = []
-    dropped_misnamed = False
-    for native_fact in result.facts:
-        if effective.covers_session(
-            native_fact.session.agent.value, native_fact.session.id
-        ) or effective.covers(native_fact.source):
-            dropped_misnamed = True
-            key = (native_fact.session.agent.value, "session", native_fact.session.id.casefold())
-            idx = _source_index_for_fact(sources, native_fact)
-            if idx is not None and (bucket := source_excluded[idx]) is not None:
-                bucket.add(key)
-                coverage[idx]["excluded_sessions"] = len(bucket)
-            if all_excluded is not None:
-                all_excluded.add(key)
-        else:
-            kept_facts.append(_fact(native_fact))
+            all_excluded.update(item.excluded_keys)
+    filtered = _filter_facts(result.facts, sources, effective, seeded_excluded)
+    for idx, key in filtered.excluded:
+        if idx is not None and not scanned[idx].count_unknown:
+            scanned[idx].excluded_keys.add(key)
+        if all_excluded is not None:
+            all_excluded.add(key)
+    agent_exclusions_cache: dict[Agent, exclusion_list.Exclusions] = {}
+    coverage: list[dict[str, object]] = []
+    day_coverages: list[_DayCoverage] = []
+    for item in scanned:
+        agent = item.source.agent
+        if agent not in agent_exclusions_cache:
+            agent_exclusions_cache[agent] = _agent_exclusions(effective, agent)
+        row, day_coverage = _coverage_row(
+            item, filtered, agent_exclusions_cache[agent], day=day, zone=zone
+        )
+        coverage.append(row)
+        day_coverages.append(day_coverage)
     complete = all(bool(row["complete"]) for row in coverage)
-    selected = partition_day(tuple(_drop_codex_fork_seed_facts(kept_facts)), day=day, zone=zone)
+    selected = partition_day(tuple(_drop_codex_fork_seed_facts(filtered.kept)), day=day, zone=zone)
     increments, unknown_increments = _rows(selected.increments, scope)
     observations, unknown_observations = _rows(selected.observations, scope)
     unallocated, unknown_unallocated = _rows(selected.unallocated, scope)
@@ -469,6 +765,10 @@ def _document(
             "zone": zone_name,
             "filter": None if scope is None else {"kind": scope.kind, "path": str(scope.path)},
             "complete": complete,
+            "day_complete": all(item.day_complete for item in day_coverages),
+            "undated_gaps": sum(item.undated_gaps for item in day_coverages),
+            "day_missing_usage": sum(item.day_missing_usage for item in day_coverages),
+            "undated_missing_usage": sum(item.undated_missing_usage for item in day_coverages),
             "excluded_sessions": None if all_excluded is None else len(all_excluded),
             "coverage": coverage,
             "excluded_ids": [asdict(exclusion) for exclusion in exclusions],
@@ -477,7 +777,7 @@ def _document(
             "unallocated": unallocated,
             "unknown_folder_facts": unknown_increments + unknown_observations + unknown_unallocated,
         },
-        dropped_misnamed,
+        filtered.dropped_misnamed,
     )
 
 

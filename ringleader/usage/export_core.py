@@ -34,6 +34,7 @@ class UsageFact:
     counter_series: CounterSeries | None = None
     native_field: str | None = None
     native_event_id: str | None = None
+    parent_session_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,26 @@ def retrieve_day(read: UsageRead, *, now: datetime, zone: tzinfo) -> DailyRetrie
     )
 
 
+def _timestamp_on_day(timestamp_ms: int, *, epoch_day: int, day: date, zone: tzinfo) -> bool:
+    # Python timezone offsets are strictly less than 24 hours.
+    return (
+        abs(timestamp_ms // 86_400_000 - epoch_day) <= 1
+        and (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=timestamp_ms))
+        .astimezone(zone)
+        .date()
+        == day
+    )
+
+
+def timestamp_on_day(timestamp_ms: int, *, day: date, zone: tzinfo) -> bool:
+    return _timestamp_on_day(
+        timestamp_ms,
+        epoch_day=(day - date(1970, 1, 1)).days,
+        day=day,
+        zone=zone,
+    )
+
+
 def partition_day(facts: Sequence[UsageFact], *, day: date, zone: tzinfo) -> DayFacts:
     epoch_day = (day - date(1970, 1, 1)).days
     increments: list[UsageFact] = []
@@ -94,14 +115,7 @@ def partition_day(facts: Sequence[UsageFact], *, day: date, zone: tzinfo) -> Day
             raise ValueError(f"unknown usage kind: {fact.kind!r}")
         if fact.kind == "whole_session" or fact.timestamp_ms is None:
             unallocated.append(fact)
-        # Python timezone offsets are strictly less than 24 hours.
-        elif (
-            abs(fact.timestamp_ms // 86_400_000 - epoch_day) <= 1
-            and (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=fact.timestamp_ms))
-            .astimezone(zone)
-            .date()
-            == day
-        ):
+        elif _timestamp_on_day(fact.timestamp_ms, epoch_day=epoch_day, day=day, zone=zone):
             if fact.kind == "incremental":
                 increments.append(fact)
             elif fact.kind == "cumulative":

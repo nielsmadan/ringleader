@@ -31,34 +31,49 @@ its reader, and is the authority for `--source`'s valid values.
 `daily_cli.py` expands the configured exclusion list (including registry forks, moved archives and
 known transcript paths) plus any `--exclude-id` entries via `exclusions.full_list()`, writes it to
 a temporary mode `0600` JSON file (unlinked on exit, error, `KeyboardInterrupt` and `SIGTERM`), and
-sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.2.0`)
+sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.3.0`)
 in one call. Entries rejected by Slugline's stricter format stop the run without echoing configured
-paths or IDs. It adapts native facts to the day partition in `export_core.py`, drops any fact whose session ID or
-source path is covered by the configured exclusion list or `--exclude-id` (for a listed session
-stored in a file named after another ID that Slugline still opened, counting it once in
-`excluded_sessions` and warning on stderr without ID or path to list its path too), turns
-Slugline's list-excluded `excluded` diagnostics into distinct `excluded_sessions` counts without
-exposing configured paths or IDs, redacts covered paths on other diagnostics, and preserves native
-coverage and structured diagnostics independently of date and path selection. Because Slugline
-matches only file names and paths, a Codex child thread and a fork made in the agent need their own
-entries on the exclusion list. See [Daily export](../user/usage-analytics.md#daily-export) for source admission
-requirements and invocations.
+paths or IDs. It adapts native facts (including `parent_session_id`) to the day partition in
+`export_core.py`, drops any fact whose session ID or source path is covered by the configured
+exclusion list or `--exclude-id` (for a listed session stored in a file named after another ID that
+Slugline still opened, counting it once in `excluded_sessions` and warning on stderr without ID or
+path to list its path too), and drops facts from subagents whose `parent`, `root_session`, or
+transitive parent chain across the same read matches an excluded session (including parent session
+IDs discovered inside list-excluded folders; case-insensitively and safely stopping on cycles,
+without emitting the misnamed-file warning and without making `complete` or `day_complete` false;
+where a parent chain cannot be followed because an intermediate session is absent or emitted no
+usage facts and no root is recorded, the fact is kept). Diagnostics from files whose facts were all
+excluded are suppressed alongside Slugline's list-excluded `excluded` diagnostics (files that emit
+zero facts and only diagnostics cannot be attributed to an excluded session); covered paths on other
+diagnostics are redacted to `null` per harness and path exclusion. It turns skipped sessions into
+distinct `excluded_sessions` counts without exposing configured paths or IDs, preserves remaining
+native coverage and structured diagnostics (including `record_timestamp_ms`) independently of date
+and path selection, and classifies each source's diagnostics for the asked day using
+`export_core.timestamp_on_day()` (the same zone rule as `partition_day()`). Because Slugline matches only file names and paths, a Codex child thread, a Pi
+subagent, and a fork made in the agent need their own entries on the exclusion list if Slugline
+should not open their files at all. See [Daily export](../user/usage-analytics.md#daily-export) for
+source admission requirements and invocations.
 
 ### Daily export JSON v1
 
-`rl usage daily` emits one JSON object. `version` remains `1`; `excluded_sessions` (at top level
-and on each `coverage` row) was added without changing the meaning of any existing field. These
-keys are always present in a result:
+`rl usage daily` emits one JSON object. `version` remains `1`; `excluded_sessions`, `day_complete`,
+`undated_gaps`, `day_missing_usage`, `undated_missing_usage` (at top level and on each `coverage`
+row), diagnostic `record_timestamp_ms`, and fact `parent_session_id` are additive fields that do not
+change the meaning of any existing field or exit code. These keys are always present in a result:
 
 | Field | Meaning |
 | --- | --- |
 | `version`, `kind` | `1`, `"usage_daily"`. |
 | `day`, `zone` | Local ISO calendar date and zone name, or `"system-local"` when using the system zoneinfo file. No UTC bounds are implied: local dates can be non-contiguous. |
 | `filter` | `null` or `{kind, path}`, where kind is `folder`, `tree`, or `repo`. |
-| `complete` | Boolean for the requested reader scope. Stays `true` when nothing but listed sessions was skipped; any other diagnostic or whole-root refusal makes it `false`. Does not promise coverage of omitted roots, every native format, every selected folder, or total spend. |
-| `excluded_sessions` | Distinct sessions skipped across all declared sources (integer, or `null` if a listed folder could not be listed to count its sessions). A session with multiple files, a subagent folder, or copies in two places counts once; a listed session absent from all sources does not count. |
-| `coverage` | One `{harness, root, admission, complete, excluded_sessions, diagnostics}` per declared source, in request order. `excluded_sessions` is the source's distinct skipped-session count (or `null` when a listed folder could not be listed). Each diagnostic is `{code, source, record_line}`; the last two may be null. List-excluded diagnostics are omitted from `diagnostics`; other diagnostics come from Slugline, with `source` set to `null` if it is covered by the configured exclusion list. |
-| `excluded_ids` | Exact requested `{harness, session_id}` entries from `--exclude-id`, in request order. Those sessions are skipped alongside any configured exclusion list; configured list IDs are never echoed here. |
+| `complete` | Boolean for the requested reader scope. Stays `true` when nothing but listed sessions or their subagents was skipped; any other diagnostic or whole-root refusal makes it `false`. Does not promise coverage of omitted roots, every native format, every selected folder, or total spend. |
+| `day_complete` | Boolean for the asked day in `zone` (converting diagnostic `record_timestamp_ms` with the same local-date zone rule as facts). `false` if any non-`missing_usage` reading gap lands on the asked day, or if any declared source as a whole was not read (refused admission, unsupported harness, invalid root, or unavailable/unsafe root or Codex `sessions`/`archived_sessions` or Antigravity `brain` store folder); `true` otherwise. Undated gaps in single files, subdirectories, or records do not make `day_complete` false, so consumers must check both `day_complete` and `undated_gaps`. |
+| `undated_gaps` | Total number of non-`missing_usage` reading gaps in single files, subdirectories, or records whose `record_timestamp_ms` is `null` (sum across `coverage`). Always inspect alongside `day_complete`. |
+| `day_missing_usage` | Total number of `missing_usage` diagnostics whose `record_timestamp_ms` lands on the asked day (sum across `coverage`). Missing agent figures are not reading gaps and do not make `day_complete` false. |
+| `undated_missing_usage` | Total number of `missing_usage` diagnostics with `record_timestamp_ms` `null` (sum across `coverage`), kept visible rather than dropped. |
+| `excluded_sessions` | Distinct sessions skipped across all declared sources (integer, or `null` if a listed folder could not be listed to count its sessions). A session with multiple files or copies in two places counts once; a listed session absent from all sources does not count. Each distinct skipped subagent session with its own native ID counts once (matching directly listed subagents and derived forks), while a Claude `<uuid>/subagents/` folder skipped unopened by Slugline counts with its parent session. |
+| `coverage` | One `{harness, root, admission, complete, day_complete, undated_gaps, day_missing_usage, undated_missing_usage, excluded_sessions, diagnostics}` per declared source, in request order. Each diagnostic is `{code, source, record_line, record_timestamp_ms}`; the last three may be null. List-excluded diagnostics and diagnostics from files whose facts were all excluded are omitted from `diagnostics`; other diagnostics come from Slugline, with `source` set to `null` if it is covered by a mixed-file exclusion or by that harness's exclusion list / `--exclude-id` or path exclusions. |
+| `excluded_ids` | Exact requested `{harness, session_id}` entries from `--exclude-id`, in request order. Those sessions (and their subagents) are skipped alongside any configured exclusion list; configured list IDs are never echoed here. |
 | `increments` | Timed native incremental-shaped observations whose event time lands on the target day. Two rows can describe overlapping work. |
 | `observations` | Timed native cumulative snapshots on the target day, not deltas. A missing baseline or a decrease does not establish spend or prove a reset. |
 | `unallocated` | Matching untimed observations (of any kind) and all matching whole-session totals, even when a total has a timestamp. These may recur in different day exports. The pinned reader emits no whole-session totals. |
@@ -66,7 +81,10 @@ keys are always present in a result:
 
 Each fact carries:
 
-- `harness` and exact native `session_id` (join on both); `native_field` and optional
+- `harness`, exact native `session_id` (join on both), and nullable `parent_session_id` from
+  Slugline's `UsageFact.parent` (`null` for top-level sessions, forks, resumes, or when the agent
+  records no parent): Codex and Pi name the direct parent session, Claude names the containing
+  top-level session, and Antigravity is always `null`. `native_field` and optional
   `native_event_id` identify the observed channel and event where the reader provides them.
   `source` and one-based `record_line` locate the observation, not the native session.
 - `kind` (`incremental`, `cumulative`, `whole_session`); `timestamp_ms` is the event time
