@@ -64,14 +64,12 @@ def _configured_homes() -> tuple[homes.UsageHome, ...]:
 
 def _configured_entries(sources: Sequence[str]) -> tuple[homes.HomeEntry, ...] | None:
     all_configured = _all_configured_homes()
-    configured = tuple(h for h in all_configured if h.source in aggregate.READERS)
-    if not configured:
+    if not any(h.source in aggregate.READERS for h in all_configured):
         return None
     entries, _active = homes.resolve_homes(
         sources,
-        configured,
+        all_configured,
         valid_sources=aggregate.READERS,
-        known_extra_labels={h.label for h in all_configured},
     )
     return entries if any(e.path is not None for e in entries) else None
 
@@ -383,7 +381,7 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
     latest, current, expired = _partition_windows(collect_windows(), now)
     claude_windows, claude_error = collect_claude_windows_report()
     claude_latest, claude_current, claude_expired = _partition_windows(claude_windows, now)
-    extra_codex = [h for h in _configured_homes() if h.source == "codex"]
+    configured_codex = tuple(h for h in _configured_homes() if h.source == "codex")
     extra_windows = [
         (
             h.label,
@@ -394,7 +392,7 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
                 now,
             ),
         )
-        for h in extra_codex
+        for h in configured_codex
     ]
 
     if args.json:
@@ -417,10 +415,21 @@ def _cmd_windows(argv: list[str], prog: str) -> int:
         print(json.dumps(payload, indent=2))
         return 0
 
-    _print_codex_windows(latest, current, expired, label="default" if extra_windows else None)
-    for label, (e_latest, e_current, e_expired) in extra_windows:
-        print()
+    codex_entries, _active = homes.resolve_homes(
+        ("codex",), configured_codex, valid_sources=("codex",)
+    )
+    has_default_codex = any(e.path is None for e in codex_entries)
+    shown_labels = {e.label for e in codex_entries if e.path is not None}
+    shown_extra = [item for item in extra_windows if item[0] in shown_labels]
+    printed_codex = False
+    if has_default_codex:
+        _print_codex_windows(latest, current, expired, label="default" if shown_extra else None)
+        printed_codex = True
+    for label, (e_latest, e_current, e_expired) in shown_extra:
+        if printed_codex:
+            print()
         _print_codex_windows(e_latest, e_current, e_expired, label=label)
+        printed_codex = True
     print()
     if not claude_latest:
         if claude_error is not None:
@@ -722,7 +731,11 @@ class _LocalTotals:
 
 
 def _left_out(
-    args: argparse.Namespace, sources: list[str], home_entries: Sequence[homes.HomeEntry] | None
+    args: argparse.Namespace,
+    sources: list[str],
+    home_entries: Sequence[homes.HomeEntry] | None,
+    *,
+    include_archived: bool | None = None,
 ) -> int | None:
     """How many sessions the exclusion list kept out of these stores, whatever their dates."""
     if not exclusions.current():
@@ -732,7 +745,8 @@ def _left_out(
         if home_entries is None
         else [reader for _label, reader in aggregate.tagged_readers(home_entries)]
     )
-    archived = aggregate.archive_readers(sources, archive_root()) if args.archived else []
+    want_archived = args.archived if include_archived is None else include_archived
+    archived = aggregate.archive_readers(sources, archive_root()) if want_archived else []
     return aggregate.excluded_sessions([*live, *archived])
 
 
@@ -796,26 +810,32 @@ def local_summary(argv: list[str], *, prog: str, epilog: str | None = None) -> i
 
     sources = args.source or sorted(aggregate.READERS)
     all_configured = _all_configured_homes()
-    configured_homes = tuple(h for h in all_configured if h.source in aggregate.READERS)
     try:
         home_entries, active_homes = homes.resolve_homes(
             sources,
-            configured_homes,
+            all_configured,
             args.home,
             valid_sources=aggregate.READERS,
-            known_extra_labels={h.label for h in all_configured},
         )
     except homes.HomeError as exc:
         ap.error(str(exc))
     multi_home = bool(args.home) or any(e.path is not None for e in home_entries)
     homes_opt = active_homes if multi_home else None
-    has_filter = any("=" not in raw for raw in args.home)
-    left_out = _left_out(args, sources, home_entries if multi_home else None)
+    requested_filters = tuple(raw.strip() for raw in args.home if "=" not in raw)
+    include_archived = args.archived and (
+        not requested_filters or homes.DEFAULT_HOME in requested_filters
+    )
+    left_out = _left_out(
+        args,
+        sources,
+        home_entries if multi_home else None,
+        include_archived=include_archived,
+    )
     records, since, until = _gather(
         args,
         sources,
         home_entries if multi_home else None,
-        active_homes=active_homes if has_filter else None,
+        active_homes=requested_filters or None,
     )
     scoped = (
         [r for r in records if aggregate.in_window(r, since, until)] if since or until else records

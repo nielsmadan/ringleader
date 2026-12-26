@@ -475,11 +475,11 @@ def _subscription_targets(
     sub_configured = tuple(h for h in configured if h.source in SOURCES)
     entries, _labels = homes.resolve_homes(
         requested,
-        sub_configured,
+        configured,
         home_args,
         valid_sources=SOURCES,
-        known_extra_labels={h.label for h in configured},
         require_filter_match=True,
+        store_key=None,
     )
     has_configured_antigravity = any(h.source == "antigravity" for h in sub_configured)
     has_default_antigravity = (
