@@ -69,6 +69,7 @@ _SESSION = {
     "keep": Lazy("keep", "cmd_keep"),
     "unkeep": Lazy("keep", "cmd_unkeep"),
     "name": Lazy("name", "cmd_name"),
+    "locate": Lazy("locate", "cmd_locate"),
     "search": Lazy("search", "cmd_search"),
     "relocate": Lazy("relocate", "cmd_relocate"),
     "whoami": Lazy("whoami", "cmd_whoami"),

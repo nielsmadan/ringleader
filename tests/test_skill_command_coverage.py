@@ -15,6 +15,7 @@ UNDOCUMENTED_BY_DESIGN = {
     "workspace": "relocation track, not the session track",
     "shell": "a human wires the rl shell function into their shell rc once",
     "session sweep": "run by the session-end hook, not by an agent",
+    "session locate": "plumbing for external programs to locate a session transcript",
     "update hooks": "hook lifecycle; the user runs it directly",
     "uninstall hooks": "hook lifecycle; the user runs it directly",
     "uninstall statusline": "statusline lifecycle; the user runs it directly",

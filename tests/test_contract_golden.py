@@ -112,6 +112,30 @@ def test_documents_match_the_committed_goldens(monkeypatch, tmp_path, capsys):
         *reg_arg,
     )
 
+    first_codex = next(
+        t for t in contract.inbox_threads(reg, NOW_DT.isoformat()) if t["source"] == "codex"
+    )
+    codex_file = (
+        Path(os.environ["CODEX_SESSIONS_DIR"])
+        / "2026"
+        / "09"
+        / "01"
+        / f"rollout-2026-09-01T10-00-00-{first_codex['sessionId']}.jsonl"
+    )
+    codex_file.parent.mkdir(parents=True, exist_ok=True)
+    codex_file.write_text("", encoding="utf-8")
+    location = _run(
+        cli.main,
+        capsys,
+        "session",
+        "locate",
+        "--source",
+        "codex",
+        first_codex["sessionId"],
+        "--json",
+        *reg_arg,
+    )
+
     assert (ok["status"], refused["status"], handoff["status"]) == ("ok", "refused", "ok")
     for name, doc in (
         ("contract-list.json", listing),
@@ -119,5 +143,6 @@ def test_documents_match_the_committed_goldens(monkeypatch, tmp_path, capsys):
         ("contract-outcome-ok.json", ok),
         ("contract-outcome-refused.json", refused),
         ("contract-handoff.json", handoff),
+        ("contract-session-location.json", location),
     ):
         _check(name, doc, roots)

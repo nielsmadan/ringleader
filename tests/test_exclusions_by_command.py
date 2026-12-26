@@ -788,3 +788,26 @@ def test_a_mark_on_an_excluded_session_stays(mark, undo, excluded, tmp_path, cap
 
     now = registry.load_registry(paths.default_registry())["threads"]
     assert (code != 0, now == marked) == (excluded, excluded)
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "pi"])
+def test_session_locate_hides_an_excluded_session_without_paths(agent, tmp_path, capsys):
+    path = add(agent, "hidden")
+    sid = session_id(agent, "hidden")
+    world.exclude(tmp_path, sessions=[(agent, sid)])
+
+    with world.opened_files() as opened:
+        code, out, err = rl(capsys, "session", "locate", "--source", agent, sid, "--json")
+
+    assert code == 0
+    assert err == ""
+    assert str(path) not in out and str(path) not in err
+    assert str(path) not in opened
+    assert json.loads(out) == {
+        "version": 1,
+        "kind": "session_location",
+        "session": f"{agent}:{sid}",
+        "state": "excluded",
+        "archivedAt": None,
+        "files": [],
+    }

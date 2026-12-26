@@ -21,6 +21,7 @@ rl --version
 rl inbox --json [--scan] [--registry=PATH]
 rl data export ID [ID ...] --json [--max-chars=N] [--registry=PATH]
 rl handoff triage --project=KEY --agent=AGENT --dry-run --json [--registry=PATH]
+rl session locate --source {claude-code,codex,pi} ID --json [--registry=PATH]
 
 rl session archive       ID GUARD
 rl session delete        ID GUARD
@@ -54,6 +55,11 @@ GUARD := [--json] --if-mtime=MTIME [--if-fingerprint=FP] [--registry=PATH]
   project and prints the directory and argv without launching anything (see `handoff` below). The
   client launches the same command without `--dry-run --json` in a terminal: `rl` then `chdir`s
   to that directory and `execvpe`s the agent, as `rl resume` does.
+- **`rl session locate --source {claude-code,codex,pi} ID --json`** reports where a session's
+  transcript files live without opening any transcript or agent database and without writing,
+  scanning, unarchiving, or creating a lock file (see `session_location` below). Exit 0 for every
+  state; exit 1 with an `error` document when the registry or exclusion list cannot be read; exit 2
+  with nothing on stdout for usage errors.
 - **The seven session verbs** apply one decision to one session when called with the guard; see
   Guarded decisions. Without `--json` and without any `--if-*` flag they are the plain verbs and
   behave as they always did.
@@ -293,6 +299,51 @@ The output of `rl handoff triage --dry-run --json`.
 A refusal exits 0 like any printed document. Without `--json`, a refusal prints
 `rl-handoff: <message>` on stderr and exits 1, and `--dry-run` prints the directory and argv for
 humans.
+
+### `session_location`
+
+The output of `rl session locate --source {claude-code,codex,pi} ID --json [--registry=PATH]`.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `version`, `kind` | `1`, `"session_location"` | |
+| `session` | string | `"<source>:<id>"`, always echoing the requested `ID`. |
+| `state` | string | `"live"`, `"archived"`, `"deleted"`, `"excluded"`, or `"unknown"`. |
+| `archivedAt` | string or null | ISO 8601 timestamp from the archived registry record when present (null for `excluded`, `deleted`, `unknown`, or unarchived `live`). |
+| `files` | `LocatedFile[]` | Transcript files found on disk. Empty for `excluded`, `deleted`, `unknown`, and compacted/missing `archived`. |
+
+Each `LocatedFile` is `{"path": "/abs/….jsonl", "place": "live" | "archive"}`. For `--source codex`
+only, each entry also includes `"threadId"` and `"rolloutId"` parsed from the rollout filename
+(`rolloutId` equals `threadId` when the filename has no `_<rollout>` suffix); other sources do not
+include these two keys.
+
+State rules:
+
+- `excluded`: matched by requested ID, any stored record (including lineage), any discovered path,
+  or (for `codex`) the thread ID of any discovered file. `files` is always `[]`, `archivedAt` is
+  `null`, and no path or thread ID appears on stdout or stderr.
+- `live`: at least one transcript file exists in the agent's home (resolved from the environment,
+  e.g. `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`), found on disk by name even if the
+  session was never scanned. For `codex`, this includes both `$CODEX_HOME/sessions` and
+  `$CODEX_HOME/archived_sessions` (Codex's own archive): files in `archived_sessions` are still in
+  the agent's home, so their `place` is `"live"` and `state` is `"live"` (`"archive"` is reserved
+  for Ringleader's archive). `live` does not mean the session is currently running. If files exist
+  in both the agent's home and Ringleader's archive (for example a multi-part Codex thread where
+  one part was archived and the rest remain in `sessions` or `archived_sessions`), `state` is
+  `"live"`, all parts are listed oldest first, and `archivedAt` comes from the archived record if
+  present.
+- `archived`: no live files exist, and either an `archived` registry record exists (with `files: []`
+  when the transcript was compacted or is missing) or archive file(s) exist on disk.
+- `deleted`: no files on disk, no `archived` record, and a `deleted` registry record exists.
+- `unknown`: no files on disk and neither `archived` nor `deleted` (including a stale live record
+  in `threads` whose transcript file is gone).
+
+For `--source codex`, `ID` may be either a thread ID or a rollout ID (the second ID in
+`rollout-<time>-<thread>_<rollout>.jsonl[.zst]`). Every file whose filename has that thread ID or
+rollout ID is listed, oldest first, preferring plain `.jsonl` over `.jsonl.zst` when both exist.
+When `ID` is only a rollout ID, `state` and `archivedAt` come from the thread's record and where
+the file lies while `session` keeps the requested ID; if no file exists, `"deleted"` and `"unknown"`
+cannot name the thread so the state is `"unknown"`.
 
 `error` documents are `{version: 1, kind: "error", message: string}`.
 

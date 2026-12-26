@@ -134,6 +134,7 @@ ELSEWHERE = {
     "data transaction resume": "test_an_interrupted_conversion_of_an_excluded_session_stays_put",
     "session fork-checkpoint": "test_a_checkpoint_of_an_excluded_session_is_not_opened",
     "session fork-checkpoint-discard": "test_a_private_copy_of_an_excluded_session_can_be_discarded",
+    "session locate": "test_session_locate_hides_an_excluded_session_without_paths",
     "mem complete": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
     "mem delete": "test_the_codex_memory_of_an_excluded_session_is_left_alone",
     "mem detail": "test_the_codex_memory_of_an_excluded_session_is_left_alone",

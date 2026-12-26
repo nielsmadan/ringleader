@@ -293,6 +293,7 @@ failure prints `rl-<verb>: <message>` to stderr and exits 1. See
 | `rl session mark reviewed <id>` | Skip an open session until it changes. Guard flags. |
 | `rl session mark cleaned <selector>` | Record a project as just-triaged. `--at <iso>` |
 | `rl session relocate <id> <path>` | Re-point one session at a directory it moved to: its record and the agent's session storage, so it stays resumable. `--registry-only` |
+| `rl session locate --source {claude-code,codex,pi} <id>` | Report where a session's transcript files live now (live home, archive, deleted, excluded, or unknown) without opening any transcript or agent database and without writing or scanning. `--json`, `--registry PATH`. `live` means the file is in the agent's home (not that the session is running; for `codex`, includes both `sessions` and `archived_sessions`, while `archive` is Ringleader's archive); a stale live registry record with no file on disk reports `unknown`; files in both places report `live` with all files listed and `archivedAt` from the archive record if present. For `codex`, `<id>` may be a thread ID or rollout ID, all matching parts are listed oldest first with `threadId` and `rolloutId`, and exclusions are checked against the thread ID as well. |
 | `rl session whoami` | Print the source and session id `rl` resolves for the session it's running inside. Backs `--current`. |
 
 ## `rl mem`

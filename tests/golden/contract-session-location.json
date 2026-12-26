@@ -1,0 +1,15 @@
+{
+  "archivedAt": null,
+  "files": [
+    {
+      "path": "/fixture/_codex/sessions/2026/09/01/rollout-2026-09-01T10-00-00-eeeacbe2-26e8-7555-5790-f82ec1d3fcff.jsonl",
+      "place": "live",
+      "rolloutId": "eeeacbe2-26e8-7555-5790-f82ec1d3fcff",
+      "threadId": "eeeacbe2-26e8-7555-5790-f82ec1d3fcff"
+    }
+  ],
+  "kind": "session_location",
+  "session": "codex:eeeacbe2-26e8-7555-5790-f82ec1d3fcff",
+  "state": "live",
+  "version": 1
+}
