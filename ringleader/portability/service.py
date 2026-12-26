@@ -43,7 +43,13 @@ from .operations import (
     fsync_directory,
     publisher_path,
 )
-from .snapshot import SourceSnapshot, TransformOptions, check_source_parents
+from .snapshot import (
+    SourceParents,
+    SourceSnapshot,
+    TransformOptions,
+    check_source_parents,
+    read_source_parents,
+)
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,12 @@ class TargetChanged(PreservationError):
     pass
 
 
+@dataclass(frozen=True)
+class LineageMirror:
+    path: Path
+    lock_timeout: float | None = None
+
+
 class ConversionService:
     def __init__(
         self,
@@ -168,11 +180,13 @@ class ConversionService:
         *,
         registry_path: Path | None = None,
         operations_path: Path | None = None,
+        lineage_mirror: LineageMirror | None = None,
         fault: Callable[[str, Operation], None] | None = None,
     ) -> None:
         self.adapters = adapters
         self.runner = runner
         self.registry_path = registry_path or default_registry()
+        self.lineage_mirror = lineage_mirror
         self.store = OperationStore(operations_path or conversion_operations_dir())
         self.fault = fault
 
@@ -215,7 +229,9 @@ class ConversionService:
         snapshot: SourceSnapshot | None,
         *,
         parents_checked: bool = False,
-    ) -> tuple[SourceRequest, SourceSnapshot]:
+        source_parents: SourceParents | None = None,
+        record_parents: bool = True,
+    ) -> tuple[SourceRequest, SourceSnapshot, SourceParents]:
         exclusions.check_session(
             request.source.identity.agent, request.source.identity.native_id, self.registry_path
         )
@@ -224,19 +240,40 @@ class ConversionService:
             snapshot = self.adapters.reader(source.identity.agent).snapshot(source)
         if snapshot.conversation.source != source.identity:
             raise PreservationError("Source snapshot identity disagrees with selection")
+        active_exclusions = bool(exclusions.current(self.registry_path))
         if snapshot.files:
-            check_source_parents(
-                source.identity.agent,
-                source.identity.native_id,
-                snapshot.files[0].data,
-                registry=self.registry_path,
-            )
-        elif not parents_checked and exclusions.current(self.registry_path):
+            if active_exclusions:
+                parents = check_source_parents(
+                    source.identity.agent,
+                    source.identity.native_id,
+                    snapshot.files[0].data,
+                    registry=self.registry_path,
+                )
+            elif record_parents:
+                parents = read_source_parents(
+                    source.identity.agent,
+                    source.identity.native_id,
+                    snapshot.files[0].data,
+                    strict=False,
+                )
+            else:
+                parents = SourceParents()
+        elif not parents_checked and active_exclusions:
             raise exclusions.SessionExcluded(
                 f"{source.identity.agent}:{source.identity.native_id} "
                 "could not be checked against the exclusion list"
             )
-        return source, snapshot
+        else:
+            parents = source_parents or SourceParents()
+            if active_exclusions and (parents.ids or parents.paths):
+                exclusions.check_parent(
+                    source.identity.agent,
+                    source.identity.native_id,
+                    parent_ids=parents.ids,
+                    parent_paths=parents.paths,
+                    registry=self.registry_path,
+                )
+        return source, snapshot, parents
 
     def prepare(
         self,
@@ -244,8 +281,11 @@ class ConversionService:
         *,
         snapshot: SourceSnapshot | None = None,
         parents_checked: bool = False,
+        source_parents: SourceParents | None = None,
     ) -> PreparedConversion:
-        source, snapshot = self._source_snapshot(request, snapshot, parents_checked=parents_checked)
+        source, snapshot, parents = self._source_snapshot(
+            request, snapshot, parents_checked=parents_checked, source_parents=source_parents
+        )
         options = TransformOptions(
             compact=request.compact, portable_version=PORTABLE_TRANSFORM_VERSION
         )
@@ -297,6 +337,9 @@ class ConversionService:
             "fork" if request.fork else "convert",
             transformed.report if transformed else None,
             str(self.registry_path.resolve()),
+            source_parents=parents.ids,
+            source_parent_paths=parents.paths,
+            source_parents_incomplete=parents.incomplete,
         )
         return PreparedConversion(
             source.identity,
@@ -461,7 +504,7 @@ class ConversionService:
     def reusable(
         self, request: ConversionRequest, *, snapshot: SourceSnapshot | None = None
     ) -> ConversionResult | None:
-        source, snapshot = self._source_snapshot(request, snapshot)
+        source, snapshot, _ = self._source_snapshot(request, snapshot, record_parents=False)
         options = TransformOptions(
             compact=request.compact, portable_version=PORTABLE_TRANSFORM_VERSION
         )
@@ -570,6 +613,14 @@ class ConversionService:
                     artifacts.snapshot.files[0].data,
                     registry=self.registry_path,
                 )
+            elif artifacts.source_parents or artifacts.source_parent_paths:
+                exclusions.check_parent(
+                    operation.source.agent,
+                    operation.source.native_id,
+                    parent_ids=artifacts.source_parents,
+                    parent_paths=artifacts.source_parent_paths,
+                    registry=self.registry_path,
+                )
             return self._run(operation, artifacts, reused=True)
 
     def list_transactions(self) -> tuple[Operation | UnreadableOperation, ...]:
@@ -661,6 +712,7 @@ class ConversionService:
         if not checked:
             _check_stage(artifacts.conversation, self.adapters.writer(stage.identity.agent), stage)
             self._metadata(stage, artifacts.conversation.title)
+        operation = self._lineage(operation, artifacts)
         operation = self._index(operation, stage, artifacts.index_intent, explicit=explicit)
         for index in range(len(stage.files)):
             operation = self._file(operation, stage, index, explicit=explicit)
@@ -979,6 +1031,61 @@ class ConversionService:
         self._point("after:database:action", operation)
         return self._step(operation, Step("database", "done"))
 
+    def _lineage_dict(
+        self, operation: Operation, artifacts: Artifacts, profile_name: str
+    ) -> dict[str, Any]:
+        lineage: dict[str, Any] = {
+            "operationId": operation.id,
+            "kind": artifacts.kind,
+            "source": {"agent": operation.source.agent, "nativeId": operation.source.native_id},
+            "target": {"agent": operation.target.agent, "nativeId": operation.target.native_id},
+            "snapshot": artifacts.snapshot.identity(artifacts.options),
+            "branch": artifacts.snapshot.conversation.branch_id,
+            "compact": artifacts.options.compact,
+            "createdAt": operation.created_at,
+            "profile": profile_name,
+        }
+        if artifacts.source_parents:
+            lineage["sourceParents"] = [
+                {"agent": operation.source.agent, "nativeId": pid}
+                for pid in artifacts.source_parents
+            ]
+        if artifacts.source_parent_paths:
+            lineage["sourceParentPaths"] = list(artifacts.source_parent_paths)
+        if artifacts.source_parents_incomplete:
+            lineage["sourceParentsIncomplete"] = True
+        return lineage
+
+    def _lineage(self, operation: Operation, artifacts: Artifacts) -> Operation:
+        if (
+            self.lineage_mirror is None
+            or self.lineage_mirror.path.resolve() == self.registry_path.resolve()
+        ):
+            return operation
+        lineage = self._lineage_dict(operation, artifacts, artifacts.stage.profile.name)
+
+        def mutation(reg: dict[str, Any]) -> None:
+            try:
+                registry.record_conversion_lineage(reg, lineage)
+            except ValueError as exc:
+                raise OperationConflict(str(exc)) from exc
+
+        previous = operation.step("lineage")
+        # pre-upgrade journal past step 0, or already-completed lineage step: mirror without altering steps
+        if (previous is None and operation.steps) or (previous and previous.phase == "done"):
+            registry.mutate_registry(
+                self.lineage_mirror.path, mutation, lock_timeout=self.lineage_mirror.lock_timeout
+            )
+            return operation
+        if previous is None:
+            operation = self._step(operation, Step("lineage", "intent"))
+        self._point("before:lineage:action", operation)
+        registry.mutate_registry(
+            self.lineage_mirror.path, mutation, lock_timeout=self.lineage_mirror.lock_timeout
+        )
+        self._point("after:lineage:action", operation)
+        return self._step(operation, Step("lineage", "done"))
+
     def _registry(
         self, operation: Operation, artifacts: Artifacts, *, create_active: bool = True
     ) -> Operation:
@@ -988,17 +1095,7 @@ class ConversionService:
         if previous is None:
             operation = self._step(operation, Step("registry", "intent"))
         stage = artifacts.stage.native()
-        lineage = {
-            "operationId": operation.id,
-            "kind": artifacts.kind,
-            "source": {"agent": operation.source.agent, "nativeId": operation.source.native_id},
-            "target": {"agent": operation.target.agent, "nativeId": operation.target.native_id},
-            "snapshot": artifacts.snapshot.identity(artifacts.options),
-            "branch": artifacts.snapshot.conversation.branch_id,
-            "compact": artifacts.options.compact,
-            "createdAt": operation.created_at,
-            "profile": stage.profile.name,
-        }
+        lineage = self._lineage_dict(operation, artifacts, stage.profile.name)
 
         metadata = {
             "source": operation.target.agent,
@@ -1086,7 +1183,10 @@ class ConversionService:
             if operation.state == "rolled_back":
                 self.store.discard_artifacts(operation.id)
                 return operation
-            if any(not step.name.startswith("prepare:") for step in operation.steps):
+            if any(
+                step.name != "lineage" and not step.name.startswith("prepare:")
+                for step in operation.steps
+            ):
                 raise PreservationError(
                     "External publication intent exists; rollback refused, use forward recovery"
                 )

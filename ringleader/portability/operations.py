@@ -139,6 +139,9 @@ class Artifacts:
     kind: Literal["convert", "fork"]
     report: CompactReport | None
     registry_path: str
+    source_parents: tuple[str, ...] = ()
+    source_parent_paths: tuple[str, ...] = ()
+    source_parents_incomplete: bool = False
 
     def key(self) -> str:
         return digest(
@@ -403,7 +406,7 @@ class OperationStore:
         if len(set(names)) != len(names):
             raise PreservationError("Duplicate conversion boundary")
         if any(
-            re.fullmatch(r"index|database|registry|prepare:\d+|file:\d+", name) is None
+            re.fullmatch(r"lineage|index|database|registry|prepare:\d+|file:\d+", name) is None
             for name in names
         ):
             raise PreservationError("Unknown conversion boundary")
@@ -451,7 +454,11 @@ class OperationStore:
             for index in range(len(stage.files))
             for name in (f"prepare:{index}", f"file:{index}")
         ]
-        expected = (["index"] if has_index else []) + file_names
+        expected = (
+            (["lineage"] if "lineage" in names else [])
+            + (["index"] if has_index else [])
+            + file_names
+        )
         expected += (["database"] if stage.database_payload is not None else []) + ["registry"]
         if operation.terminal_lifecycle:
             native_steps = tuple(step for step in operation.steps if step.name != "registry")

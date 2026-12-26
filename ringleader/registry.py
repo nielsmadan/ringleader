@@ -192,8 +192,13 @@ def save_registry(path: str | Path, reg: dict[str, Any]) -> None:
         _write_registry(Path(path), reg)
 
 
-def mutate_registry(path: str | Path, mutation: Callable[[dict[str, Any]], object]) -> Registry:
-    with registry_lock(Path(path)):
+def mutate_registry(
+    path: str | Path,
+    mutation: Callable[[dict[str, Any]], object],
+    *,
+    lock_timeout: float | None = None,
+) -> Registry:
+    with registry_lock(Path(path), timeout=lock_timeout):
         current = _load(path)
         mutation(current)
         if Path(path).exists() and dict(current) == current.baseline:
@@ -715,6 +720,14 @@ def conversion_lineage(
     return tuple(item for item in entries.values() if qualified in (item["source"], item["target"]))
 
 
+def record_conversion_lineage(reg: dict[str, Any], lineage: dict[str, Any]) -> None:
+    lineages = reg.setdefault("conversionLineage", {})
+    existing = lineages.get(lineage["operationId"])
+    if existing is not None and existing != lineage:
+        raise ValueError("Registry lineage collision")
+    lineages[lineage["operationId"]] = lineage
+
+
 def register_conversion(
     reg: dict[str, Any],
     metadata: dict[str, Any],
@@ -723,6 +736,9 @@ def register_conversion(
     *,
     create_active: bool = True,
 ) -> None:
+    existing_recorded = reg.get("conversionLineage", {}).get(lineage["operationId"])
+    if existing_recorded is not None and existing_recorded != lineage:
+        raise ValueError("Registry lineage collision")
     _, existing = session_lifecycle(reg, metadata["session_id"], source=metadata["source"])
     if existing is not None:
         existing_lineage = session_lineage(existing)
@@ -737,7 +753,7 @@ def register_conversion(
         record["lineage"] = lineage
         record["nativeRoots"] = native_roots
         reg["threads"].append(record)
-    reg.setdefault("conversionLineage", {})[lineage["operationId"]] = lineage
+    record_conversion_lineage(reg, lineage)
 
 
 def cached_session(

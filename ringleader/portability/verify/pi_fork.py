@@ -441,7 +441,9 @@ class _Fork:
     child: _Session
 
     def create(self) -> CheckpointResult:
-        return pi_checkpoint.fork_checkpoint(self.request, self.executable)
+        return pi_checkpoint.fork_checkpoint(
+            self.request, self.executable, lineage_registry=self.base / "lineage-registry.json"
+        )
 
     def unforked(self) -> dict[str, Any]:
         """The next request that Pi sends when it continues the copy itself."""

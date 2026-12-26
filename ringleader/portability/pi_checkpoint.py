@@ -34,7 +34,7 @@ from .launch import ProbeRunner
 from .model import Checkpoint, Conversation, Identity, PreservationError
 from .operations import ContextCount, digest, encode
 from .pi import PROFILE, PiAdapter, read_rows
-from .snapshot import SourceSnapshot
+from .snapshot import SourceSnapshot, pi_parents_from_rows
 from .verification import TIERS, VerificationRecord, load_verified
 from .verify.wrapper import with_wrapper_hint
 
@@ -165,12 +165,14 @@ def _project(request: CheckpointRequest, data: bytes, identity: Identity) -> PiP
             *pi_history.omitted(header, rows[1:], path),
             *_reduced(original, conversation),
         }
+        parents = pi_parents_from_rows(rows, identity.native_id, strict=False)
         return PiProjection(
             SourceSnapshot(conversation, (), PROFILE.name),
             tuple(sorted(omitted)),
             _hidden(conversation, customs),
             _origins(path),
             customs,
+            source_parents=parents,
         )
 
 
@@ -405,8 +407,13 @@ HARNESS = CheckpointHarness(
 )
 
 
-def fork_checkpoint(request: CheckpointRequest, executable: str | None = None) -> CheckpointResult:
+def fork_checkpoint(
+    request: CheckpointRequest,
+    executable: str | None = None,
+    *,
+    lineage_registry: Path | None = None,
+) -> CheckpointResult:
     if request.source_agent != AGENT:
         raise CheckpointRefusal("unsupported_harness", "Only Pi is supported")
     harness = replace(HARNESS, adapter=partial(_adapter, executable=executable))
-    return publish_checkpoint(request, harness, ProbeRunner())
+    return publish_checkpoint(request, harness, ProbeRunner(), lineage_registry=lineage_registry)

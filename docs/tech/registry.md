@@ -78,7 +78,7 @@ APIs release the lock on failure. `persist=False` refreshes create no file or lo
 | `threads` | live sessions — the working set |
 | `archived` | archived sessions, each with the full thread record for restore |
 | `deleted` | tombstones for removed or excluded sessions; excluded transcripts remain on disk |
-| `conversionLineage` | authoritative operation-keyed source/target conversion and fork relations |
+| `conversionLineage` | authoritative operation-keyed source/target conversion and fork relations (including checkpoint forks and recorded source parents, without creating session rows for checkpoint forks) |
 | `memoryEntries` | active native memory metadata keyed by source and memory ID, including the first observation time, observed revision generation and validated Git project metadata. Legacy Claude paths acquire an ID on load. Native content stays in its source. |
 | `memoryAbsences` | last confirmed disappearance per source and memory ID. A later appearance starts a fresh review cycle even when the native identity and content match. |
 | `memoryScannedAt` / `memoryStores` / `memorySources` | per-store memory scan times, completeness and capability snapshots for cached views. A complete store observation may drop missing entries. A complete configuration inventory marks omitted stores inactive, preserving their cached rows for a future return. |
@@ -131,9 +131,11 @@ lineage collision checks, nested tombstone updates, and creation of converted th
 The conversion service calls it within `mutate_registry()`.
 
 Conversion fields `lineage` and `nativeRoots` are preserved by scans and lifecycle
-transitions. `conversionLineage` retains relationships even after target deletion;
-operation journals under `conversion/` supply recovery evidence. See
-[session portability](session-portability.md).
+transitions. `conversionLineage` retains relationships even after target deletion and also holds
+checkpoint-fork entries (plus optional `sourceParents`, `sourceParentPaths` and
+`sourceParentsIncomplete` fields) written via `record_conversion_lineage()` without touching
+`threads`, `archived` or `deleted`; operation journals under `conversion/` supply recovery
+evidence. See [session portability](session-portability.md).
 
 A new thread starts at `status: "unclassified"` with the judgment fields empty.
 

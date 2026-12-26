@@ -6,6 +6,7 @@ import os
 import signal
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
@@ -163,13 +164,31 @@ def retention_lock() -> AbstractContextManager[bool]:
     return _try_lock("retention.lock")
 
 
+class RegistryBusy(TimeoutError):
+    """Another process held the registry lock past the caller's wait bound."""
+
+
 @contextmanager
-def registry_lock(path: Path) -> Iterator[None]:
+def registry_lock(path: Path, *, timeout: float | None = None) -> Iterator[None]:
     path = path.resolve()
     lock_path = path.with_name(path.name + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if timeout is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + max(0.0, timeout)
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as exc:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RegistryBusy(
+                            f"registry lock busy after {timeout:g}s: {lock_path}"
+                        ) from exc
+                    time.sleep(min(0.02, remaining))
         try:
             yield
         finally:

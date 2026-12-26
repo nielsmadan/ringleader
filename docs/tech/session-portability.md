@@ -112,12 +112,15 @@ Success (exit 0) is one JSON object with `version: 1`, `status: "created"` or
 Refusal (nonzero) is `{ "version": 1, "status": "refused", "error": {
 "code": "…", "message": "…" } }`. Branch on `code`, not the explanatory
 message: `invalid_request`, `unsupported_harness`, `unsafe_path`, `unsafe_source`,
-`source_changed`, `source_identity_mismatch`, `unfinished_turn`, `unsupported_history`,
-`unsupported_writer`, `unsupported_destination` (Claude Code and Codex), `writer_changed`,
-`operation_conflict`, `operation_discarded`, `cleanup_failed` or `publication_failed`.
+`source_changed`, `source_identity_mismatch`, `excluded_session`, `unfinished_turn`,
+`unsupported_history`, `unsupported_writer`, `unsupported_destination` (Claude Code and Codex),
+`writer_changed`, `registry_busy`, `operation_conflict`, `operation_discarded`, `cleanup_failed`
+or `publication_failed`.
 
 The fork uses the [private journal](#private-journal-and-recovery): retries, discarding, and
-what a forced end can leave behind are described there.
+what a forced end can leave behind are described there. See
+[checkpoint exclusions and lineage](#checkpoint-exclusions-and-lineage) for `excluded_session`,
+`registry_busy`, and cross-home lineage propagation.
 
 An operation that an earlier version of this command started for Pi refuses with
 `operation_conflict`; see [operations of earlier versions](#operations-of-earlier-versions).
@@ -187,9 +190,10 @@ destination home, `/etc/codex` and `.codex/` in the destination cwd and its ance
 - A model item, field or content block that this version does not know refuses, because leaving
   it out would change what the model knows. The message names its kind, never its content.
 - If a session that is [excluded](../user/unattended-cleanup.md#sessions-that-must-never-be-opened)
-  wrote part of the copy, or is named in one of its headers, the command refuses with
-  `publication_failed`, as for a source that is excluded itself, and does not say which session
-  it is. Repeating the command does not help.
+  is the source, an ancestor of the source, wrote part of the copy, or is named in one of its
+  headers, the command refuses with `excluded_session` (the same code across Claude Code, Codex
+  and Pi) and does not name a listed session unless it is the source that the caller named.
+  Repeating the command does not help.
 
 **Joining the files of one session.** When turns are taken back, Codex 0.179.0 starts a new file
 whose first row, a `session_meta`, has a `history_base`: the older rollout (`thread_id`) and where
@@ -272,10 +276,6 @@ compared with the copy, piece by piece. A difference that `omitted_setup` does n
 These rules differ from those of an ordinary conversion from Codex, which reads the same file
 with a reader of its own: that one skips some unknown records with a warning, and refuses some
 sessions that a fork carries.
-
-**Known limit: excluded sessions and a second home.** Each destination home keeps its own record
-of which session a fork came from. A fork of a fork is refused with `unsupported_history` if the
-first source is excluded, but only if both forks are in the same destination home.
 
 ### Codex launch
 
@@ -464,6 +464,33 @@ owner:
   command was killed before it finished.
 
 Delete both by hand once you have looked for the session and no `rl` process is running.
+
+## Checkpoint exclusions and lineage
+
+Every checkpoint fork (Claude Code, Codex, and Pi) records its lineage — including any parents
+the source transcript named — into the default registry's `conversionLineage` before publishing
+any session file, index entry or database row, without adding a row to `threads`, `archived` or
+`deleted`. A fork of a fork across homes is therefore covered by the exclusion list for
+`fork-checkpoint`, conversion, `rl data exclusions --check`, search, usage and clean-up, and
+refuses `fork-checkpoint` with `excluded_session` without opening the file.
+
+- If the default registry's lock is held for more than 5 s (for example by a concurrent scan or
+  clean-up), the command refuses with `registry_busy` before publishing anything; a repeat with
+  the same operation ID is safe. `rl session fork-checkpoint-discard` does not wait for the
+  default registry and deletes the private copy even while that lock is held.
+- If the default registry cannot be written, the command refuses with `publication_failed` before
+  publishing anything, so no session is published without lineage.
+- Lineage of a publication that never finished (interrupted or discarded before any file was
+  published) stays recorded in `conversionLineage`; it is harmless and creates no session row.
+- If a source transcript had an unreadable parent field while no exclusion list was in use, the
+  fork proceeds and marks `sourceParentsIncomplete: true` in its lineage entry; a later exclusion
+  list does not exclude the fork based on that unknown field alone.
+- **Forks made before this change** have their lineage only in
+  `<destination>/.ringleader-checkpoints/registry.json`. Ringleader reads that file automatically
+  for default agent homes, configured `usage_homes` and the current `--destination-home` (without
+  opening any transcript). A fork made before this change in another, unconfigured home is only
+  seen if you pass `--registry <destination>/.ringleader-checkpoints/registry.json` or register
+  that home with `rl config usage-home add`.
 
 ## Self-verification
 

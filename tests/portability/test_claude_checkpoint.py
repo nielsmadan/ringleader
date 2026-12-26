@@ -519,6 +519,12 @@ def test_refuses_a_source_replaced_during_conversion(
 
 BEFORE_LINK = [
     "after:create",
+    "before:lineage:intent",
+    "after:lineage:intent",
+    "before:lineage:action",
+    "after:lineage:action",
+    "before:lineage:done",
+    "after:lineage:done",
     "before:prepare:0:intent",
     "after:prepare:0:intent",
     "before:prepare:0:action",

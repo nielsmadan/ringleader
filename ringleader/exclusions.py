@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import unicodedata
+from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -20,7 +22,7 @@ from typing import Any, Final
 
 from .agents import SESSION_AGENTS, canonical_agent, display_agent, session_lineage, source_of
 from .config import ConfigError, _parse
-from .paths import config_path, default_registry
+from .paths import checkpoint_registry, claude_config_dir, config_path, default_registry
 from .stateio import loads_strict
 
 VERSION: Final = 1
@@ -113,8 +115,55 @@ def _row_session(record: Mapping[str, Any]) -> Session:
     return source_of(record), str(record.get("sessionId"))
 
 
+_CHECKPOINT_AGENTS: Final = frozenset({"claude", "codex", "pi"})
+
+
 def _end(lineage: Mapping[str, Any], end: str) -> Session:
-    return str(lineage[end]["agent"]), str(lineage[end]["nativeId"])
+    if not isinstance(lineage, Mapping):
+        raise TypeError("lineage entry must be an object")
+    side = lineage[end]
+    if not isinstance(side, Mapping):
+        raise TypeError(f"lineage {end} must be an object")
+    agent, native_id = side["agent"], side["nativeId"]
+    if not isinstance(agent, str) or not agent or not isinstance(native_id, str) or not native_id:
+        raise TypeError(f"lineage {end} must hold non-empty string agent and nativeId")
+    return agent, native_id
+
+
+def _lineage_parent_paths(lineage: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = lineage.get("sourceParentPaths")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(path, str) for path in raw):
+        raise TypeError("sourceParentPaths must be a list of strings")
+    if any("\0" in path for path in raw):
+        raise ValueError("sourceParentPaths must not contain NUL bytes")
+    return tuple(path for path in raw if path)
+
+
+def _lineage_parent_sessions(lineage: Mapping[str, Any]) -> tuple[Session, ...]:
+    found: list[Session] = []
+    raw = lineage.get("sourceParents")
+    if raw is not None:
+        if not isinstance(raw, list):
+            raise TypeError("sourceParents must be a list")
+        for item in raw:
+            if not isinstance(item, Mapping):
+                raise TypeError("sourceParents entry must be an object")
+            agent, native_id = item["agent"], item["nativeId"]
+            if (
+                not isinstance(agent, str)
+                or not agent
+                or not isinstance(native_id, str)
+                or not native_id
+            ):
+                raise TypeError("sourceParents entry must hold non-empty string agent and nativeId")
+            found.append((agent, native_id))
+    parent_paths = _lineage_parent_paths(lineage)
+    if parent_paths:
+        agent, _ = _end(lineage, "source")
+        found.extend((agent, pid) for pid in ids_in_names(parent_paths))
+    return tuple(found)
 
 
 def _row_paths(record: Mapping[str, Any]) -> tuple[str, ...]:
@@ -180,10 +229,14 @@ class Exclusions:
         if not self:
             return False
         made = session_lineage(record)
-        sessions = (_row_session(record), *([_end(made, "source")] if made else []))
+        sessions = (
+            _row_session(record),
+            *((_end(made, "source"), *_lineage_parent_sessions(made)) if made else ()),
+        )
         if any(self.covers_session(*session) for session in sessions):
             return True
-        return any(map(self.covers, _row_paths(record)))
+        paths = (*_row_paths(record), *(_lineage_parent_paths(made) if made else ()))
+        return any(map(self.covers, paths))
 
     def covers_memory(self, row: Mapping[str, Any]) -> bool:
         """Codex files a memory under its thread's ID, every other agent under a path."""
@@ -264,14 +317,23 @@ def configured_file() -> Path | None:
         raise ExclusionError(f"{SETTING}: {error}") from error
 
 
-def read(path: Path) -> Exclusions:
+def _list_error(path: Path, error: Exception) -> ExclusionError:
+    return ExclusionError(
+        f"cannot use the exclusion list {path}: {error}; nothing was read or changed. "
+        f"Fix the file, or run `rl config set {SETTING} none` to exclude nothing"
+    )
+
+
+def _read_stamped(path: Path) -> tuple[Exclusions, _Stamp]:
     try:
-        return _load(path, _stamp(path.stat()))
+        stamp = _stamp(path.stat())
+        return _load(path, stamp), stamp
     except (OSError, ValueError, RecursionError) as error:
-        raise ExclusionError(
-            f"cannot use the exclusion list {path}: {error}; nothing was read or changed. "
-            f"Fix the file, or run `rl config set {SETTING} none` to exclude nothing"
-        ) from error
+        raise _list_error(path, error) from error
+
+
+def read(path: Path) -> Exclusions:
+    return _read_stamped(path)[0]
 
 
 @dataclass(frozen=True)
@@ -283,28 +345,144 @@ class _Registered:
     lineages: tuple[Mapping[str, Any], ...]
 
 
-def _registered(registries: Iterable[Mapping[str, Any]]) -> _Registered:
-    registries = tuple(registries)
-    rows = tuple(row for reg in registries for name in _BUCKETS for row in reg.get(name) or [])
-    recorded = (
-        made for reg in registries for made in (reg.get("conversionLineage") or {}).values()
+@lru_cache(maxsize=4)
+def _usage_home_paths(path: Path, _seen: _Stamp) -> tuple[Path, ...]:
+    raw = _parse(path).get("usage_homes")
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ExclusionError(f"{path}: usage_homes must be an object")
+    found: list[Path] = []
+    for name, mapping in raw.items():
+        if not isinstance(mapping, dict):
+            raise ExclusionError(f"{path}: usage_homes.{name} must be an object")
+        for source, value in mapping.items():
+            if source not in _CHECKPOINT_AGENTS:
+                continue
+            if not isinstance(value, str) or "\0" in value:
+                raise ExclusionError(f"{path}: usage_homes.{name}.{source} must be a path")
+            try:
+                candidate = Path(value).expanduser()
+            except (RuntimeError, ValueError) as error:
+                raise ExclusionError(
+                    f"{path}: cannot resolve usage_homes.{name}.{source}: {error}"
+                ) from error
+            if not candidate.is_absolute() or ".." in candidate.parts:
+                raise ExclusionError(
+                    f"{path}: usage_homes.{name}.{source} must be an absolute path without '..'"
+                )
+            found.append(candidate)
+    return tuple(dict.fromkeys(found))
+
+
+def _known_checkpoint_registries() -> tuple[Path, ...]:
+    homes: list[Path] = [
+        claude_config_dir(),
+        Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"),
+        Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent"),
+    ]
+    config = config_path()
+    try:
+        homes.extend(_usage_home_paths(config, _stamp(config.stat())))
+    except FileNotFoundError as error:
+        if config.is_symlink():
+            raise ExclusionError(f"{config} links to a file that is gone") from error
+    except ExclusionError:
+        raise
+    except (OSError, ConfigError, ValueError) as error:
+        raise ExclusionError(f"cannot read {config}: {error}") from error
+    return tuple(dict.fromkeys(checkpoint_registry(home) for home in homes))
+
+
+def _registry_error(place: Path, error: Exception, *, checkpoint: bool) -> ExclusionError:
+    if checkpoint:
+        return ExclusionError(
+            f"cannot tell which sessions in {place} are excluded: {error}; "
+            f"nothing was read or changed. Fix or remove {place} "
+            "(or remove the home with `rl config usage-home remove`), or run "
+            f"`rl config set {SETTING} none` to exclude nothing"
+        )
+    return ExclusionError(
+        f"cannot tell which sessions in {place} are excluded: {error}; nothing was read or changed"
     )
-    own = (made for row in rows if (made := session_lineage(row)) is not None)
-    archived = tuple(row for reg in registries for row in reg.get("archived") or [])
-    return _Registered(rows, archived, (*recorded, *own))
+
+
+def _registered_one(reg: Mapping[str, Any]) -> _Registered:
+    if not isinstance(reg, Mapping):
+        raise TypeError("registry root must be an object")
+    rows_list: list[Mapping[str, Any]] = []
+    for name in _BUCKETS:
+        bucket = reg.get(name)
+        if bucket is None:
+            continue
+        if not isinstance(bucket, list):
+            raise TypeError(f"{name} must be a list")
+        for row in bucket:
+            if not isinstance(row, Mapping):
+                raise TypeError("registry row must be an object")
+            rows_list.append(row)
+    rows = tuple(rows_list)
+    raw_lineages = reg.get("conversionLineage")
+    if raw_lineages is None:
+        recorded: tuple[Mapping[str, Any], ...] = ()
+    elif not isinstance(raw_lineages, Mapping):
+        raise TypeError("conversionLineage must be an object")
+    else:
+        recorded = tuple(raw_lineages.values())
+    own = tuple(found for row in rows if (found := session_lineage(row)) is not None)
+    lineages = (*recorded, *own)
+    for entry in lineages:
+        _end(entry, "source")
+        _end(entry, "target")
+        _lineage_parent_sessions(entry)
+    archived = tuple(reg.get("archived") or ())
+    return _Registered(rows, archived, lineages)
+
+
+def _registered(registries: Iterable[tuple[Path, Mapping[str, Any], bool]]) -> _Registered:
+    rows: list[Mapping[str, Any]] = []
+    archived: list[Mapping[str, Any]] = []
+    lineages: list[Mapping[str, Any]] = []
+    for place, data, is_checkpoint in registries:
+        try:
+            part = _registered_one(data)
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+            raise _registry_error(place, error, checkpoint=is_checkpoint) from error
+        rows.extend(part.rows)
+        archived.extend(part.archived)
+        lineages.extend(part.lineages)
+    return _Registered(tuple(rows), tuple(archived), tuple(lineages))
 
 
 def _derived(listed: Exclusions, known: _Registered) -> tuple[Session, ...]:
     """Every session the registries tie to an excluded one: by path, or as a fork of it."""
-    forks = [(_identity(_end(made, "source")), _end(made, "target")) for made in known.lineages]
-    covered = [_row_session(row) for row in known.rows if listed.covers_record(row)]
-    found = {_identity(session): session for session in (*listed.sessions, *covered)}
-    while fresh := {
-        _identity(fork): fork
-        for origin, fork in forks
-        if (origin in found or listed.covers_session(*origin)) and _identity(fork) not in found
-    }:
-        found |= fresh
+    edges: dict[Session, list[Session]] = {}
+    seeds: list[Session] = list(listed.sessions)
+    for made in known.lineages:
+        src = _end(made, "source")
+        dst = _end(made, "target")
+        edges.setdefault(_identity(src), []).append(dst)
+        for parent in _lineage_parent_sessions(made):
+            edges.setdefault(_identity(parent), []).append(src)
+        if any(listed.covers(p) for p in _lineage_parent_paths(made)):
+            seeds.append(src)
+    seeds.extend(_row_session(row) for row in known.rows if listed.covers_record(row))
+    found: dict[Session, Session] = {_identity(session): session for session in seeds}
+    queue: deque[Session] = deque(found)
+    for origin, targets in edges.items():
+        if origin not in found and listed.covers_session(*origin):
+            for target in targets:
+                tid = _identity(target)
+                if tid not in found:
+                    found[tid] = target
+                    queue.append(tid)
+    while queue:
+        current_id = queue.popleft()
+        for target in edges.get(current_id, ()):
+            tid = _identity(target)
+            if tid not in found:
+                found[tid] = target
+                queue.append(tid)
     return tuple(sorted(set(found.values()) - set(listed.sessions)))
 
 
@@ -323,12 +501,30 @@ def _moved(path: Path, row: Mapping[str, Any]) -> Path | None:
     return next((Path(after + rest) for rest in rests if rest.startswith(("/", "."))), None)
 
 
+def _read_registry_json(place: Path, *, checkpoint: bool) -> Mapping[str, Any]:
+    try:
+        data = loads_strict(place.read_bytes())
+    except (OSError, ValueError, RecursionError) as error:
+        raise _registry_error(place, error, checkpoint=checkpoint) from error
+    if not isinstance(data, Mapping):
+        raise _registry_error(
+            place, TypeError("registry root must be an object"), checkpoint=checkpoint
+        )
+    return data
+
+
 @lru_cache(maxsize=4)
 def _with_registries(
-    path: Path, seen: _Stamp, registries: tuple[tuple[Path, _Stamp], ...]
+    path: Path, seen: _Stamp, registries: tuple[tuple[Path, _Stamp, bool], ...]
 ) -> Exclusions:
-    listed = _load(path, seen)
-    known = _registered(json.loads(registry.read_bytes()) for registry, _ in registries)
+    try:
+        listed = _load(path, seen)
+    except (OSError, ValueError, RecursionError) as error:
+        raise _list_error(path, error) from error
+    known = _registered(
+        (registry, _read_registry_json(registry, checkpoint=is_checkpoint), is_checkpoint)
+        for registry, _, is_checkpoint in registries
+    )
     excluded = replace(listed, derived=_derived(listed, known))
     # a transcript may be named after another ID than the one its session goes by
     own = [
@@ -364,30 +560,45 @@ def consulting(registry: Path | None) -> Iterator[None]:
 
 def _registry_stamp(place: Path) -> tuple[Path, _Stamp] | None:
     try:
-        return place.resolve(), _stamp(place.stat())
+        st = place.stat()
+        resolved = place.resolve()
     except FileNotFoundError:
         if place.is_symlink():
             raise
+        if place.parent.is_symlink():
+            place.parent.stat()
         return None
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"{place} is not a regular file")
+    return resolved, _stamp(st)
 
 
 def current(registry: str | Path | None = None) -> Exclusions:
     path = configured_file()
     if path is None:
         return Exclusions()
-    listed = read(path)
+    listed, list_stamp = _read_stamped(path)
     if not listed:
         return listed
-    asked = (default_registry(), *_consulted, *([Path(registry)] if registry else []))
-    try:
-        found = dict(stamped for place in asked if (stamped := _registry_stamp(place)) is not None)
-        return _with_registries(path, _stamp(path.stat()), tuple(found.items()))
-    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
-        names = " or ".join(str(place) for place in asked)
-        raise ExclusionError(
-            f"cannot tell which sessions in {names} are excluded: {error}; "
-            "nothing was read or changed"
-        ) from error
+    primary: tuple[tuple[Path, bool], ...] = tuple(
+        (place, False)
+        for place in (default_registry(), *_consulted, *([Path(registry)] if registry else []))
+    )
+    known_checkpoints: tuple[tuple[Path, bool], ...] = tuple(
+        (place, True) for place in _known_checkpoint_registries()
+    )
+    found: dict[Path, tuple[_Stamp, bool]] = {}
+    for place, is_checkpoint in (*primary, *known_checkpoints):
+        try:
+            stamped = _registry_stamp(place)
+        except (OSError, RuntimeError) as error:
+            raise _registry_error(place, error, checkpoint=is_checkpoint) from error
+        if stamped is not None:
+            resolved, st = stamped
+            prev = found.get(resolved)
+            found[resolved] = (st, prev[1] and is_checkpoint if prev is not None else is_checkpoint)
+    entries = tuple((resolved, st, is_cp) for resolved, (st, is_cp) in found.items())
+    return _with_registries(path, list_stamp, entries)
 
 
 def shown(reg: Mapping[str, Any]) -> dict[str, Any]:
