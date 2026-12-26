@@ -198,15 +198,17 @@ Counting and non-overlap rules applied by `count_day()`:
 ### Local checkpoints
 
 [`checkpoint.py`](../../ringleader/usage/checkpoint.py) keeps parsed usage in
-`usage/local-v3.sqlite` under the state directory. Each namespace includes the reader and both
+`usage/local-v4.sqlite` under the state directory. Each namespace includes the reader and both
 the absolute path and original spelling of the configured source root. This keeps live and
 archived sources independent and preserves path-based export identities for relative roots.
 Within a namespace, a checkpoint matches an absolute input path, a variant and the input
 fingerprint. Fingerprints use device, inode, size, nanosecond mtime and ctime, and include
 companion files where applicable. A missing companion has its own signature value.
 
-- Claude keeps the first occurrence of each request identity within a file and deduplicates
-  across files again in sorted path order for each report.
+- Claude keeps the last assistant row with usable token counts for each `(message.id, requestId)`
+  pair in a file. That row supplies the timestamp and all counts. Each report credits the first
+  file in sorted path order for each pair. A growing file is read again so a later row can
+  replace an earlier count.
 - Codex usage variants include `REPLAY_VERSION`. Latest captured windows use a separate
   namespace and store only the latest snapshot per window kind within each rollout.
   An I/O failure reading project metadata still yields uncached usage with an unknown
@@ -246,7 +248,7 @@ replace it.
 
 Bump `checkpoint.VERSION` when changing persisted shapes or extraction semantics. The
 [version pin](../../tests/test_usage_checkpoint.py) covers the schema, stored record fields and
-typed decoders. Each version uses its own file. Removing `usage/local-v3.sqlite` while usage
+typed decoders. Each version uses its own file. Removing `usage/local-v4.sqlite` while usage
 commands are idle forces a cold read. The cache stores derived data and leaves agent inputs
 intact. See the [repeatable checkpoint benchmark](../tests/local-usage-checkpoints/README.md).
 

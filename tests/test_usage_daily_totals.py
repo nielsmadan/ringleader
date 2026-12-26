@@ -67,6 +67,37 @@ def _json(result: subprocess.CompletedProcess[str], code: int = 0) -> dict[str, 
     return loaded
 
 
+def test_claude_streaming_answer_matches_local_usage(tmp_path, monkeypatch, capsys):
+    from test_usage_claude import _assistant, _write
+
+    projects = tmp_path.resolve() / "projects"
+    for session in ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"):
+        rows = [dict(_assistant("m", "r", out=out), sessionId=session) for out in (2, 10, 37)]
+        _write(projects, "project", session, rows)
+
+    daily = _json(
+        _run(
+            "--source",
+            "claude",
+            "exclusive",
+            str(projects),
+            "--day",
+            "2026-08-17",
+            "--zone",
+            "UTC",
+            "--totals",
+        )
+    )
+    (answer,) = daily["totals"]
+    assert (answer["requests"], answer["output"]) == (1, 37)
+    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(projects))
+    code, out, err = rl(capsys, "usage", "local", "--source", "claude", "--all", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out)["total_tokens"] == sum(
+        answer[k] for k in ("input", "output", "cache_read", "cache_write")
+    )
+
+
 def test_slugline_usage_contracts_are_pinned_in_daily_totals() -> None:
     slugline_codes = {code.value for code in UsageCode}
     assert slugline_codes <= set(REASON_PRIORITY)
