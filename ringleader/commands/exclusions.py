@@ -82,8 +82,13 @@ def _print_exclusions_report(doc: dict[str, Any], *, forget: bool) -> None:
         )
         if forget and remaining:
             print(f"not removed: {remaining} transcripts in the analysis index", file=sys.stderr)
-        if not forget and (doc["registryText"] or doc["indexTranscripts"]):
-            print("run `rl data exclusions --forget` to remove it")
+        if not forget:
+            print(
+                "search index: not checked "
+                "(run `rl data exclusions --forget` to scrub it if present)"
+            )
+            if doc["registryText"] or doc["indexTranscripts"]:
+                print("run `rl data exclusions --forget` to remove it")
     if forget:
         _print_forget_details(doc)
     else:
@@ -145,10 +150,12 @@ def cmd_exclusions(argv: list[str]) -> int:
             doc["failedIndexes"] = [
                 {"path": item.path, "error": item.error} for item in stored.failed_indexes
             ]
-        elif stored.failed_indexes:
-            doc["failedIndexes"] = [
-                {"path": item.path, "error": item.error} for item in stored.failed_indexes
-            ]
+        else:
+            doc["searchIndex"] = {"status": "not_checked"}
+            if stored.failed_indexes:
+                doc["failedIndexes"] = [
+                    {"path": item.path, "error": item.error} for item in stored.failed_indexes
+                ]
         return doc
 
     if args.json:
