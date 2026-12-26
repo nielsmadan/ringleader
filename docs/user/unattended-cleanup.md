@@ -160,6 +160,19 @@ rl config set session.exclude_file ~/excluded-sessions.json      # `none` turns 
   Only `rl config`, `rl doctor`, `rl data exclusions`, `rl install`, `rl update` and
   `rl uninstall` still run, so that you can repair it. With no file configured nothing is excluded.
 
+### Checking one session before opening it
+
+Another tool can ask ringleader whether a session is excluded before opening or copying its transcript:
+
+```sh
+rl data exclusions --check claude:3f2a7c1e-5b7d-4e55-9d0a-6f1f0f6f2b11 [--path /path/to/transcript.jsonl] [--registry FILE] [--json]
+```
+
+- Pass `<agent>:<full session ID>` using any agent accepted in the exclusion list (`claude`, `codex`, `cursor`, `devin`, `droid`, `opencode`, `pi`, `antigravity`) or `claude-code`. UUID-based agents require a full UUID; `opencode` and `devin` validate the exclusion list's ID character set. The output uses the canonical agent name (for example `claude-code:<id>` even when `claude:<id>` was passed).
+- `--path` is optional, need not exist, and is never opened. With it, the session is excluded if either the ID or the path is covered (including relative paths, symlinks, moved archives, and forks recorded in the registry).
+- Exits 0 for both answers (`excluded` is `true` or `false` in `--json`, or one plain line without it). Writes nothing and does not touch the analysis index.
+- A malformed ref, unknown agent, shortened UUID, combining `--check` with `--forget`, or passing an orphan/invalid `--path` exits 2. If the list is missing or malformed, or a registry it needs cannot be read (including an explicitly passed `--registry` that does not exist while a non-empty list is in use; the default registry may be absent), the command exits 1 (with an `error` document under `--json`) and never reports `excluded: false`. With no list in use, the answer is `false`. **A caller must refuse to open the session whenever the command fails (exits non-zero).**
+
 ### Commands that are off while the list has entries
 
 Some features hand whole session stores to another tool, which cannot yet leave a session out.

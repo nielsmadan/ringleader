@@ -2,10 +2,47 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 from typing import Any
 
 from .. import contract_io, exclusions, stored_text
 from . import default_registry
+
+
+def _run_check(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    if args.forget:
+        ap.error("--check cannot be combined with --forget")
+    if args.path is not None and (not args.path or "\0" in args.path):
+        ap.error("--path must be a non-empty path without NUL bytes")
+    try:
+        agent, native_id = exclusions.parse_session_ref(args.check)
+    except ValueError as error:
+        ap.error(str(error))
+    qualified = f"{agent}:{native_id}"
+
+    def check_work() -> dict[str, Any]:
+        excluded = exclusions.current(args.registry)
+        if args.registry is not None and excluded and not Path(args.registry).exists():
+            raise exclusions.ExclusionError(
+                f"cannot tell which sessions in {args.registry} are excluded: "
+                "registry file not found; nothing was read or changed"
+            )
+        covered = excluded.covers_session(agent, native_id) or (
+            args.path is not None and excluded.covers(args.path)
+        )
+        return {
+            "version": 1,
+            "kind": "session_exclusion_check",
+            "session": qualified,
+            "excluded": covered,
+        }
+
+    if args.json:
+        return contract_io.run_json(check_work)
+    result = check_work()
+    state = "excluded" if result["excluded"] else "not excluded"
+    print(f"{result['session']}: {state}")
+    return 0
 
 
 def cmd_exclusions(argv: list[str]) -> int:
@@ -19,13 +56,30 @@ def cmd_exclusions(argv: list[str]) -> int:
         action="store_true",
         help="remove their stored titles, prompts and summaries, and their analysis",
     )
+    ap.add_argument(
+        "--check",
+        metavar="AGENT:ID",
+        help="report whether one session (<agent>:<full session ID>) is excluded",
+    )
+    ap.add_argument(
+        "--path",
+        metavar="PATH",
+        help="transcript path to check alongside --check (never opened)",
+    )
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--registry", default=str(default_registry()))
+    ap.add_argument("--registry", default=None)
     args = ap.parse_args(argv)
+
+    if args.check is not None:
+        return _run_check(ap, args)
+    if args.path is not None:
+        ap.error("--path requires --check")
+
+    registry_path = args.registry if args.registry is not None else str(default_registry())
 
     def work() -> dict[str, Any]:
         path, excluded = exclusions.configured_file(), exclusions.current()
-        stored = (stored_text.forget if args.forget else stored_text.find)(args.registry)
+        stored = (stored_text.forget if args.forget else stored_text.find)(registry_path)
         doc: dict[str, Any] = {
             "version": 1,
             "kind": "session_exclusions",

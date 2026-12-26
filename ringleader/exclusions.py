@@ -31,12 +31,28 @@ _FIELDS: Final = frozenset({"version", "sessions", "paths"})
 # the format's own agent names; ringleader reads no antigravity sessions
 _AGENTS: Final = (*map(display_agent, SESSION_AGENTS), "antigravity")
 _CANONICAL: Final = frozenset(map(canonical_agent, _AGENTS))
+_UUID_AGENTS: Final = _CANONICAL - {"devin", "opencode"}
 # no dot, so a file name is not taken for an ID it would never match
 _ID: Final = re.compile(r"[A-Za-z0-9_-]+")
 _DEVIN_ID: Final = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)?")
 _UUID: Final = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 type Session = tuple[str, str]
+
+
+def parse_session_ref(raw: str) -> Session:
+    agent, colon, native = raw.partition(":")
+    canonical = canonical_agent(agent)
+    if not colon or canonical not in _CANONICAL:
+        raise ValueError(
+            f"{raw!r} must be <agent>:<full id>, with one of {', '.join(_AGENTS)} (or claude-code)"
+        )
+    if canonical in _UUID_AGENTS:
+        if _UUID.fullmatch(native.casefold()) is None:
+            raise ValueError(f"{raw!r} must have a full session UUID")
+    elif (_DEVIN_ID if canonical == "devin" else _ID).fullmatch(native) is None:
+        raise ValueError(f"{raw!r} does not hold a full session ID")
+    return canonical, native
 
 
 class ExclusionError(ConfigError):
@@ -75,7 +91,7 @@ def _key(path: str | Path) -> str:
 
 def _forms(path: str | Path) -> frozenset[str]:
     lexical = os.path.abspath(path)
-    return frozenset({_key(lexical), _key(os.path.realpath(lexical))})
+    return frozenset({_key(lexical), _key(os.path.realpath(lexical)), _key(os.path.realpath(path))})
 
 
 def _identity(session: Session) -> Session:
@@ -238,7 +254,7 @@ def configured_file() -> Path | None:
         if config.is_symlink():
             raise ExclusionError(f"{config} links to a file that is gone") from error
         return None
-    except (OSError, ConfigError) as error:
+    except (OSError, ConfigError, ValueError) as error:
         raise ExclusionError(f"cannot read {config}: {error}") from error
     if value is None:
         return None
@@ -346,6 +362,15 @@ def consulting(registry: Path | None) -> Iterator[None]:
         del _consulted[len(_consulted) - len(named) :]
 
 
+def _registry_stamp(place: Path) -> tuple[Path, _Stamp] | None:
+    try:
+        return place.resolve(), _stamp(place.stat())
+    except FileNotFoundError:
+        if place.is_symlink():
+            raise
+        return None
+
+
 def current(registry: str | Path | None = None) -> Exclusions:
     path = configured_file()
     if path is None:
@@ -355,7 +380,7 @@ def current(registry: str | Path | None = None) -> Exclusions:
         return listed
     asked = (default_registry(), *_consulted, *([Path(registry)] if registry else []))
     try:
-        found = {Path(place).resolve(): _stamp(place.stat()) for place in asked if place.exists()}
+        found = dict(stamped for place in asked if (stamped := _registry_stamp(place)) is not None)
         return _with_registries(path, _stamp(path.stat()), tuple(found.items()))
     except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
         names = " or ".join(str(place) for place in asked)

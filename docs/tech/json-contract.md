@@ -470,6 +470,7 @@ rl cleanup read   --sessions=FILE|- --json [--max-chars=N] [--again] ID
 rl cleanup record --sessions=FILE|- --json --outcome=O --if-fingerprint=FP [--from-file=FILE|-] [--repo=PATH] ID
 rl cleanup apply  --sessions=FILE|- --json [--limit=N] [--dry-run]
 rl data exclusions --json [--forget]
+rl data exclusions --check AGENT:ID [--path PATH] [--registry FILE] --json
 ```
 
 | `kind` | Keys besides `version` and `kind` |
@@ -479,6 +480,7 @@ rl data exclusions --json [--forget]
 | `cleanup_outcome` | `id`, `outcome`, `harvestPath` (or `null`) |
 | `cleanup_report` | `startedAt`, `finishedAt`, `dryRun`, `deleteEnabled`, `limit`, `counts` (by result), `outcomes` (by outcome), `sessions` (`id`, `outcome`, `result`, `reason`), `notListed` |
 | `session_exclusions` | `file` (or `null`), `sessions`, `paths` (counts of entries), `forgotten`, `registryText` (IDs with stored text), `indexTranscripts` (count found, or with `--forget`, actually removed). With `--forget`, also `remainingIndexTranscripts` (found and not removed), `scrubbedIndexes` (paths finished), `removedSidecars` (orphan `-wal`/`-shm` paths deleted), and `failedIndexes` (`path`, `error` for each file that could not be read or scrubbed; also present on read-only checks when any index file is unreadable; exits 1 when non-empty). |
+| `session_exclusion_check` | `session` (qualified with the canonical agent name, e.g. `claude-code:<id>` even when `claude:<id>` was passed), `excluded` (boolean). Exits 0 for both `true` and `false`. Accepts the exclusion list's agent names plus `claude-code`; UUID-based agents (`claude`/`claude-code`, `codex`, `cursor`, `droid`, `pi`, `antigravity`) require a full UUID while `opencode` and `devin` validate the exclusion list's ID character set (a malformed ref, unknown agent, shortened UUID, `--check` with `--forget`, or orphan/invalid `--path` exits 2 with no document). If the exclusion list or a registry it needs cannot be read (including an explicitly passed `--registry` that does not exist while a non-empty list is in use; the default registry may be absent), or the list is malformed, exits 1 with an `error` document and never reports `"excluded": false`. Callers must refuse to open the session whenever the command exits non-zero. |
 
 `result` is one of `archived`, `deleted`, `would_archive`, `would_delete`, `waiting`, `skipped` and
 `failed`. `reason` says why a session is `waiting` (`limit`, `not_judged`), was `skipped` or
