@@ -14,15 +14,30 @@ from typing import Any
 
 from .. import safe_write
 from ..generated import TOOL, loadout_outputs
-from ..paths import ensure_state_dir
-from ..usage.claude_limits import default_capture_path, read_windows
+from ..paths import ensure_state_dir, state_dir
+from ..usage.claude_limits import CaptureError, default_capture_path, read_capture, read_windows
 
 MARKER = "# ringleader-capture"
 
 SNIPPET = (
-    "printf '%s' \"$input\" | jq -c '{captured_at: (now|floor), rate_limits}' "
-    '> "$D/claude-limits.json.tmp" 2>/dev/null && '
-    'mv -f "$D/claude-limits.json.tmp" "$D/claude-limits.json";'
+    '(_rl_f="$D/claude-limits.json"; '
+    "_rl_p=$(jq -r 'if (.captured_at|type)==\"number\" then .captured_at else empty end' "
+    '"$_rl_f" 2>/dev/null || :); '
+    '_rl_out=$(printf \'%s\' "$input" | jq -ce --arg p "$_rl_p" '
+    '\'(.prompt_cache|objects) as $c | {"5m":300,"1h":3600}[$c.ttl|tostring] as $ttl '
+    '| select($ttl != null and ($c.expires_at|type)=="number" and ($c.expires_at|isfinite)) '
+    '| select(.rate_limits|objects|any(.[]; type=="object" and (.used_percentage|type)=="number" '
+    "and (.used_percentage|isfinite))) "
+    "| ([($c.expires_at - $ttl), now] | min | floor) as $at | select($at > 0) "
+    "| (try ($p | tonumber) catch null) as $prev "
+    "| select($prev == null or $prev > (now + 60) or $at >= $prev) "
+    "| {captured_at: $at, rate_limits}' 2>/dev/null || :); "
+    'if [ -n "$_rl_out" ]; then _rl_t="$_rl_f.tmp.$$"; '
+    'printf \'%s\\n\' "$_rl_out" > "$_rl_t" && mv -f "$_rl_t" "$_rl_f" '
+    '|| rm -f "$_rl_t"; fi; '
+    'for _rl_o in "$_rl_f".tmp.*; do [ -e "$_rl_o" ] || break; _rl_pid=${_rl_o##*.}; '
+    'case $_rl_pid in ""|*[!0-9]*) continue ;; esac; '
+    'kill -0 "$_rl_pid" 2>/dev/null || rm -f "$_rl_o"; done) >/dev/null 2>&1 || :'
 )
 
 _STDIN_CAPTURE_RE = re.compile(r'\binput\s*=\s*"?\$\(\s*cat\s*\)"?')
@@ -112,9 +127,23 @@ def _validated_command(path: Path, raw: str, data: dict[str, Any]) -> tuple[str 
     return command, None
 
 
-def _installed_block(state_dir: Path) -> str:
-    resolved = SNIPPET.replace("$D", str(state_dir))
-    return f"\n{MARKER}\n{resolved}\n{MARKER}"
+def _resolved_snippet(state_dir_path: Path) -> str:
+    escaped = (
+        str(state_dir_path)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+    )
+    return SNIPPET.replace("$D", escaped)
+
+
+def _installed_block(state_dir_path: Path) -> str:
+    return f"\n{MARKER}\n{_resolved_snippet(state_dir_path)}\n{MARKER}"
+
+
+def _script_block(state_dir_path: Path) -> str:
+    return f"{MARKER}\n{_resolved_snippet(state_dir_path)}\n{MARKER}\n"
 
 
 def _print_snippet_help() -> None:
@@ -217,10 +246,13 @@ def _splice_command(raw: str, new_command: str) -> str:
     return raw[:obj_start] + new_sub + raw[obj_end:]
 
 
-_SCRIPT_BLOCK_RE = re.compile(re.escape(MARKER) + r"\n.*?\n" + re.escape(MARKER) + r"\n", re.DOTALL)
+_SCRIPT_BLOCK_RE = re.compile(
+    re.escape(MARKER) + r"\n.*?\n" + re.escape(MARKER) + r"(?:\n|$)", re.DOTALL
+)
+_INLINE_BLOCK_RE = re.compile(r"\n" + re.escape(MARKER) + r"\n.*?\n" + re.escape(MARKER), re.DOTALL)
 
 
-def _splice_script(raw: str, state_dir: Path) -> str:
+def _splice_script(raw: str, state_dir_path: Path) -> str:
     """Insert the capture snippet immediately after the line that captures stdin,
     leaving every other line byte-identical. A real script makes this unambiguous —
     unlike the inline-JSON case, there's no risk of a same-named key elsewhere."""
@@ -228,13 +260,12 @@ def _splice_script(raw: str, state_dir: Path) -> str:
     idx = next((i for i, line in enumerate(lines) if _STDIN_CAPTURE_RE.search(line)), None)
     if idx is None:
         raise ValueError("no recognizable stdin capture in the script")
-    resolved = SNIPPET.replace("$D", str(state_dir))
     sep = "" if lines[idx].endswith(("\n", "\r")) else "\n"
-    block = f"{sep}{MARKER}\n{resolved}\n{MARKER}\n"
+    block = f"{sep}{_script_block(state_dir_path)}"
     return "".join([*lines[: idx + 1], block, *lines[idx + 1 :]])
 
 
-def _install_script(script: Path, state_dir: Path, yes: bool) -> int:
+def _install_script(script: Path, state_dir_path: Path, yes: bool) -> int:
     try:
         raw = script.read_text(encoding="utf-8")
     except OSError as e:
@@ -242,11 +273,22 @@ def _install_script(script: Path, state_dir: Path, yes: bool) -> int:
         return 1
 
     if MARKER in raw:
-        print("already installed")
-        return 0
+        match = _SCRIPT_BLOCK_RE.search(raw)
+        if match is None:
+            print(
+                f"could not safely edit {script}: found {MARKER!r} but not a matching block",
+                file=sys.stderr,
+            )
+            return 1
+        expected = _script_block(state_dir_path)
+        if match.group(0) == expected:
+            print("already installed")
+            return 0
+        new_raw = raw[: match.start()] + expected + raw[match.end() :]
+        return _confirm_and_write(script, raw, new_raw, yes, "updated capture snippet")
 
     try:
-        new_raw = _splice_script(raw, state_dir)
+        new_raw = _splice_script(raw, state_dir_path)
     except ValueError as e:
         print(f"could not safely edit {script}: {e}", file=sys.stderr)
         _print_snippet_help()
@@ -313,10 +355,44 @@ def cmd_install(argv: list[str]) -> int:
     return max([installers[agent](path, args.yes) for agent, path in _targets(args)])
 
 
+def _install_inline(path: Path, raw: str, command: str, state_dir_path: Path, yes: bool) -> int:
+    if MARKER in command:
+        match = _INLINE_BLOCK_RE.search(command)
+        if match is None:
+            print(
+                f"could not safely edit {path}: found {MARKER!r} but not a matching block",
+                file=sys.stderr,
+            )
+            return 1
+        expected = _installed_block(state_dir_path)
+        if match.group(0) == expected:
+            print("already installed")
+            return 0
+        new_command = command[: match.start()] + expected + command[match.end() :]
+        verb = "updated capture snippet"
+    else:
+        if not _STDIN_CAPTURE_RE.search(command):
+            print(
+                "statusLine command does not capture stdin in a recognizable way", file=sys.stderr
+            )
+            _print_snippet_help()
+            return 1
+        new_command = command + _installed_block(state_dir_path)
+        verb = "installed capture snippet"
+
+    try:
+        new_raw = _splice_command(raw, new_command)
+    except ValueError as e:
+        print(f"could not safely edit {path}: {e}", file=sys.stderr)
+        _print_snippet_help()
+        return 1
+    return _confirm_and_write(path, raw, new_raw, yes, verb)
+
+
 def _install_claude(path: Path, yes: bool) -> int:
     # unconditional: a prior install whose state dir was later removed by some other
     # means must not stay silently broken just because we short-circuit below.
-    state_dir = ensure_state_dir()
+    state_dir_path = ensure_state_dir()
 
     try:
         raw, data = _read(path)
@@ -334,25 +410,8 @@ def _install_claude(path: Path, yes: bool) -> int:
 
     script = _script_target(command)
     if script is not None:
-        return _install_script(script, state_dir, yes)
-
-    if MARKER in command:
-        print("already installed")
-        return 0
-
-    if not _STDIN_CAPTURE_RE.search(command):
-        print("statusLine command does not capture stdin in a recognizable way", file=sys.stderr)
-        _print_snippet_help()
-        return 1
-
-    new_command = command + _installed_block(state_dir)
-    try:
-        new_raw = _splice_command(raw, new_command)
-    except ValueError as e:
-        print(f"could not safely edit {path}: {e}", file=sys.stderr)
-        _print_snippet_help()
-        return 1
-    return _confirm_and_write(path, raw, new_raw, yes, "installed capture snippet")
+        return _install_script(script, state_dir_path, yes)
+    return _install_inline(path, raw, command, state_dir_path, yes)
 
 
 def cmd_uninstall(argv: list[str]) -> int:
@@ -382,8 +441,14 @@ def _uninstall_claude(path: Path, yes: bool) -> int:
         print("not installed")
         return 0
 
-    idx = command.find(f"\n{MARKER}")
-    new_command = command[:idx] if idx != -1 else command
+    match = _INLINE_BLOCK_RE.search(command)
+    if match is None:
+        print(
+            f"could not safely edit {path}: found {MARKER!r} but not a matching block",
+            file=sys.stderr,
+        )
+        return 1
+    new_command = command[: match.start()] + command[match.end() :]
     try:
         new_raw = _splice_command(raw, new_command)
     except ValueError as e:
@@ -400,6 +465,22 @@ def cmd_status(argv: list[str]) -> int:
     claude = _claude_status(Path(args.settings or _default_settings_path()))
     antigravity = statusline_antigravity.status(statusline_antigravity.default_settings_path())
     return claude or antigravity
+
+
+def _snippet_state(text: str, pattern: re.Pattern[str], expected: str, target: Path) -> str:
+    if MARKER not in text:
+        return "not installed"
+    match = pattern.search(text)
+    if match is None:
+        return f"installed, malformed (found {MARKER!r} without a matching block)"
+    if match.group(0) == expected:
+        return "installed"
+    where = (
+        f"generated by {TOOL}: update its source"
+        if loadout_outputs(os.environ, Path.home()).owns(target)
+        else "run `rl install statusline` to update"
+    )
+    return f"installed, older form ({where})"
 
 
 def _claude_status(path: Path) -> int:
@@ -428,19 +509,28 @@ def _claude_status(path: Path) -> int:
         except OSError as e:
             print(f"could not read {script}: {e}", file=sys.stderr)
             return 1
-        installed = MARKER in script_raw
+        snippet = _snippet_state(script_raw, _SCRIPT_BLOCK_RE, _script_block(state_dir()), script)
     else:
         print("target: inline command" if command else "target: none")
-        installed = command is not None and MARKER in command
-    print(f"snippet: {'installed' if installed else 'not installed'}")
+        snippet = (
+            _snippet_state(command, _INLINE_BLOCK_RE, _installed_block(state_dir()), path)
+            if command is not None
+            else "not installed"
+        )
+    print(f"snippet: {snippet}")
 
     capture = default_capture_path()
-    if not capture.exists():
+    now = datetime.now(UTC)
+    try:
+        parsed = read_capture(capture, now)
+    except CaptureError:
+        print(f"capture file: {capture} (invalid)")
+        print("windows current: no")
+        return 0
+    if parsed is None:
         print(f"capture file: none ({capture})")
         return 0
-
-    now = datetime.now(UTC)
-    age = now.timestamp() - capture.stat().st_mtime
+    age = (now - datetime.fromisoformat(parsed[0])).total_seconds()
     windows = read_windows(capture, now)
     print(f"capture file: {capture} (age {int(age)}s)")
     print(f"windows current: {'yes' if windows else 'no'}")

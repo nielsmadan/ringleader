@@ -93,8 +93,16 @@ weekly limits. Path resolution is `--settings PATH` → `RINGLEADER_CLAUDE_SETTI
 
 `install` shows a diff and asks for confirmation, backs the file up to `settings.json.bak`, and
 **only inserts the snippet into the existing statusLine command** — nothing else in the file is
-touched. Running it again is a no-op ("already installed"); `uninstall` removes exactly what
-`install` added, restoring the original command.
+touched. Running `rl install statusline` again updates an older snippet in place (with the same
+diff, confirmation, and backup), and is a no-op ("already installed") once current; `uninstall`
+removes either version cleanly, restoring the original command.
+
+The snippet dates each capture from the payload's `prompt_cache` (`expires_at` minus its `5m` or
+`1h` TTL, capped at now) and skips writing when an existing capture is newer, so an idle session's
+redraw cannot stamp an old figure as fresh or overwrite a newer session's figure. This requires
+Claude Code **v2.1.251+** (earlier versions do not send `prompt_cache`, so nothing is saved).
+Subagent requests do not move `prompt_cache`, so the recorded time tracks the parent session's last
+request.
 
 **Both statusLine shapes are supported.** If `statusLine.command` is an **inline command**, the
 snippet goes into that command. If it's a **path to a script** (as the official docs and tools

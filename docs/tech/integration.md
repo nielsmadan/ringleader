@@ -120,10 +120,22 @@ run twice at session end; it is idempotent.
 
 `rl install statusline` is the most invasive edit, because Claude Code's `statusLine.command` is
 a shell command the user may already have customized. The installer **appends** a capture block
-rather than replacing the command, and refuses rather than guessing when the file is ambiguous:
+rather than replacing the command, updates an older `# ringleader-capture` block in place when
+re-run (both inline commands and scripts), and refuses rather than guessing when the file is
+ambiguous:
 
 - more than one top-level `statusLine` key → refuse, "refusing to guess which is live";
-- a non-string `statusLine.command` → refuse.
+- a non-string `statusLine.command` → refuse;
+- a lone `# ringleader-capture` marker without its closing marker → refuse.
+
+The Claude snippet computes `captured_at` from `prompt_cache.expires_at` minus its TTL (`5m` = 300s,
+`1h` = 3600s), capped at `now`, skips payloads without a valid `prompt_cache` (including Claude Code
+before v2.1.251) or without a numeric `rate_limits` window, and only writes when the existing capture
+is absent, corrupt (> 60s in the future), or has `captured_at <= request_time` (allowing an equal
+timestamp so subagent rate-limit updates within the same session are kept, even though subagent
+requests do not move `prompt_cache`). It captures `jq`'s output before opening a PID-scoped temp file
+and removes any leftover temp files whose PID is no longer running. `rl doctor` reports an outdated
+snippet as `installed, older form`.
 
 A Claude status line the installer will not touch gets the snippet printed for manual placement.
 

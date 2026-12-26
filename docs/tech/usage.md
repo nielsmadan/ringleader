@@ -530,7 +530,8 @@ manual checks, see [provider usage](../reference/provider-usage.md).
 
 - **Captured Claude windows need `rl install statusline` first**, and only populate after the first API
   response in a session. Before that, `rl usage windows` reports nothing for Claude and says so.
-  Pro/Max only, Claude Code v2.1.80+.
+  Pro/Max only, Claude Code v2.1.251+ (earlier versions do not send `prompt_cache`, which the snippet
+  uses to date the capture; subagent requests do not move `prompt_cache`).
 - **A percentage over 1000 is an epoch**, not a percentage — see `_EPOCH_LEAK_FLOOR`.
 - **`PRICES` is a static table.** Cost figures are estimates and drift with provider pricing.
 - **`--days` defaults to 7**, so a bare `rl usage` is a week, not all time. `--all` widens it.

@@ -287,9 +287,10 @@ rl usage windows
 5-hour and weekly consumption.
 
 - **Codex** needs no setup — it persists its rate limits to disk.
-- **Claude** needs a one-time `rl install statusline`. Claude Code (**v2.1.80+, Pro/Max only**)
-  provides `rate_limits` through the statusLine hook payload after the first API response
-  in a session.
+- **Claude** needs a one-time `rl install statusline` (re-run it to upgrade an older snippet).
+  Claude Code (**v2.1.251+, Pro/Max only**) provides `rate_limits` and `prompt_cache` through the
+  statusLine hook payload after the first API response in a session. Earlier Claude Code versions
+  do not send `prompt_cache`, so nothing is saved.
 
 Each window can independently be present or absent. Only snapshots whose window hasn't reset are
 reported as current; expired ones are listed under `codex_expired` / `claude_expired` in JSON
@@ -297,10 +298,12 @@ and "no current snapshot" in text. OpenCode and Pi have no subscription-window c
 droid's limits live only behind Factory's API — nothing on disk to read, so `rl usage windows`
 does not cover it.
 
-- **Freshness is bounded by usage.** Claude's local numbers are only as fresh as the last
-  statusLine render, with a 10-minute TTL. A stale capture reports "no current snapshot".
+- **Freshness is bounded by usage.** Claude's local numbers are dated by the request time derived
+  from `prompt_cache` (not the last statusLine redraw), with a 10-minute TTL; an older session will
+  not overwrite a newer capture. Subagent requests do not move `prompt_cache`, so the timestamp
+  reflects the parent session's last request. A stale capture reports "no current snapshot".
 - **Multi-account ambiguity.** The statusLine payload carries no account identity. With several
-  Claude accounts on one machine, the capture reflects whichever rendered the statusLine last.
+  Claude accounts on one machine, the capture reflects whichever made the most recent API request.
 
 ## On-demand subscription quotas
 
