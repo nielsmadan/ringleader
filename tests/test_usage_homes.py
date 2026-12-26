@@ -684,3 +684,375 @@ def test_transfer_dedupe_separates_homes_but_dedupes_default_and_archived():
     got = transfer.dedupe([a, b, c])
     assert len(got) == 2
     assert {r.home for r in got} == {"default", "fleet"}
+
+
+def test_usage_local_deduplicates_default_when_env_matches_configured_home(
+    monkeypatch, tmp_path, capsys
+):
+    default_root = _isolate_default_homes(monkeypatch, tmp_path)
+    work_claude = tmp_path / "work" / "claude"
+    work_codex = tmp_path / "work" / "codex"
+    _write_claude(
+        work_claude / "projects",
+        "proj-work",
+        "s-claude-work",
+        [_claude_msg("m1", "r1", inp=100_000, out=10_000, ts="2026-12-19T10:00:00.000Z")],
+    )
+    _write_codex(
+        work_codex / "sessions",
+        [
+            _turn_context("gpt-6.2-sol", "2026-12-19T10:29:00Z"),
+            _token_count(500_000, 0, 0, 50_000, 0, ts="2026-12-19T10:30:00Z"),
+        ],
+    )
+    _pi_file(default_root / "pi" / "sessions", "pi-default", "2026-12-19")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work_claude))
+    monkeypatch.setenv("CODEX_HOME", str(work_codex))
+    save_config(
+        Config(
+            usage_homes={
+                "work": {
+                    "claude": str(work_claude),
+                    "codex": str(work_codex),
+                }
+            }
+        )
+    )
+
+    # Claude alone: default is omitted, work is shown, matches --home work
+    assert main(["usage", "local", "--source", "claude", "--by", "home", "--json"]) == 0
+    claude_all = json.loads(capsys.readouterr().out)
+    assert (
+        main(["usage", "local", "--source", "claude", "--home", "work", "--by", "home", "--json"])
+        == 0
+    )
+    claude_work = json.loads(capsys.readouterr().out)
+    assert claude_all["homes"] == ["work"]
+    assert claude_all["total_tokens"] == claude_work["total_tokens"] == 110_000
+    assert claude_all["total_cost"] == claude_work["total_cost"]
+    assert claude_all["rows"] == claude_work["rows"]
+
+    # Codex alone: default is omitted, work is shown, matches --home work
+    assert main(["usage", "local", "--source", "codex", "--by", "home", "--json"]) == 0
+    codex_all = json.loads(capsys.readouterr().out)
+    assert (
+        main(["usage", "local", "--source", "codex", "--home", "work", "--by", "home", "--json"])
+        == 0
+    )
+    codex_work = json.loads(capsys.readouterr().out)
+    assert codex_all["homes"] == ["work"]
+    assert codex_all["total_tokens"] == codex_work["total_tokens"] == 550_000
+    assert codex_all["total_cost"] == codex_work["total_cost"]
+    assert codex_all["rows"] == codex_work["rows"]
+
+    # All sources together: pi keeps its default while claude and codex are counted once under work
+    assert main(["usage", "local", "--by", "home", "--json"]) == 0
+    combined = json.loads(capsys.readouterr().out)
+    assert combined["homes"] == ["default", "work"]
+    by_home = {row["key"]: row for row in combined["rows"]}
+    assert by_home["default"]["tokens"] == 3
+    assert by_home["work"]["tokens"] == 110_000 + 550_000
+    assert by_home["work"]["records"] == 2
+    assert combined["total_tokens"] == 110_000 + 550_000 + 3
+
+
+def test_usage_local_home_filters_when_default_matches_configured(monkeypatch, tmp_path, capsys):
+    _isolate_default_homes(monkeypatch, tmp_path)
+    work_claude = tmp_path / "work" / "claude"
+    _write_claude(
+        work_claude / "projects",
+        "proj",
+        "s-1",
+        [_claude_msg("m1", "r1", inp=10_000, out=2_000, ts="2026-12-19T10:00:00.000Z")],
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work_claude))
+    save_config(Config(usage_homes={"work": {"claude": str(work_claude)}}))
+
+    assert (
+        main(
+            [
+                "usage",
+                "local",
+                "--source",
+                "claude",
+                "--home",
+                "default",
+                "--by",
+                "home",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    only_default = json.loads(capsys.readouterr().out)
+    assert only_default["homes"] == ["default"]
+    assert only_default["total_tokens"] == 12_000
+    assert only_default["rows"][0]["key"] == "default"
+
+    assert (
+        main(["usage", "local", "--source", "claude", "--home", "work", "--by", "home", "--json"])
+        == 0
+    )
+    only_work = json.loads(capsys.readouterr().out)
+    assert only_work["homes"] == ["work"]
+    assert only_work["total_tokens"] == 12_000
+    assert only_work["rows"][0]["key"] == "work"
+
+    assert (
+        main(
+            [
+                "usage",
+                "local",
+                "--source",
+                "claude",
+                "--home",
+                "default",
+                "--home",
+                "work",
+                "--by",
+                "home",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    both = json.loads(capsys.readouterr().out)
+    assert both["homes"] == ["work"]
+    assert both["total_tokens"] == only_work["total_tokens"] == 12_000
+    assert both["total_cost"] == only_work["total_cost"]
+    assert both["rows"] == only_work["rows"]
+
+    _write_claude(
+        archive_root(),
+        "proj-arch",
+        "s-arch",
+        [_claude_msg("m-arch", "r-arch", inp=900, out=100, ts="2026-12-19T08:00:00.000Z")],
+    )
+    assert (
+        main(
+            [
+                "usage",
+                "local",
+                "--source",
+                "claude",
+                "--home",
+                "default",
+                "--home",
+                "work",
+                "--archived",
+                "--by",
+                "home",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    both_archived = json.loads(capsys.readouterr().out)
+    assert both_archived["total_tokens"] == 13_000
+    assert {row["key"]: row["tokens"] for row in both_archived["rows"]} == {
+        "default": 1_000,
+        "work": 12_000,
+    }
+
+
+def test_usage_local_deduplicates_symlink_and_trailing_slash_homes(monkeypatch, tmp_path, capsys):
+    _isolate_default_homes(monkeypatch, tmp_path)
+    real_codex = tmp_path / "real-codex"
+    link_codex = tmp_path / "link-codex"
+    _write_codex(
+        real_codex / "sessions",
+        [
+            _turn_context("gpt-6.2-sol", "2026-12-19T10:00:00Z"),
+            _token_count(400, 0, 0, 50, 0, ts="2026-12-19T10:01:00Z"),
+        ],
+    )
+    link_codex.symlink_to(real_codex)
+    monkeypatch.setenv("CODEX_HOME", f"{real_codex}/")
+    save_config(Config(usage_homes={"work": {"codex": f"{link_codex}/"}}))
+
+    assert main(["usage", "local", "--source", "codex", "--by", "home", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["homes"] == ["work"]
+    assert doc["total_tokens"] == 450
+    assert [(row["key"], row["records"]) for row in doc["rows"]] == [("work", 1)]
+
+
+def test_usage_local_deduplicates_two_configured_labels_for_same_folder(
+    monkeypatch, tmp_path, capsys
+):
+    _isolate_default_homes(monkeypatch, tmp_path)
+    shared_claude = tmp_path / "shared" / "claude"
+    _write_claude(
+        shared_claude / "projects",
+        "proj",
+        "s-1",
+        [_claude_msg("m1", "r1", inp=300, out=100, ts="2026-12-19T10:00:00.000Z")],
+    )
+    save_config(
+        Config(
+            usage_homes={
+                "zebra": {"claude": str(shared_claude)},
+                "alpha": {"claude": str(shared_claude)},
+            }
+        )
+    )
+
+    assert main(["usage", "local", "--source", "claude", "--by", "home", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["homes"] == ["default", "alpha"]
+    assert doc["total_tokens"] == 400
+    assert [(row["key"], row["tokens"]) for row in doc["rows"]] == [("alpha", 400)]
+
+    assert (
+        main(["usage", "local", "--source", "claude", "--home", "zebra", "--by", "home", "--json"])
+        == 0
+    )
+    only_zebra = json.loads(capsys.readouterr().out)
+    assert only_zebra["homes"] == ["zebra"]
+    assert [(row["key"], row["tokens"]) for row in only_zebra["rows"]] == [("zebra", 400)]
+
+    assert (
+        main(
+            [
+                "usage",
+                "local",
+                "--source",
+                "claude",
+                "--home",
+                "zebra",
+                "--home",
+                "alpha",
+                "--by",
+                "home",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    both_labels = json.loads(capsys.readouterr().out)
+    assert both_labels["homes"] == ["alpha"]
+    assert [(row["key"], row["tokens"]) for row in both_labels["rows"]] == [("alpha", 400)]
+
+
+def test_usage_local_missing_configured_folder_does_not_error(monkeypatch, tmp_path, capsys):
+    _isolate_default_homes(monkeypatch, tmp_path)
+    missing = tmp_path / "does-not-exist" / "claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(missing))
+    save_config(
+        Config(
+            usage_homes={
+                "ghost": {"claude": str(missing)},
+                "other": {"codex": str(tmp_path / "also-missing" / "codex")},
+            }
+        )
+    )
+
+    assert main(["usage", "local", "--source", "claude", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["homes"] == ["ghost"]
+    assert doc["total_tokens"] == 0
+    assert doc["rows"] == []
+
+
+def test_usage_local_distinct_folders_are_both_counted(monkeypatch, tmp_path, capsys):
+    default_root = _isolate_default_homes(monkeypatch, tmp_path)
+    other_claude = tmp_path / "other" / "claude"
+    _write_claude(
+        default_root / "claude" / "projects",
+        "proj-a",
+        "s-a",
+        [_claude_msg("m1", "r1", inp=100, out=20, ts="2026-12-19T09:00:00.000Z")],
+    )
+    _write_claude(
+        other_claude / "projects",
+        "proj-b",
+        "s-b",
+        [_claude_msg("m2", "r2", inp=200, out=30, ts="2026-12-19T10:00:00.000Z")],
+    )
+    save_config(Config(usage_homes={"other": {"claude": str(other_claude)}}))
+
+    assert main(["usage", "local", "--source", "claude", "--by", "home", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["homes"] == ["default", "other"]
+    assert doc["total_tokens"] == 350
+    assert {row["key"]: row["tokens"] for row in doc["rows"]} == {"default": 120, "other": 230}
+
+
+def test_usage_session_and_export_deduplicate_when_env_matches_configured(
+    monkeypatch, tmp_path, capsys
+):
+    _isolate_default_homes(monkeypatch, tmp_path)
+    work_claude = tmp_path / "work" / "claude"
+    sid = "cafebabe-1111-2222-3333-444444444444"
+    _write_claude(
+        work_claude / "projects",
+        "proj",
+        sid,
+        [_claude_msg("m1", "r1", inp=200, out=50, ts="2026-12-19T09:00:00.000Z")],
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work_claude))
+    save_config(Config(usage_homes={"work": {"claude": str(work_claude)}}))
+
+    assert main(["usage", "session", "cafebabe", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["session_id"] == sid
+    assert rep["tokens"] == 250
+
+    out_file = tmp_path / "export.json"
+    assert main(["usage", "export", "--out", str(out_file)]) == 0
+    capsys.readouterr()
+    exported = json.loads(out_file.read_text(encoding="utf-8"))
+    assert len(exported["records"]) == 1
+    assert exported["records"][0]["home"] == "work"
+
+
+def test_usage_windows_deduplicates_codex_home_matching_default_and_duplicate_labels(
+    monkeypatch, tmp_path, capsys
+):
+    _isolate_default_homes(monkeypatch, tmp_path)
+    work_codex = tmp_path / "work" / "codex"
+    _write_codex(
+        work_codex / "sessions",
+        [
+            _token_count(
+                10,
+                0,
+                0,
+                5,
+                0,
+                ts="2026-12-19T09:00:00Z",
+                rate_limits={
+                    "plan_type": "pro",
+                    "primary": {
+                        "used_percent": 68.0,
+                        "window_minutes": 300,
+                        "resets_at": 1893456000,
+                    },
+                },
+            )
+        ],
+    )
+    monkeypatch.setenv("CODEX_HOME", str(work_codex))
+    save_config(
+        Config(
+            usage_homes={
+                "work": {"codex": str(work_codex)},
+                "alias": {"codex": str(work_codex)},
+            }
+        )
+    )
+
+    assert main(["usage", "windows", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["codex"]["5h"]["used_percent"] == 68.0
+    assert doc["codex_expired"] == {}
+    assert list(doc["codex_homes"]) == ["alias", "work"]
+    assert doc["codex_homes"]["alias"]["codex"]["5h"]["used_percent"] == 68.0
+    assert doc["codex_homes"]["work"]["codex"]["5h"]["used_percent"] == 68.0
+
+    assert main(["usage", "windows"]) == 0
+    text = capsys.readouterr().out
+    assert "codex subscription windows (alias, plan: pro)" in text
+    assert "codex subscription windows (default" not in text
+    assert "codex subscription windows (work" not in text

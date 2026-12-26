@@ -660,6 +660,18 @@ Labels are lowercase letters, digits, `-` or `_` (`default` is reserved). Pass `
 <source>:<label>=<path>` for an ad-hoc home or `--home <label>` to filter a report to one home;
 group across homes with `--by home`.
 
+For local session-store commands (`rl usage local`, `session`, `export`, and text output of
+`windows`), each source's store is counted or shown once (after resolving symlinks and trailing
+slashes): when the default home (for example via `CLAUDE_CONFIG_DIR` or `CODEX_HOME`) and a
+configured home of the same source point to the same store, the configured label is shown and
+`default` is left out for that source while other sources keep their `default`. When two configured
+labels point to the same store, the first label alphabetically wins. `--home default` and
+`--home <label>` alone each report the full figure under that label; passing both together counts
+the store once under the configured label. `rl usage windows --json`, `rl usage subscription`,
+`rl usage account list`, and `rl usage limits` keep `default` and configured homes separate so
+top-level JSON fields, account IDs, environment tokens, macOS Keychain credentials, and saved
+snapshots are preserved.
+
 ### `rl config launcher`
 
 Save an agent plus extra command-line arguments under a name, then use that name wherever an

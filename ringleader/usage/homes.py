@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+
+from ..devin_db import default_devin_db
+from ..opencode_db import default_opencode_db
+from ..sources.claude_code import default_projects_dir as default_claude_projects_dir
+from ..sources.codex import default_codex_dir as default_codex_sessions_dir
+from ..sources.droid import default_sessions_dir as default_droid_sessions_dir
+from ..sources.pi import default_sessions_dir as default_pi_sessions_dir
 
 DEFAULT_HOME: Final = "default"
 USAGE_SOURCES: Final[tuple[str, ...]] = ("claude", "codex", "devin", "droid", "opencode", "pi")
@@ -136,16 +144,53 @@ def reader_kwargs(
     raise HomeError(f"unsupported source {source!r}")
 
 
+def canonical_path(path: Path) -> Path:
+    try:
+        expanded = path.expanduser()
+    except (OSError, RuntimeError):
+        return Path(os.path.abspath(path))
+    try:
+        return expanded.resolve()
+    except (OSError, RuntimeError):
+        return Path(os.path.abspath(expanded))
+
+
+def store_path(
+    source: str, home: Path | None, *, exists: Callable[[Path], bool] = Path.exists
+) -> Path:
+    if home is not None:
+        return next(iter(reader_kwargs(source, home, exists=exists).values()))
+    if source == "claude":
+        return default_claude_projects_dir()
+    if source == "codex":
+        return default_codex_sessions_dir()
+    if source == "pi":
+        return default_pi_sessions_dir()
+    if source == "droid":
+        return default_droid_sessions_dir()
+    if source == "devin":
+        return default_devin_db()
+    if source == "opencode":
+        return default_opencode_db()
+    raise HomeError(f"unsupported source {source!r}")
+
+
+def _entry_priority(entry: HomeEntry) -> tuple[int, str]:
+    return (1 if entry.label == DEFAULT_HOME else 0, entry.label)
+
+
 def resolve_homes(
     sources: Sequence[str],
     configured: Sequence[UsageHome],
     cli_args: Sequence[str] = (),
     *,
     valid_sources: Collection[str],
-    known_extra_labels: Collection[str] = (),
     require_filter_match: bool = False,
+    store_key: Callable[[str, Path | None], Path] | None = store_path,
 ) -> tuple[tuple[HomeEntry, ...], tuple[str, ...]]:
-    extras: dict[tuple[str, str], UsageHome] = {(h.label, h.source): h for h in configured}
+    extras: dict[tuple[str, str], UsageHome] = {
+        (h.label, h.source): h for h in configured if h.source in valid_sources
+    }
     filters: list[str] = []
     for raw in cli_args:
         parsed = parse_home_arg(raw, valid_sources)
@@ -153,27 +198,36 @@ def resolve_homes(
             extras[(parsed.label, parsed.source)] = parsed
         elif parsed not in filters:
             filters.append(parsed)
-    known_labels = sorted({*(label for label, _source in extras), *known_extra_labels})
+    known_labels = sorted({*(label for label, _source in extras), *(h.label for h in configured)})
     allowed_labels = {DEFAULT_HOME, *known_labels}
     for name in filters:
         if name not in allowed_labels:
             available = ", ".join([DEFAULT_HOME, *known_labels])
             raise HomeError(f"unknown usage home {name!r}; known homes: {available}")
     ordered_labels = filters or [DEFAULT_HOME, *known_labels]
-    entries: list[HomeEntry] = []
-    active_labels: list[str] = []
+    candidates: list[HomeEntry] = []
     for label in ordered_labels:
-        added = False
+        matched = False
         for source in sources:
             if label == DEFAULT_HOME:
-                entries.append(HomeEntry(DEFAULT_HOME, source, None))
-                added = True
+                candidates.append(HomeEntry(DEFAULT_HOME, source, None))
+                matched = True
             elif (item := extras.get((label, source))) is not None:
-                entries.append(HomeEntry(label, source, item.path))
-                added = True
-        if added:
-            active_labels.append(label)
-        elif require_filter_match and label in filters:
+                candidates.append(HomeEntry(label, source, item.path))
+                matched = True
+        if not matched and require_filter_match and label in filters:
             wanted = ", ".join(sources)
             raise HomeError(f"usage home {label!r} has no configured source matching {wanted}")
-    return tuple(entries), tuple(active_labels)
+    if store_key is not None:
+        keyed = [
+            (entry, (entry.source, canonical_path(store_key(entry.source, entry.path))))
+            for entry in candidates
+        ]
+        winners: dict[tuple[str, Path], str] = {}
+        for entry, key in sorted(keyed, key=lambda pair: _entry_priority(pair[0])):
+            winners.setdefault(key, entry.label)
+        entries = tuple(entry for entry, key in keyed if winners[key] == entry.label)
+    else:
+        entries = tuple(candidates)
+    active_labels = tuple(dict.fromkeys(entry.label for entry in entries))
+    return entries, active_labels

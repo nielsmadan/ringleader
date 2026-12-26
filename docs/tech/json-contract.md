@@ -986,7 +986,13 @@ wanting a period ending today passes today's UTC date, not its local one. `--all
 `cost` is present when some record in the row was priced; `cost_partial` when some was not; the
 five token fields only with `--breakdown`. When extra harness homes are configured via
 `rl config usage-home` or passed via `--home`, an optional top-level `"homes": ["default", ...]`
-array lists the active home labels (omitted when only the default home is read).
+array lists the active home labels (omitted when only the default home is read). Each source's
+store is counted once after resolving symlinks and trailing slashes: when a configured or `--home`
+entry points to the same store as `default`, the configured label is shown and `default` is left
+out for that source (other sources keep `default`); when two configured labels point to the same
+store, the first label alphabetically wins. Filtering with `--home default` or `--home <label>`
+alone still reports the full figure under that label, and passing both counts the store once under
+the configured label.
 
 While the user's [exclusion list](../user/unattended-cleanup.md#sessions-that-must-never-be-opened)
 has entries, a top-level `"excluded_sessions": 3` counts the sessions it kept out of the stores that
