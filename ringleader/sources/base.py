@@ -105,6 +105,7 @@ class RawRef:
     fingerprint: str | None = None
     source_ref: str | None = None
     rollout_stamps: dict[str, str] | None = None
+    codex_history_base: str | None = None
 
     @property
     def identity(self) -> str | None:
@@ -148,6 +149,7 @@ class NormalizedSession:
     source_ref: str | None = None
     started_at: str | None = None
     rollout_stamps: dict[str, str] | None = None
+    codex_history_base: str | None = None
 
 
 @runtime_checkable

@@ -4,7 +4,7 @@ import argparse
 import sys
 from datetime import UTC, datetime
 
-from .. import registry, scanner
+from .. import codex_history, registry, scanner
 from ..session_env import current_session
 from . import default_registry
 
@@ -41,6 +41,8 @@ def cmd_finish(argv: list[str]) -> int:
         return 1
     try:
         scanner.filesystem_path(t, "finish")
+        for warning in codex_history.References(reg, fresh=True).check(t, archiving=True).require():
+            print(f"rl-finish: {warning}", file=sys.stderr)
     except RuntimeError as error:
         print(f"rl-finish: {error}", file=sys.stderr)
         return 1

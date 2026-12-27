@@ -26,8 +26,9 @@ Every `rl cleanup` command takes `--sessions FILE`, or `--sessions -` to read th
 - Claude Code, Codex, Cursor, Droid and Pi sessions are supported. OpenCode and Devin sessions
   are reported as `unsupported_agent`, since ringleader never changes those databases.
 
-A session that is not on the list is never opened or changed. Ringleader looks for the listed IDs
-in file names and reads only the files it finds that way. The output gives the others as a count.
+Ringleader locates listed sessions by file name. It reads conversation text and makes changes
+only for listed sessions. To check for fork dependencies, it also reads the first row of visible
+Codex rollouts outside the list when needed. The output counts unlisted sessions.
 
 ## The four steps
 
@@ -71,6 +72,7 @@ the second one stops with an error.
   does not report all its open sessions, so **Cursor sessions are always left alone**
 - a Codex thread with several rollouts (`multiple_rollouts`), since a cleanup judgment reads one rollout
 - a Codex thread with files in both the live store and the archive (`split_archive`)
+- a Codex thread whose history is still used by a visible fork (`fork_history`), with the fork's ID
 - written to within `cleanup.quiet_for` (default `1d`), companion files included
 - kept with `rl session keep`, or snoozed
 - found under two files, or behind a symbolic link (`ambiguous`)
@@ -98,6 +100,10 @@ it stays `would_delete`.
 rl config set cleanup.delete on
 rl config set cleanup.never_delete ~/work/important:~/archive    # `none` clears it
 ```
+
+If an excluded or unreadable Codex rollout leaves the fork check incomplete, cleanup archives
+an otherwise deletable session and explains why in the report. An unreadable rollout is named.
+If you exclude a fork, exclude its original too.
 
 `rl cleanup` never purges old archives, removes the originals of a compacted session or deletes
 handoff exports, whatever the switch says. Those stay with `rl retention`, `rl prune --delete` and

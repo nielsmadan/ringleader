@@ -506,7 +506,7 @@ def test_codex_survey_walks_each_store_once(capsys, tmp_path, monkeypatch, comma
         assert code == 0, result
         assert len(result["items"]) == len(names)
     assert walks[live] == 1
-    assert walks[archive] == (1 if command == "cleanup" else 0)
+    assert walks[archive] == (0 if command == "refresh" else 1)
     assert walks[folder.resolve()] == 1
 
 

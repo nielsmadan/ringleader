@@ -9,8 +9,10 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple, cast
+from uuid import UUID
 
 from .. import exclusions
 from ..compressed import (
@@ -50,7 +52,7 @@ class CodexStateError(RuntimeError):
     pass
 
 
-type _Header = tuple[str, bool, str | None]
+type _Header = tuple[str, bool, str | None, str | None]
 
 
 class _Located(NamedTuple):
@@ -335,17 +337,32 @@ def _message_stats(path: Path) -> tuple[str | None, str | None, int]:
     return first, last, message_count
 
 
+def _session_meta_payload(row: object) -> dict[str, Any] | None:
+    if not isinstance(row, dict) or row.get("type") != "session_meta":
+        return None
+    payload = row.get("payload")
+    return cast(dict[str, Any], payload) if isinstance(payload, dict) else None
+
+
 def _meta(path: Path) -> dict[str, Any]:
     with open_text(path) as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            o = json.loads(line)
-            if isinstance(o, dict) and o.get("type") == "session_meta":
-                payload = o.get("payload")
-                return cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
-            return {}
-    return {}
+        return next(
+            (_session_meta_payload(json.loads(line)) or {} for line in fh if line.strip()), {}
+        )
+
+
+def _first_rollout_row(path: Path) -> dict[str, Any] | None:
+    with open_text(path) as fh:
+        if isinstance(fh, TextIOWrapper):
+            fh.reconfigure(errors="surrogateescape")
+        line = fh.readline()
+    if not line:
+        return {}
+    if not line.strip():
+        return None
+    line.encode("utf-8")
+    row = json.loads(line)
+    return cast(dict[str, Any], row) if isinstance(row, dict) else None
 
 
 def _thread_id(meta: dict[str, Any], path: Path) -> str:
@@ -366,9 +383,28 @@ def _is_interactive(meta: dict[str, Any]) -> bool:
     return source is None or (isinstance(source, str) and source in _INTERACTIVE_SOURCES)
 
 
+def _history_base(row: dict[str, Any] | None) -> str | None:
+    if row is None:
+        return None
+    meta = _session_meta_payload(row)
+    base = meta.get("history_base") if meta else None
+    if base is None:
+        return ""
+    rollout = base.get("thread_id") if isinstance(base, dict) else None
+    try:
+        return str(UUID(rollout)) if isinstance(rollout, str) else None
+    except ValueError:
+        return None
+
+
+def read_history_base(path: Path) -> str | None:
+    return _history_base(_first_rollout_row(path))
+
+
 def _header(path: Path) -> _Header:
-    meta = _meta(path)
-    return _thread_id(meta, path), _is_interactive(meta), meta.get("cwd")
+    first = _first_rollout_row(path)
+    meta = _meta(path) if first is None else _session_meta_payload(first) or {}
+    return _thread_id(meta, path), _is_interactive(meta), meta.get("cwd"), _history_base(first)
 
 
 @dataclass
@@ -490,10 +526,12 @@ class CodexSource:
             **{
                 session.file: (
                     session.file_fingerprint,
-                    (session.session_id, True, session.cwd),
+                    (session.session_id, True, session.cwd, session.codex_history_base),
                 )
                 for session in sessions
-                if session.file is not None and session.file_fingerprint is not None
+                if session.file
+                and session.file_fingerprint
+                and session.codex_history_base is not None
             },
             **self._headers,
         }
@@ -526,7 +564,7 @@ class CodexSource:
                 continue
             path, st, (fingerprint, header) = located
             headers[str(path)] = (fingerprint, header)
-            thread_id, interactive, session_cwd = header
+            thread_id, interactive, session_cwd, history_base = header
             if not interactive or not wanted_meta(path, session_cwd):
                 continue
             if thread_id in grouped and thread_id not in snapshots:
@@ -539,6 +577,7 @@ class CodexSource:
                 size_bytes=st.st_size,
                 fingerprint=fingerprint,
                 rollout_stamps=snapshots.get(thread_id),
+                codex_history_base=history_base,
             )
         self._headers = headers
 
@@ -554,7 +593,7 @@ class CodexSource:
             except FileNotFoundError as e:
                 reason = str(e)
                 continue
-            except (OSError, json.JSONDecodeError) as e:
+            except (OSError, json.JSONDecodeError, UnicodeError) as e:
                 return str(e)
             return _Located(candidate, st, entry)
         return reason

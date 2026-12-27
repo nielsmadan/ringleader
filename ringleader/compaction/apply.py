@@ -4,13 +4,13 @@ import glob
 import hashlib
 import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from .. import exclusions, scanner
+from .. import codex_history, exclusions, scanner
 from ..agents import source_of
 from ..archive_paths import (
     archive_file,
@@ -183,11 +183,17 @@ def compaction_candidates(
     return eligible, skipped
 
 
-def grace_expired(reg: dict[str, Any], now: datetime, archive_root: Path) -> list[dict[str, Any]]:
+def grace_expired(
+    reg: dict[str, Any],
+    now: datetime,
+    archive_root: Path,
+    *,
+    selected: Iterable[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     excluded = exclusions.current()
     return [
         row
-        for row in reg.get("archived", [])
+        for row in (reg.get("archived", []) if selected is None else selected)
         if not excluded.covers_record(row)
         and row.get("compactedAt")
         and not row.get("originalsRemovedAt")
@@ -343,6 +349,16 @@ def remove_originals(
     targets = [*others, *([transcript] if os.path.lexists(transcript) else [])]
     if reason := _removal_refusal(record, transcript, targets, archive_root):
         report(f"kept originals of {session_id}: {reason}")
+        return None
+    try:
+        for warning in (
+            codex_history.References(reg or {}, archive=archive_root, fresh=True)
+            .check(lifecycle_thread(record))
+            .require()
+        ):
+            report(warning)
+    except codex_history.ForkHistoryError as error:
+        report(f"kept originals of {session_id}: {error}")
         return None
     scanner.remove_companions(others)
     if left := [str(p) for p in others if os.path.lexists(p)]:

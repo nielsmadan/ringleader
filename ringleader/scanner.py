@@ -459,6 +459,7 @@ def _load_session(
             raise
     session.source_ref = source_ref
     session.rollout_stamps = ref.rollout_stamps
+    session.codex_history_base = ref.codex_history_base
     return session, cached
 
 

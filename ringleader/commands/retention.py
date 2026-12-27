@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from .. import overview, projects, prune, registry, stateio
+from .. import codex_history, overview, projects, prune, registry, stateio
 from ..agents import source_of
-from ..archive_paths import archive_file
+from ..archive_paths import archive_file, lifecycle_thread
 from ..compaction.apply import (
     CompactionStats,
     compaction_candidates,
@@ -292,8 +292,12 @@ def build_plan(  # noqa: PLR0913 -- one plan from every input the preview shows
 ) -> RetentionPlan:
     now_iso = now.isoformat()
     delete_after = policy.delete_after if delete else NEVER
-    delete_rows = projects.filter_by_projects(
-        prune.archive_purge_candidates(reg, now_iso, delete_after=delete_after), selectors
+    delete_rows = prune.archive_purge_candidates(
+        reg,
+        now_iso,
+        delete_after=delete_after,
+        archive=root,
+        selected=projects.filter_by_projects(reg.get("archived", []), selectors),
     )
     handoffs = (
         []
@@ -317,11 +321,15 @@ def build_plan(  # noqa: PLR0913 -- one plan from every input the preview shows
     compact = [item for _, item in items if item is not None]
     vanished = [row for row, item in items if item is None]
     skipped += [(row, "archived transcript vanished while planning") for row in vanished]
-    grace = (
-        projects.filter_by_projects(grace_expired(reg, now, root), selectors)
-        if remove_grace
-        else []
-    )
+    history = codex_history.References(reg, archive=root)
+    grace = []
+    if remove_grace:
+        selected = projects.filter_by_projects(reg.get("archived", []), selectors)
+        grace = [
+            row
+            for row in grace_expired(reg, now, root, selected=selected)
+            if history.allows(lifecycle_thread(row), _warn)
+        ]
     return RetentionPlan(
         policy=policy,
         now=now,
@@ -433,13 +441,13 @@ def _delete(plan: RetentionPlan, registry_path: str, root: Path) -> tuple[int, i
     deleted: list[int] = []
 
     def purge(reg: dict[str, Any]) -> None:
-        candidates = [
-            row
-            for row in prune.archive_purge_candidates(
-                reg, now_iso, delete_after=plan.policy.delete_after
-            )
-            if registry.identity(row) in wanted
-        ]
+        candidates = prune.archive_purge_candidates(
+            reg,
+            now_iso,
+            delete_after=plan.policy.delete_after,
+            archive=root,
+            selected=(row for row in reg.get("archived", ()) if registry.identity(row) in wanted),
+        )
         deleted.append(
             prune.purge_archived(
                 reg, candidates, now_iso, archive_root_path=str(root), report=_warn
@@ -940,6 +948,7 @@ def _run_phases(
     return 1 if totals.stopped else 0
 
 
+@codex_history.reuse_headers()
 def cmd_retention(argv: list[str]) -> int:
     args = _parser().parse_args(argv)
     if args.limit is not None and args.limit < 0:

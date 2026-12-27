@@ -18,9 +18,9 @@ pruning them before the GC clock deletes them.
   a human can move the files back by hand (docs/user/archives-and-retention.md → "Restoring an archived session by hand"), at the cost
   of the thread's registry record. Once the delete cutoff passes,
   `rl prune`/`rl roundup`/`rl retention` purges the archived files for good.
-- **`rl cleanup` touches only the sessions in the caller's list, and must not open any other.** It
-  never runs the normal scan: `cleanup.py` finds files by name through `NamedDiscoverySource`.
-  `tests/test_rl_cleanup.py` records opened files to prove it. An outcome is bound to the file's
+- **`rl cleanup` reads and changes only listed conversations.** It finds files by name through
+  `NamedDiscoverySource`. The Codex fork check may also read the first row of other visible
+  rollouts. `tests/test_rl_cleanup.py` records opened files. An outcome is bound to the file's
   fingerprint, and deleting needs `cleanup.delete on`. See `docs/user/unattended-cleanup.md` and
   ADR 0021.
 - **Excluded sessions are never opened, by any command.** `exclusions.py` matches paths against the

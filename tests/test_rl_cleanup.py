@@ -105,9 +105,8 @@ def test_a_backlog_of_every_agent_and_kind(tmp_path, capsys):
     }
     expected_results = {_name(a, k): result for a in AGENTS for k, result in results.items()}
     for agent in AGENTS:
-        expected_results[_name(agent, "empty")] = (
-            "deleted" if agent in no_companions else "archived"
-        )
+        expected_results[_name(agent, "empty")] = "deleted" if agent == "pi" else "archived"
+    assert report[_name("codex", "empty")]["detail"] == "excluded Codex sessions were not checked"
     assert {i: row["result"] for i, row in report.items()} == expected_results
     after = world.snapshot(tmp_path)
     for (_agent, kind), path in files.items():
@@ -119,12 +118,10 @@ def test_a_backlog_of_every_agent_and_kind(tmp_path, capsys):
                 assert after[key] == before[key]
     archived = {registry.qualified_id(row): row for row in _reg()["archived"]}
     assert archived.keys() == {_name(a, k) for a in AGENTS for k in ("finished", "protected")} | {
-        _name(a, "empty") for a in AGENTS if a not in no_companions
+        _name(a, "empty") for a in AGENTS if a != "pi"
     }
     assert all(os.path.exists(row["archivePath"]) for row in archived.values())
-    assert {registry.qualified_id(row) for row in _reg()["deleted"]} == {
-        _name(a, "empty") for a in AGENTS if a in no_companions
-    }
+    assert {registry.qualified_id(row) for row in _reg()["deleted"]} == {_name("pi", "empty")}
 
 
 @pytest.fixture
@@ -155,14 +152,16 @@ def _touched(opened, files, kind):
     }
 
 
-def test_only_listed_sessions_are_opened_or_changed(listed_and_not, tmp_path, capsys):
+def test_only_listed_conversations_and_other_codex_headers_are_opened(
+    listed_and_not, tmp_path, capsys
+):
     files, listed = listed_and_not
     before = world.snapshot(tmp_path)
 
     opened = _whole_run(capsys, listed)
 
     assert len(_touched(opened, files, "listed")) >= len(AGENTS)
-    assert _touched(opened, files, "other") == set()
+    assert _touched(opened, files, "other") == {str(files["codex", "other"])}
     assert _touched(opened, files, "excluded") == set()
     after = world.snapshot(tmp_path)
     for (_agent, kind), transcript in files.items():
