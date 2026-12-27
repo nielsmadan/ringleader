@@ -4,7 +4,7 @@ import argparse
 import sys
 from datetime import UTC, datetime
 
-from .. import archive_paths, guard_args, paths, registry, scanner
+from .. import archive_paths, codex_history, guard_args, paths, registry, scanner
 from ..stateio import publish_lock
 from . import default_registry
 
@@ -38,7 +38,12 @@ def _delete(registry_path: str, selector: str) -> int:
         f = scanner.filesystem_path(t, "delete")
         archive_paths.check_not_unrecorded_archive(reg, t, paths.archive_root())
         companions = scanner.companion_paths(scanner.source_for_thread(t), f)
-        scanner.hide_from_picker(t)
+
+        def ready(current: dict[str, object]) -> None:
+            for warning in codex_history.References(reg, fresh=True).check(current).require():
+                print(f"rl-delete: {warning}", file=sys.stderr)
+
+        scanner.hide_for_good(t, ready)
         if t.get("source") == "codex":
             scanner.unlink_rollouts(companions)
             companions = ()

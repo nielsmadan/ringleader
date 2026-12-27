@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import exclusions, registry, scanner
+from . import codex_history, exclusions, registry, scanner
 from .agents import source_of
 from .archive_paths import archive_file, interrupted_restore_reason
 from .compaction.apply import archived_digest, digest_path
@@ -119,7 +119,7 @@ def archive_thread(  # noqa: PLR0913 -- the summary, index and last look are opt
         or thread.get("source")
         or "unknown"
     )
-    root = Path(archive_root_path)
+    root = Path(archive_root_path).resolve()
     dest_dir = root / slug
     dest = dest_dir / src.name
     source = scanner.source_for_thread(thread)
@@ -149,14 +149,22 @@ def archive_thread(  # noqa: PLR0913 -- the summary, index and last look are opt
             raise RuntimeError(f"{summary_dest} already exists, aborting")
     dest_dir.mkdir(parents=True, exist_ok=True)
 
+    warnings: list[str] = []
+
     def ready(current: dict[str, Any]) -> str | None:
-        reason = last_look(current)
-        if grouped and reason is None:
+        history = codex_history.References(reg, archive=root, fresh=True).check(
+            current, archiving=True
+        )
+        if reason := last_look(current):
+            return reason
+        warnings.extend(history.require())
+        if grouped:
             _link_rollouts(moves)
-        return reason
+        return None
 
     scanner.hide_for_good(thread, ready)
-    warnings = () if src.exists() else (f"{src} already gone, recording archive anyway",)
+    if not src.exists():
+        warnings.append(f"{src} already gone, recording archive anyway")
     for part, landing in moves:
         if grouped:
             part.unlink()
@@ -187,7 +195,7 @@ def archive_thread(  # noqa: PLR0913 -- the summary, index and last look are opt
         origins = {str(part) for part, _ in moves}
         origins.update(str(source.companion_destination(part, str(src))) for part in archived)
         record["originalRolloutPaths"] = sorted(origins)
-    return ArchiveResult(str(dest), warnings)
+    return ArchiveResult(str(dest), tuple(warnings))
 
 
 def _restore_files(moves: list[tuple[Path, Path]], codex_root: Path | None) -> None:

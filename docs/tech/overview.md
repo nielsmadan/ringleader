@@ -27,8 +27,9 @@ go deeper, per subsystem.
 - [compaction.md](compaction.md) — `compaction/`, `durations.py`, `commands/retention.py`: the archive
   clocks, rendering and redaction, the digest pipeline through camlock, grace and removal.
 - `cleanup.py` / `commands/cleanup.py` — `rl cleanup`: the caller's list, the narrow scan by file
-  name, outcomes bound to a fingerprint, and guarded actions
-  ([ADR 0021](../decisions/0021-unattended-cleanup-by-named-session.md)).
+  name, outcomes bound to a fingerprint, and guarded actions. Codex dependency checks also read
+  [visible rollout headers](../user/unattended-cleanup.md). The original design is in
+  [ADR 0021](../decisions/0021-unattended-cleanup-by-named-session.md).
 - `exclusions.py` / `stored_text.py` / `commands/exclusions.py` — the list of sessions no command
   may open, and the removal of text stored about them.
 - [models.md](models.md) — `models/`: the `Model` seam and `active_model()` resolution.

@@ -257,7 +257,7 @@ again.
 | `rl session finish [<id>\|--current]` | Mark `finishOnExit` — leaves triage now, archives when `sweep` finds the transcript quiet. Refuses an unharvested session unless `--force`. **Archives nothing itself.** |
 | `rl session sweep` | Archive every `finishOnExit` thread whose transcript stopped changing. `--session <id>`, `--from-hook`, `--current`, `--grace` |
 | `rl session complete <id>` | Harvest, then archive. No archive if the harvest was a no-op. |
-| `rl session archive <id>` | Move the transcript to `archive/`, out of the resume picker. `--summary-file`, `--archive-root`. Guard flags. |
+| `rl session archive <id> [<id> ...]` | Move transcripts to `archive/`, out of the resume picker. Selected Codex forks move before their originals. `--archive-root`. For one ID, `--summary-file` and guard flags are available. |
 | `rl session unarchive <id>` | Undo an archive; the session is resumable again. |
 | `rl session delete <id>` | Delete one session's files, leaving a `deleted` record. Guard flags. |
 

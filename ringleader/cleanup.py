@@ -1,7 +1,6 @@
 """Unattended clean-up of the sessions a caller names, and of no others.
 
-A session that is not on the caller's list is never opened or changed: the store is
-searched by file name, and only a file that carries a listed ID is read.
+Read listed conversations and check Codex rollout headers for fork references.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ from typing import Any, Final, Literal, cast
 
 from . import (
     archive_paths,
+    codex_history,
     decisions,
     errorlog,
     exclusions,
@@ -74,6 +74,7 @@ type Skip = Literal[
     "ambiguous",
     "changed",
     "excluded",
+    "fork_history",
     "kept",
     "multiple_rollouts",
     "not_a_session",
@@ -734,7 +735,11 @@ def next_step(
         and not _protected(thread, policy.never_delete)
     ):
         candidates = prune.prune_candidates(
-            {"threads": [thread]}, now_iso, older_than_days=0, codex_groups=codex_groups
+            {"threads": [thread]},
+            now_iso,
+            older_than_days=0,
+            codex_groups=codex_groups,
+            check_history=False,
         )
     if (
         not candidates
@@ -837,6 +842,7 @@ class Item:
     entry: Listed
     step: Step | Skip
     thread: dict[str, Any] | None = None
+    detail: str | None = None
 
     @property
     def order(self) -> tuple[int, str, str]:
@@ -935,7 +941,12 @@ def _scan_safely(
 
 @exclusions.rollout_snapshot()
 def survey(
-    entries: Iterable[Listed], registry_path: str, presence: Presence, now: datetime
+    entries: Iterable[Listed],
+    registry_path: str,
+    presence: Presence,
+    now: datetime,
+    *,
+    check_history: bool = True,
 ) -> Survey:
     """Read the listed sessions that may be read, and say what is next for each entry."""
     policy = load_policy()
@@ -957,15 +968,24 @@ def survey(
         registry.apply_name_filters({"threads": listed}, load_config().session_filters)
         registry.commit_registry(registry_path, reg)
     rows = {registry.identity(row): row for row in reg["threads"]}
+    history = codex_history.References(reg, codex_groups)
 
     def item(entry: Listed) -> Item:
         found = scanned[entry.identity]
         if isinstance(found, str):
             return Item(entry, found)
         thread = rows[entry.identity]
-        return Item(
-            entry, next_step(thread, policy, now.isoformat(), codex_groups=codex_groups), thread
-        )
+        step = next_step(thread, policy, now.isoformat(), codex_groups=codex_groups)
+        if (
+            not check_history
+            or entry.agent != "codex"
+            or step not in ("judge", "archive", "delete", "would_delete")
+        ):
+            return Item(entry, step, thread)
+        check = history.check(thread, archiving=step in ("judge", "archive"))
+        if blocker := check.blocker:
+            return Item(entry, "fork_history", thread, blocker)
+        return Item(entry, step, thread, " ".join(check.warnings) or None)
 
     named = {entry.identity for entry in entries}
     return Survey(tuple(map(item, entries)), sum(key not in named for key in rows), policy)
@@ -973,7 +993,7 @@ def survey(
 
 def _skipped(items: Iterable[Item]) -> list[dict[str, str]]:
     return [
-        {"id": item.entry.qualified, "reason": item.step}
+        {"id": item.entry.qualified, "reason": item.step} | _detail(item.detail)
         for item in items
         if item.step not in ("judge", "archive", "delete", "would_delete")
     ]
@@ -1011,7 +1031,9 @@ def worklist(found: Survey, *, limit: int, now: datetime) -> dict[str, Any]:
 
 
 def _due(entry: Listed, registry_path: str, now: datetime) -> dict[str, Any]:
-    [item] = survey([entry], registry_path, read_presence([entry.agent]), now).items
+    [item] = survey(
+        [entry], registry_path, read_presence([entry.agent]), now, check_history=False
+    ).items
     if item.thread is None or item.step in ("kept", "snoozed"):
         raise NotDue(f"{entry.qualified} is left alone: {item.step}")
     return item.thread
@@ -1384,6 +1406,7 @@ class _Acted:
     item: Item
     result: Literal["archived", "deleted", "would_archive", "would_delete", "skipped", "failed"]
     reason: str | None = None
+    detail: str | None = None
 
 
 def _act(
@@ -1435,11 +1458,21 @@ def _act(
         progress=lambda _progress: None,
         guard=guard,
         last_look=untouched,
+        require_complete_history=True,
     )
-    op = decisions.ArchiveOp(seen) if item.step == "archive" else decisions.DeleteOp(seen)
-    outcome = decisions.execute(op, ctx)
+    archiving = item.step == "archive"
+    outcome = decisions.execute(
+        decisions.ArchiveOp(seen) if archiving else decisions.DeleteOp(seen), ctx
+    )
+    fallback = outcome.warnings if outcome.incomplete_history else ()
+    if fallback:
+        archiving = True
+        outcome = decisions.execute(decisions.ArchiveOp(seen), ctx)
     if outcome.ok:
-        return _Acted(item, "archived" if item.step == "archive" else "deleted")
+        detail = " ".join(dict.fromkeys((*fallback, *outcome.warnings))) or None
+        return _Acted(item, "archived" if archiving else "deleted", detail=detail)
+    if outcome.code == "lifecycle_blocked":
+        return _Acted(item, "skipped", "fork_history", outcome.message)
     reason = refusals[0] if refusals else outcome.code
     if reason == "would_delete":
         return _Acted(item, "would_delete")
@@ -1477,6 +1510,10 @@ def _act_safely(
     return acted
 
 
+def _detail(detail: str | None) -> dict[str, str]:
+    return {"detail": detail} if detail else {}
+
+
 def _row(item: Item, acted: _Acted | None) -> dict[str, Any]:
     outcome = _outcome(item.thread) if item.thread else None
     result: str
@@ -1494,7 +1531,12 @@ def _row(item: Item, acted: _Acted | None) -> dict[str, Any]:
         result, reason = "failed", item.step
     else:
         result, reason = "skipped", item.step
-    return {"id": item.entry.qualified, "outcome": outcome, "result": result, "reason": reason}
+    return {
+        "id": item.entry.qualified,
+        "outcome": outcome,
+        "result": result,
+        "reason": reason,
+    } | _detail(acted.detail if acted else item.detail)
 
 
 def apply(
@@ -1516,7 +1558,11 @@ def apply(
         )
         ready = found.steps("archive", "delete")[:limit]
         done = [
-            _Acted(item, "would_archive" if item.step == "archive" else "would_delete")
+            _Acted(
+                item,
+                "would_archive" if item.step == "archive" or item.detail else "would_delete",
+                detail=item.detail,
+            )
             if dry_run
             else _act_safely(item, registry_path, archive_root, clock)
             for item in ready
@@ -1553,7 +1599,10 @@ def render_worklist(doc: dict[str, Any]) -> str:
         ),
         *(f"ready   {name}" for name in doc["ready"]),
         *(f"would delete  {name}" for name in doc["wouldDelete"]),
-        *(f"skipped {row['id']}  {row['reason']}" for row in doc["skipped"]),
+        *(
+            "  ".join(filter(None, ("skipped", row["id"], row["reason"], row.get("detail"))))
+            for row in doc["skipped"]
+        ),
         f"{len(doc['items'])} to judge, {more}, {_untouched(doc)}",
     ]
     return "\n".join(lines)
@@ -1561,7 +1610,11 @@ def render_worklist(doc: dict[str, Any]) -> str:
 
 def render_report(doc: dict[str, Any]) -> str:
     lines = [
-        "  ".join(filter(None, (row["result"], row["id"], row["outcome"], row["reason"])))
+        "  ".join(
+            filter(
+                None, (row["result"], row["id"], row["outcome"], row["reason"], row.get("detail"))
+            )
+        )
         for row in doc["sessions"]
     ]
     counts = ", ".join(f"{count} {name}" for name, count in doc["counts"].items())

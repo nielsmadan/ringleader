@@ -16,7 +16,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import errorlog, lifecycle, registry, scanner, stateio
+from .. import codex_history, errorlog, lifecycle, registry, scanner, stateio
 from ..paths import archive_root
 from ..session_env import current_session
 from . import default_registry
@@ -67,7 +67,7 @@ def _archive(reg: dict[str, Any], threads: list[dict[str, Any]], registry_path: 
     saved = False
     try:
         with stateio.sigterm_deferred():
-            for t in threads:
+            for t in codex_history.archive_order(reg, threads):
                 try:
                     result = lifecycle.archive_thread(
                         reg,

@@ -18,7 +18,8 @@ _EPILOG = """\
 SESSIONS is a JSON file, or - for stdin:
   {"version": 1, "kind": "cleanup_sessions",
    "sessions": [{"agent": "codex", "id": "<full session ID>"}]}
-Only these sessions are read or changed. A missing, empty or malformed list is an error.
+Only listed conversations are read or changed. Codex fork checks also read other rollout headers.
+A missing, empty or malformed list is an error.
 """
 
 

@@ -5,7 +5,7 @@ import contextlib
 import sys
 from datetime import UTC, datetime
 
-from .. import harvesting, lifecycle, registry, scanner
+from .. import codex_history, harvesting, lifecycle, registry, scanner
 from ..paths import archive_root
 from ..stateio import publish_lock, sigterm_deferred
 from . import default_registry
@@ -23,6 +23,7 @@ def cmd_complete(argv: list[str]) -> int:
     if initial_thread is not None:
         try:
             scanner.filesystem_path(initial_thread, "complete")
+            codex_history.References(initial).check(initial_thread, archiving=True).require()
         except RuntimeError as error:
             print(f"rl-complete: {error}", file=sys.stderr)
             return 1
@@ -62,6 +63,9 @@ def cmd_complete(argv: list[str]) -> int:
             warnings = result.warnings
             registry.commit_registry(args.registry, reg)
         saved = True
+    except codex_history.ForkHistoryError as error:
+        print(f"rl-complete: {error}", file=sys.stderr)
+        return 1
     finally:
         ctx = contextlib.nullcontext() if saved else contextlib.suppress(OSError)
         with ctx:

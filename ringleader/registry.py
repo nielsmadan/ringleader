@@ -38,6 +38,7 @@ _METADATA_FIELDS = {
     "cacheVersion": "cache_version",
     "fileFingerprint": "file_fingerprint",
     "rolloutStamps": "rollout_stamps",
+    "codexHistoryBase": "codex_history_base",
 }
 
 # Git-project identity needs the live filesystem, so a vanished cwd resolves to None.
@@ -696,7 +697,7 @@ def _new_thread(md: dict[str, Any]) -> dict[str, Any]:
     thread = {
         rk: md.get(mk)
         for rk, mk in _METADATA_FIELDS.items()
-        if rk != "rolloutStamps" or md.get(mk) is not None
+        if rk not in ("rolloutStamps", "codexHistoryBase") or md.get(mk) is not None
     }
     thread.update({rk: md.get(mk) for rk, mk in _GIT_PROJECT_FIELDS.items()})
     thread.update(
@@ -822,6 +823,7 @@ def cached_session(
         cache_version=thread.get("cacheVersion"),
         file_fingerprint=thread.get("fileFingerprint"),
         source_ref=ref.identity,
+        codex_history_base=thread.get("codexHistoryBase"),
     )
 
 
@@ -899,7 +901,9 @@ def reconcile(  # noqa: PLR0912, PLR0913
             existing = dict(by_id[k])  # copy-on-write: never mutate the input
             pinned = existing.get("locationPinned")
             for rk, mk in _METADATA_FIELDS.items():
-                if rk == "rolloutStamps" and md.get(mk) is None:
+                if md.get(mk) is None and (
+                    rk == "rolloutStamps" or (rk == "codexHistoryBase" and rk not in existing)
+                ):
                     continue
                 if pinned and rk == "project":  # relocated: keep the pinned cwd
                     continue

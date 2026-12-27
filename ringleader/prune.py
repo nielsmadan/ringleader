@@ -5,12 +5,12 @@ import os
 import shutil
 import stat
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import exclusions, overview, paths, registry, revalidate, scanner
+from . import codex_history, exclusions, overview, paths, registry, revalidate, scanner
 from .archive_paths import (
     check_not_unrecorded_archive,
     interrupted_restore_reason,
@@ -39,18 +39,21 @@ type Guard = Callable[[dict[str, Any], PresenceProbe], str | None]
 
 
 @exclusions.rollout_snapshot()
-def prune_candidates(
+def prune_candidates(  # noqa: PLR0913 -- selection and snapshot options are independent
     reg: dict[str, Any],
     now_iso: str,
     *,
     older_than_days: int = DEFAULT_OLDER_THAN_DAYS,
     max_turns: int = DEFAULT_MAX_TURNS,
     codex_groups: RolloutInventory | None = None,
+    check_history: bool = True,
+    selected: Iterable[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     excluded = exclusions.current()
     groups = codex_groups if codex_groups is not None else RolloutInventory()
-    for t in reg["threads"]:
+    history = codex_history.References(reg, groups)
+    for t in reg["threads"] if selected is None else selected:
         if t.get("decision") in ("keep", "harvested") or excluded.covers_record(t):
             continue
         if overview.age_days(t["mtime"], now_iso) < older_than_days:
@@ -74,6 +77,7 @@ def prune_candidates(
                 stats is not None
                 and overview.age_days(stats["mtime"], now_iso) >= older_than_days
                 and stats["messageCount"] < max_turns
+                and (not check_history or history.allows(t, _warn))
             ):
                 out.append({**t, "pruneMetrics": stats})
         except (OSError, RuntimeError) as error:
@@ -163,7 +167,18 @@ def _delete_candidate(
             return skip(
                 "Codex rollouts changed since selection. Run `rl session refresh` and retry"
             )
-        scanner.hide_from_picker(thread)
+
+        def ready(current: dict[str, Any]) -> str | None:
+            check = codex_history.References(txn.reg, fresh=True).check(current)
+            if reason := _disk_reason(candidate, file):
+                return reason
+            if planned is not None and planned != _rollout_stamps((file, *companions)):
+                return "Codex rollouts changed since selection. Run `rl session refresh` and retry"
+            for warning in check.require():
+                _warn(warning)
+            return None
+
+        scanner.hide_for_good(thread, ready)
         if thread.get("source") == "codex":
             scanner.unlink_rollouts(companions)
             companions = ()
@@ -251,16 +266,24 @@ def delete_sessions(  # noqa: PLR0913 -- injection points the suite drives
 
 
 def archive_purge_candidates(
-    reg: dict[str, Any], now_iso: str, *, delete_after: Duration
+    reg: dict[str, Any],
+    now_iso: str,
+    *,
+    delete_after: Duration,
+    archive: Path | None = None,
+    selected: Iterable[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     if delete_after.never:
         return []
     now = overview.parse_instant(now_iso)
     excluded = exclusions.current()
+    history = codex_history.References(reg, archive=archive)
     return [
         ts
-        for ts in reg.get("archived", [])
-        if is_past(ts.get("archivedAt"), now, delete_after) and not excluded.covers_record(ts)
+        for ts in (reg.get("archived", []) if selected is None else selected)
+        if is_past(ts.get("archivedAt"), now, delete_after)
+        and not excluded.covers_record(ts)
+        and history.allows(lifecycle_thread(ts), _warn)
     ]
 
 
@@ -298,6 +321,12 @@ def purge_archived(
                     scanner.codex_archive_parts(thread, rp, root)
                     if scanner.codex_archive_is_split(thread, rp):
                         raise RuntimeError(scanner.CODEX_SPLIT)
+                    for warning in (
+                        codex_history.References(reg, archive=root, fresh=True)
+                        .check(thread)
+                        .require()
+                    ):
+                        report(warning)
                     scanner.unlink_rollouts((*companions, rp))
                     transcripts = ()
             except (OSError, RuntimeError) as error:

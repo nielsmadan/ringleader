@@ -7,7 +7,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import enrichment, lifecycle, overview, paths, prune, registry, roundup_clock, stateio
+from . import (
+    codex_history,
+    enrichment,
+    lifecycle,
+    overview,
+    paths,
+    prune,
+    registry,
+    roundup_clock,
+    stateio,
+)
 from .batch import Txn, run_batch
 from .durations import NEVER, Duration
 from .enrichment import EnrichOutcome
@@ -142,7 +152,7 @@ def plan_roundup(  # noqa: PLR0913 -- injection points the suite drives
         registry_path=registry_path,
         now_iso=now_iso,
         scan_note=scan_note,
-        sweep_items=tuple(seen(t) for t in sweeping),
+        sweep_items=tuple(seen(t) for t in codex_history.archive_order(reg, sweeping)),
         prune_items=tuple(seen(t) for t in pruning),
         purge_ids=tuple(registry.identity(ts) for ts in purging),
         enrich_all_ids=tuple(registry.identity(t) for t in pending),

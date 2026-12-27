@@ -454,9 +454,9 @@ def test_discover_reads_an_unchanged_rollout_header_once_per_source(tmp_path, mo
     reads = []
     real_meta = codex._meta
 
-    def counting_meta(p):
+    def counting_meta(p, *, first_row_only=False):
         reads.append(p)
-        return real_meta(p)
+        return real_meta(p, first_row_only=first_row_only)
 
     monkeypatch.setattr(codex, "_meta", counting_meta)
     first = [ref.source_ref for ref in src.discover()]

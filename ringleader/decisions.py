@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from . import (
     archive_paths,
+    codex_history,
     enrichment,
     export,
     harvesting,
@@ -159,6 +160,7 @@ class OpContext:
     guard: Callable[[dict[str, Any]], str | None] = lambda _thread: None
     # asked directly before the transcript is moved or removed, so it must be quick
     last_look: Callable[[dict[str, Any]], str | None] = lambda _thread: None
+    require_complete_history: bool = False
 
 
 @dataclass(frozen=True)
@@ -172,6 +174,7 @@ class Outcome:
     phases: PhasesResult | None = None
     stale: int = 0
     code: OutcomeCode | None = None
+    incomplete_history: bool = False
 
 
 _EXPECTED = (
@@ -279,6 +282,22 @@ def _moved_unrecorded(
     )
 
 
+class _TargetChanged(RuntimeError):
+    def __init__(self, refusal: Refusal) -> None:
+        super().__init__(refusal.text)
+        self.refusal = refusal
+
+
+def _last_look(thread: dict[str, Any], op: ArchiveOp | DeleteOp, ctx: OpContext) -> str | None:
+    if reason := ctx.last_look(thread):
+        return reason
+    if refusal := revalidate.changed_refusal(
+        thread, op.seen, require_stamp=isinstance(op, DeleteOp)
+    ):
+        raise _TargetChanged(refusal)
+    return None
+
+
 def _archive_in(txn: Txn, op: ArchiveOp, ctx: OpContext) -> Outcome:
     thread = _revalidated_in(txn, op.seen, ctx)
     if isinstance(thread, Outcome):
@@ -289,7 +308,7 @@ def _archive_in(txn: Txn, op: ArchiveOp, ctx: OpContext) -> Outcome:
         archive_root_path=ctx.archive_root_path,
         now_iso=ctx.now_iso(),
         index=txn.index,
-        last_look=ctx.last_look,
+        last_look=lambda current: _last_look(current, op, ctx),
     )
     return Outcome(
         ok=True,
@@ -309,22 +328,34 @@ def _delete_in(txn: Txn, op: DeleteOp, ctx: OpContext) -> Outcome:
     thread = _revalidated_in(txn, seen, ctx, require_stamp=True)
     if isinstance(thread, Outcome):
         return thread
+    warnings: list[str] = []
+
+    def ready(current: dict[str, Any]) -> str | None:
+        check = codex_history.References(
+            txn.reg, archive=Path(ctx.archive_root_path), fresh=True
+        ).check(current)
+        if reason := _last_look(current, op, ctx):
+            return reason
+        warnings.extend(check.require(complete=ctx.require_complete_history))
+        return None
+
     try:
         transcript = scanner.filesystem_path(thread, "delete")
         archive_paths.check_not_unrecorded_archive(txn.reg, thread, paths.archive_root())
         companions = scanner.companion_paths(scanner.source_for_thread(thread), transcript)
-        scanner.hide_for_good(thread, ctx.last_look)
+        scanner.hide_for_good(thread, ready)
         if thread.get("source") == "codex":
             scanner.unlink_rollouts(companions)
             companions = ()
         transcript.unlink(missing_ok=True)
+    except (codex_history.ForkHistoryError, _TargetChanged):
+        raise
     except (RuntimeError, OSError) as error:
         return _refused(seen, Refusal("other", str(error)), f"{seen.label}: {error}")
-    warnings: tuple[str, ...] = ()
     try:
         scanner.remove_companions(companions)
     except OSError as error:
-        warnings = (f"{seen.label}: {error}",)
+        warnings.append(f"{seen.label}: {error}")
     registry.prune_session(
         txn.reg, registry.qualified_id(thread), ctx.now_iso(), reason="deleted", index=txn.index
     )
@@ -332,7 +363,7 @@ def _delete_in(txn: Txn, op: DeleteOp, ctx: OpContext) -> Outcome:
         ok=True,
         message=f"deleted {seen.label} — nothing harvested",
         wrote=True,
-        warnings=warnings,
+        warnings=tuple(warnings),
     )
 
 
@@ -657,6 +688,17 @@ def _contained(op: Op, run: Callable[[], Outcome]) -> GroupResult:
         return run()
     except KeyError:
         return _gone(op)
+    except _TargetChanged as error:
+        assert isinstance(op, (ArchiveOp, DeleteOp))
+        return _refused(op.seen, error.refusal, f"{_label(op)}: {error}")
+    except codex_history.ForkHistoryError as error:
+        assert isinstance(op, (ArchiveOp, DeleteOp))
+        result = _refused(
+            op.seen, Refusal("lifecycle_blocked", str(error)), f"{_label(op)}: {error}"
+        )
+        if isinstance(error, codex_history.IncompleteHistory):
+            return replace(result, warnings=error.warnings, incomplete_history=True)
+        return result
     except (NotImplementedError, RecursionError) as error:
         return error
     except _EXPECTED as error:

@@ -9,7 +9,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from .. import archive_paths, exclusions, overview, projects, prune, registry, scanner, stateio
+from .. import (
+    archive_paths,
+    codex_history,
+    exclusions,
+    overview,
+    projects,
+    prune,
+    registry,
+    scanner,
+    stateio,
+)
 from ..config import (
     announce_delete_gate,
     delete_after_or_never,
@@ -158,7 +168,9 @@ def _stub_companions(source: str, live: Path, record: dict[str, Any]) -> list[Co
 
 
 def _delete_stubs(
-    archived: dict[tuple[str, str], dict[str, Any]], stubs: list[NormalizedSession]
+    reg: dict[str, Any],
+    archived: dict[tuple[str, str], dict[str, Any]],
+    stubs: list[NormalizedSession],
 ) -> int:
     removed = 0
     for s in stubs:
@@ -169,9 +181,14 @@ def _delete_stubs(
                 raise RuntimeError(f"kept {s.file}: the session is no longer archived")
             f = scanner.filesystem_path(thread, "prune")
             companions = _stub_companions(s.source, f, record)
+
             # same order as prune.delete_sessions: deleting first would strand a live
             # entry in the agent's picker, pointing at a transcript that is gone
-            scanner.hide_from_picker(thread)
+            def ready(current: dict[str, Any]) -> None:
+                for warning in codex_history.References(reg, fresh=True).check(current).require():
+                    _warn(warning)
+
+            scanner.hide_for_good(thread, ready)
             _remove_verified_entries(companions)
             f.unlink(missing_ok=True)
         except (OSError, RuntimeError) as e:
@@ -187,7 +204,7 @@ def _prune_archives(
     with stateio.publish_lock():
         reg = registry.load_registry(registry_path)
         archived = {registry.identity(row): row for row in reg["archived"]}
-        removed_stubs = _delete_stubs(archived, stubs)
+        removed_stubs = _delete_stubs(reg, archived, stubs)
         selected = {registry.identity(row): row for row in candidates}
         unchanged = [row for key, row in archived.items() if selected.get(key) == row]
         purged = prune.purge_archived(reg, unchanged, now, archive_root_path=str(archive_root()))
@@ -263,9 +280,8 @@ def cmd_prune(argv: list[str]) -> int:
         now,
         older_than_days=args.older_than,
         max_turns=args.max_turns,
+        selected=projects.filter_by_projects(reg["threads"], args.project),
     )
-    if args.project:
-        cands = projects.filter_by_projects(cands, args.project)
 
     cfg = load_config()
     gate = delete_gate(
@@ -273,9 +289,12 @@ def cmd_prune(argv: list[str]) -> int:
     )
     announce_delete_gate(gate, print, _warn)
     retention = gate.delete_after
-    arch = prune.archive_purge_candidates(reg, now, delete_after=retention)
-    if args.project:
-        arch = projects.filter_by_projects(arch, args.project)
+    arch = prune.archive_purge_candidates(
+        reg,
+        now,
+        delete_after=retention,
+        selected=projects.filter_by_projects(reg.get("archived", []), args.project),
+    )
 
     stubs = _find_stubs(reg, args.project)
     handoffs = (

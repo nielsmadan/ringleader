@@ -26,6 +26,18 @@ filesystem that supports hard links.
 If a Codex archive or unarchive stops between rollouts, run the same command again. Prune and
 retention keep any thread split across the live store and archive. For a split left by an older
 version, run `rl session unarchive <id>` to bring the parts back together before archiving again.
+
+Some Codex forks read their opening turns from another rollout. Ringleader names the fork and
+keeps the original in Codex's store while that fork is there, including before `finish` or
+`sweep`. To archive both, pass both IDs to `rl session archive`. It moves forks before their
+originals. Restore the original first when you want to resume a fork.
+
+Deletion, prune, archive expiry and removal after compaction keep any rollout a visible fork
+still needs, including references from forks already in Ringleader's archive. An unreadable
+rollout header blocks deletion and is named in the output. Archive can proceed with a warning.
+If a rollout store cannot be listed, Ringleader keeps the conversation in place.
+Excluded Codex rollouts are never opened. When any are skipped, Ringleader reports that it could
+not check them. If you exclude a fork, add its original to the exclusion list too.
 If a delete stops between parts, rerun it to remove the remaining files.
 
 OpenCode and Devin CLI sessions are rows rather than files. Ringleader opens those databases
