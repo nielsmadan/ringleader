@@ -14,6 +14,8 @@ from slugline.usage import (
     UsageAdmission,
     UsageCode,
     UsageCounts,
+    UsageCoverage,
+    UsageDiagnostic,
     UsageFact,
     UsageField,
     UsageKind,
@@ -260,6 +262,96 @@ def test_exclusion_ids_skip_listed_sessions_and_echo_excluded_ids(tmp_path, caps
     assert [row["harness"] for row in document["increments"]] == ["claude"]
     assert document["observations"] == []
     assert document["unallocated"] == []
+
+
+@pytest.mark.parametrize("totals", [False, True])
+@pytest.mark.parametrize("pathless", [(1,), (3,), (1, 2), (0,)])
+def test_daily_counts_excluded_subagents_and_parent_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    totals: bool,
+    pathless: tuple[int, ...],
+) -> None:
+    parent = "11111111-1111-4111-8111-111111111111"
+    args = ["usage", "daily", *DAY_ARGS]
+    for index in range(len(pathless)):
+        root = tmp_path.resolve() / str(index)
+        root.mkdir()
+        args.extend(["--source", "antigravity", "exclusive", str(root)])
+    if totals:
+        args.append("--totals")
+
+    def read(sources: list[UsageSource], *, exclude_file: Path) -> UsageRead:
+        reports = []
+        for source, count in zip(sources, pathless, strict=True):
+            brain = source.root / "brain" / parent
+            database = source.root / "conversations" / f"{parent}.db"
+            diagnostics = (
+                UsageDiagnostic(UsageCode.EXCLUDED, brain, None, None),
+                UsageDiagnostic(UsageCode.EXCLUDED, database, None, None),
+                *(UsageDiagnostic(UsageCode.EXCLUDED, None, None, None) for _ in range(count)),
+            )
+            reports.append(UsageCoverage(source.agent, source.root, False, diagnostics))
+        return UsageRead((), tuple(reports), False)
+
+    monkeypatch.setattr(daily_cli, "read_usage", read)
+    status = main(args)
+    output = capsys.readouterr()
+    assert parent not in output.out + output.err
+    doc = json.loads(output.out)
+    assert (status, doc["complete"], doc["day_complete"]) == (0, True, True)
+    assert doc["excluded_sessions"] == 1 + sum(pathless)
+    rows = doc["coverage"]
+    assert all(row["complete"] and row["day_complete"] for row in rows)
+    if totals:
+        [row] = rows
+        assert row["excluded_sessions"] == 1 + sum(pathless)
+        assert (row["reason"], row["gaps"]) == (None, {})
+    else:
+        assert [row["excluded_sessions"] for row in rows] == [1 + n for n in pathless]
+        assert [row["diagnostics"] for row in rows] == [[] for _ in pathless]
+
+
+@pytest.mark.parametrize("totals", [False, True])
+@pytest.mark.parametrize(
+    ("admission", "code"),
+    [("excluded", UsageCode.EXCLUDED), ("exclusive", UsageCode.SOURCE_CHANGED)],
+)
+def test_daily_pathless_gap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    totals: bool,
+    admission: str,
+    code: UsageCode,
+) -> None:
+    def read(sources: list[UsageSource], *, exclude_file: Path) -> UsageRead:
+        [source] = sources
+        diagnostic = UsageDiagnostic(code, None, None, None)
+        report = UsageCoverage(source.agent, source.root, False, (diagnostic,))
+        return UsageRead((), (report,), False)
+
+    monkeypatch.setattr(daily_cli, "read_usage", read)
+    args = [
+        "usage",
+        "daily",
+        *DAY_ARGS,
+        "--source",
+        "antigravity",
+        admission,
+        str(tmp_path.resolve()),
+    ]
+    if totals:
+        args.append("--totals")
+    assert main(args) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["complete"], doc["day_complete"], doc["excluded_sessions"]) == (False, False, 0)
+    [row] = doc["coverage"]
+    if totals:
+        assert (row["reason"], row["gaps"]) == (code.value, {code.value: 1})
+    else:
+        assert row["diagnostics"][0]["code"] == code.value
 
 
 def test_cli_retains_diagnostic_location_and_unsupported_source(tmp_path):
@@ -981,8 +1073,6 @@ def test_usage_code_classification_covers_every_slugline_code():
 def test_dropped_file_makes_day_incomplete(
     tmp_path, monkeypatch, capsys, totals, other_facts, code
 ):
-    from slugline.usage import UsageDiagnostic
-
     root = tmp_path.resolve() / "claude"
     path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
     path.parent.mkdir(parents=True)
@@ -1025,7 +1115,6 @@ def test_unavailable_excluded_path_is_not_probed(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
 
     from ringleader.exclusions import Exclusions
-    from slugline.usage import UsageDiagnostic
 
     root = tmp_path.resolve() / "claude"
     path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
@@ -1054,7 +1143,6 @@ def test_unavailable_existing_session_keeps_day_complete(tmp_path):
     from zoneinfo import ZoneInfo
 
     from ringleader.exclusions import Exclusions
-    from slugline.usage import UsageDiagnostic
 
     root = tmp_path.resolve() / "claude"
     path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
@@ -1100,7 +1188,6 @@ def test_other_harness_exclusion_does_not_hide_missing_file(tmp_path):
     from zoneinfo import ZoneInfo
 
     from ringleader.exclusions import Exclusions
-    from slugline.usage import UsageDiagnostic
 
     root = tmp_path.resolve() / "claude"
     path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"

@@ -54,6 +54,11 @@ subagent, and a fork made in the agent need their own entries on the exclusion l
 should not open their files at all. See [Daily export](../user/usage-analytics.md#daily-export) for
 source admission requirements and invocations.
 
+For an `exclusive` source, each `excluded` diagnostic with `source: null` counts as one skipped
+session. The source and diagnostic positions keep these counts distinct when `--totals` merges
+sources. Antigravity's `conversations/<id>.db` and `brain/<id>/` share a session key, so the parent
+counts once. In other admissions, `excluded` remains a coverage gap.
+
 `rl usage daily` does not count agents of Claude workflows (`<uuid>/subagents/workflows/<run>/agent-*.jsonl`) or report them as a gap, while `rl usage local` does count them.
 
 ### Daily export JSON v1
