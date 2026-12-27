@@ -337,21 +337,32 @@ def _message_stats(path: Path) -> tuple[str | None, str | None, int]:
     return first, last, message_count
 
 
-def _meta(path: Path, *, first_row_only: bool = False) -> dict[str, Any]:
+def _session_meta_payload(row: object) -> dict[str, Any] | None:
+    if not isinstance(row, dict) or row.get("type") != "session_meta":
+        return None
+    payload = row.get("payload")
+    return cast(dict[str, Any], payload) if isinstance(payload, dict) else None
+
+
+def _meta(path: Path) -> dict[str, Any]:
     with open_text(path) as fh:
-        if first_row_only and isinstance(fh, TextIOWrapper):
+        return next(
+            (_session_meta_payload(json.loads(line)) or {} for line in fh if line.strip()), {}
+        )
+
+
+def _first_rollout_row(path: Path) -> dict[str, Any] | None:
+    with open_text(path) as fh:
+        if isinstance(fh, TextIOWrapper):
             fh.reconfigure(errors="surrogateescape")
-        for line in (fh.readline(),) if first_row_only else fh:
-            if first_row_only:
-                line.encode("utf-8")
-            if not line.strip():
-                continue
-            o = json.loads(line)
-            if isinstance(o, dict) and o.get("type") == "session_meta":
-                payload = o.get("payload")
-                return cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
-            return {}
-    return {}
+        line = fh.readline()
+    if not line:
+        return {}
+    if not line.strip():
+        return None
+    line.encode("utf-8")
+    row = json.loads(line)
+    return cast(dict[str, Any], row) if isinstance(row, dict) else None
 
 
 def _thread_id(meta: dict[str, Any], path: Path) -> str:
@@ -372,10 +383,12 @@ def _is_interactive(meta: dict[str, Any]) -> bool:
     return source is None or (isinstance(source, str) and source in _INTERACTIVE_SOURCES)
 
 
-def _history_base(meta: dict[str, Any]) -> str | None:
-    if not meta:
+def _history_base(row: dict[str, Any] | None) -> str | None:
+    if row is None:
         return None
-    if (base := meta.get("history_base")) is None:
+    meta = _session_meta_payload(row)
+    base = meta.get("history_base") if meta else None
+    if base is None:
         return ""
     rollout = base.get("thread_id") if isinstance(base, dict) else None
     try:
@@ -385,12 +398,12 @@ def _history_base(meta: dict[str, Any]) -> str | None:
 
 
 def read_history_base(path: Path) -> str | None:
-    return _history_base(_meta(path, first_row_only=True))
+    return _history_base(_first_rollout_row(path))
 
 
 def _header(path: Path) -> _Header:
-    first = _meta(path, first_row_only=True)
-    meta = first or _meta(path)
+    first = _first_rollout_row(path)
+    meta = _meta(path) if first is None else _session_meta_payload(first) or {}
     return _thread_id(meta, path), _is_interactive(meta), meta.get("cwd"), _history_base(first)
 
 

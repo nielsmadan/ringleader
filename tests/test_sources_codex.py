@@ -452,13 +452,13 @@ def test_discover_reads_an_unchanged_rollout_header_once_per_source(tmp_path, mo
     path = _rollout(tmp_path, "sid-memo", "/repo", ["hi"])
     src = CodexSource(sessions_dir=tmp_path)
     reads = []
-    real_meta = codex._meta
+    open_text = codex.open_text
 
-    def counting_meta(p, *, first_row_only=False):
-        reads.append(p)
-        return real_meta(p, first_row_only=first_row_only)
+    def counting_open(path):
+        reads.append(path)
+        return open_text(path)
 
-    monkeypatch.setattr(codex, "_meta", counting_meta)
+    monkeypatch.setattr(codex, "open_text", counting_open)
     first = [ref.source_ref for ref in src.discover()]
     second = [ref.source_ref for ref in src.discover()]
     _rollout(tmp_path, "sid-changed", "/repo", ["hi", "again"])

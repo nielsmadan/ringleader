@@ -28,7 +28,8 @@ go deeper, per subsystem.
   clocks, rendering and redaction, the digest pipeline through camlock, grace and removal.
 - `cleanup.py` / `commands/cleanup.py` — `rl cleanup`: the caller's list, the narrow scan by file
   name, outcomes bound to a fingerprint, and guarded actions. Codex dependency checks also read
-  [visible rollout headers](../user/unattended-cleanup.md). The original design is in
+  [visible rollout headers](../user/unattended-cleanup.md). A batch lists and stats the rollouts
+  before each mutation and reuses a header while its file stamp matches. The original design is in
   [ADR 0021](../decisions/0021-unattended-cleanup-by-named-session.md).
 - `exclusions.py` / `stored_text.py` / `commands/exclusions.py` — the list of sessions no command
   may open, and the removal of text stored about them.

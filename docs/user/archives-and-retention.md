@@ -33,8 +33,10 @@ keeps the original in Codex's store while that fork is there, including before `
 originals. Restore the original first when you want to resume a fork.
 
 Deletion, prune, archive expiry and removal after compaction keep any rollout a visible fork
-still needs, including references from forks already in Ringleader's archive. An unreadable
-rollout header blocks deletion and is named in the output. Archive can proceed with a warning.
+still needs, including references from forks already in Ringleader's archive. The check uses the
+first row Codex writes. Empty rollouts and complete first-row objects without a history reference
+count as independent. An unreadable header blocks deletion and is named in the output. Archive
+can proceed with a warning.
 If a rollout store cannot be listed, Ringleader keeps the conversation in place.
 Excluded Codex rollouts are never opened. When any are skipped, Ringleader reports that it could
 not check them. If you exclude a fork, add its original to the exclusion list too.

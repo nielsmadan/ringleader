@@ -247,6 +247,7 @@ def _report_handoffs(handoffs: list[Path], retention: Duration) -> None:
     print(f"\n{len(handoffs)} handoff export(s) past retention (archive.delete_after={retention})")
 
 
+@codex_history.reuse_headers()
 def cmd_prune(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="rl prune")
     ap.add_argument("--registry", default=str(default_registry()))

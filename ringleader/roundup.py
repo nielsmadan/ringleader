@@ -208,6 +208,7 @@ def _revalidate_batch(
     return loaded, fresh, changed
 
 
+@codex_history.reuse_headers()
 def prune_planned(  # noqa: PLR0913 -- injection points the suite drives
     registry_path: str,
     items: Sequence[Seen],
@@ -463,6 +464,7 @@ def _exclusive() -> Iterator[None]:
         yield
 
 
+@codex_history.reuse_headers()
 def run_phases(  # noqa: PLR0913 -- injection points the suite drives
     plan: RoundupPlan,
     *,

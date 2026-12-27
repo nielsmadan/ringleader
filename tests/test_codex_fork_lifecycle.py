@@ -161,7 +161,9 @@ def test_excluded_fork_is_unopened_and_warning_never_names_it(capsys, tmp_path, 
     assert len(list(paths.archive_root().rglob(original.name))) == int(verb == "archive")
 
 
-@pytest.mark.parametrize("bad_header", ["corrupt", "malformed_base", "blank_first_row"])
+@pytest.mark.parametrize(
+    "bad_header", ["corrupt", "undecodable", "malformed_base", "blank_first_row"]
+)
 def test_unreadable_history_blocks_deletion_until_repaired(capsys, bad_header):
     original = add("codex", "original")
     broken = add("codex", "broken")
@@ -169,6 +171,8 @@ def test_unreadable_history_blocks_deletion_until_repaired(capsys, bad_header):
     before = broken.read_bytes()
     if bad_header == "malformed_base":
         _link(broken, " ")
+    elif bad_header == "undecodable":
+        broken.write_bytes(b'{"type":"session_meta","payload":{"instructions":"\xff"}}\n')
     else:
         broken.write_bytes(
             b"\n" + before if bad_header == "blank_first_row" else b"not a Codex header\n"
@@ -361,3 +365,61 @@ def test_archive_reads_a_large_valid_reference_header(capsys):
     _ok(capsys, "session", "refresh")
     code, _, error = rl(capsys, "session", "archive", _sid("original"))
     assert (code, original.exists(), _sid("fork") in error) == (1, True, True)
+
+
+@pytest.mark.parametrize("header", ["legacy", "state", "empty", "unrelated_record"])
+def test_headers_without_a_history_reference_leave_other_sessions_deletable(capsys, header):
+    original = add("codex", "original")
+    other = add("codex", "other")
+    legacy = {"id": _sid("other"), "timestamp": "2025-06-01T10:00:00Z", "instructions": None}
+    rows = {
+        "legacy": [legacy],
+        "state": [{"record_type": "state"}, legacy],
+        "empty": [],
+        "unrelated_record": [{"type": "event_msg", "payload": {"type": "user_message"}}],
+    }
+    contents = "".join(json.dumps(row) + "\n" for row in rows[header])
+    other.write_text(contents)
+    _ok(capsys, "session", "refresh")
+    output, _ = _ok(capsys, "session", "delete", _sid("original"))
+    assert output == f"deleted {_sid('original')}\n"
+    assert not original.exists() and other.read_text() == contents
+
+
+def test_prune_reuses_headers_but_reloads_a_changed_fork(capsys, monkeypatch):
+    first = add("codex", "first")
+    age(first, 40)
+    original = add("codex", "original")
+    fork = add("codex", "fork")
+    unrelated = add("codex", "unrelated")
+    _link(fork, _sid("nonexistent"))
+    age(fork, 0)
+    age(unrelated, 0)
+    before = fork.stat()
+    contents = fork.read_bytes()
+    _ok(capsys, "session", "refresh")
+
+    reads = []
+    read_header = codex_history.read_history_base
+    unlink = Path.unlink
+
+    def record_read(path):
+        reads.append(path)
+        return read_header(path)
+
+    def remove_and_update(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if path == first:
+            fork.write_bytes(
+                contents.replace(_sid("nonexistent").encode(), _sid("original").encode())
+            )
+            os.utime(fork, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    monkeypatch.setattr(codex_history, "read_history_base", record_read)
+    monkeypatch.setattr(Path, "unlink", remove_and_update)
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    output, error = _ok(capsys, "prune", "--delete")
+    assert "deleted 1 sessions, skipped 1" in output
+    assert _sid("fork") in error and original.is_file()
+    assert reads.count(fork) == 2
+    assert reads.count(unrelated) == 1

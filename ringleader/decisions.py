@@ -755,6 +755,7 @@ def _claim_any(position: int) -> bool:
     return True
 
 
+@codex_history.reuse_headers()
 def execute_group(
     ops: Sequence[Op], ctx: OpContext, claim: Claim = _claim_any
 ) -> list[GroupResult | None]:

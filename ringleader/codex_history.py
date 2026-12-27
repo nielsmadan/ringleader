@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
 import stat
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -14,6 +17,22 @@ from .sources.base import FingerprintMemo, memo_by_fingerprint, stat_fingerprint
 from .sources.codex import CodexSource, RolloutInventory, parse_codex_rollout, read_history_base
 
 EXCLUDED = "excluded Codex sessions were not checked"
+
+type _Stamp = tuple[int, int, int, int, int]
+type _HeaderMemo = dict[str, tuple[_Stamp, str | None]]
+_mutation_headers: ContextVar[_HeaderMemo | None] = ContextVar("mutation_headers", default=None)
+
+
+@contextmanager
+def reuse_headers() -> Iterator[None]:
+    if _mutation_headers.get() is not None:
+        yield
+        return
+    token = _mutation_headers.set({})
+    try:
+        yield
+    finally:
+        _mutation_headers.reset(token)
 
 
 class ForkHistoryError(RuntimeError):
@@ -76,6 +95,7 @@ class References:
         )
         self.archived = reg.get("archived", ())
         self.groups = groups or RolloutInventory()
+        self.mutation_headers = _mutation_headers.get() if fresh else None
         self.headers: FingerprintMemo[str | None] = {
             row["file"]: (row["fileFingerprint"], base)
             for row in (() if fresh else reg.get("threads", ()))
@@ -85,6 +105,19 @@ class References:
         }
         self.views: dict[Path, _Store] = {}
         self.reported_exclusion = False
+
+    def _base(self, path: Path, st: os.stat_result) -> str | None:
+        if self.mutation_headers is None:
+            return memo_by_fingerprint(self.headers, path, stat_fingerprint(st), read_history_base)[
+                1
+            ]
+        key = str(path)
+        stamp = st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+        if (cached := self.mutation_headers.get(key)) is not None and cached[0] == stamp:
+            return cached[1]
+        base = read_history_base(path)
+        self.mutation_headers[key] = stamp, base
+        return base
 
     @exclusions.rollout_snapshot()
     def _view(self, root: Path) -> _Store:
@@ -112,13 +145,16 @@ class References:
                 inventories.append((folder in native_stores, self.groups(folder)))
             except OSError:
                 view.inventory_error = True
-        hidden = {
-            owner
-            for _, groups in inventories
-            for owner, files in groups.items()
+        hidden = (
+            {
+                owner
+                for _, groups in inventories
+                for owner, files in groups.items()
+                if excluded.covers_session("codex", owner) or any(map(excluded.covers, files))
+            }
             if excluded
-            and (excluded.covers_session("codex", owner) or any(map(excluded.covers, files)))
-        }
+            else set()
+        )
         view.excluded = bool(hidden)
         for native, groups in inventories:
             for owner, files in groups.items():
@@ -131,13 +167,7 @@ class References:
                         view.extra_rollouts[owner].add(rollout)
                     try:
                         st = path.lstat()
-                        base = (
-                            memo_by_fingerprint(
-                                self.headers, path, stat_fingerprint(st), read_history_base
-                            )[1]
-                            if stat.S_ISREG(st.st_mode)
-                            else None
-                        )
+                        base = self._base(path, st) if stat.S_ISREG(st.st_mode) else None
                     except exclusions.SessionExcluded:
                         view.excluded = True
                         continue

@@ -12,6 +12,7 @@ from ..stateio import publish_lock, sigterm_deferred
 from . import default_registry
 
 
+@codex_history.reuse_headers()
 def cmd_archive(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="rl session archive")
     ap.add_argument("id")

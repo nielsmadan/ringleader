@@ -60,6 +60,7 @@ def wait_until_quiet(path: str, *, timeout: float = QUIET_TIMEOUT) -> None:
         last = now
 
 
+@codex_history.reuse_headers()
 def _archive(reg: dict[str, Any], threads: list[dict[str, Any]], registry_path: str) -> int:
     failed = 0
     stdout_lines: list[str] = []

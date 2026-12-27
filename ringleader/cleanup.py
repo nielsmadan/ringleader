@@ -1539,6 +1539,7 @@ def _row(item: Item, acted: _Acted | None) -> dict[str, Any]:
     } | _detail(acted.detail if acted else item.detail)
 
 
+@codex_history.reuse_headers()
 def apply(
     entries: Iterable[Listed],
     registry_path: str,

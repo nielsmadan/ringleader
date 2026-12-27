@@ -948,6 +948,7 @@ def _run_phases(
     return 1 if totals.stopped else 0
 
 
+@codex_history.reuse_headers()
 def cmd_retention(argv: list[str]) -> int:
     args = _parser().parse_args(argv)
     if args.limit is not None and args.limit < 0:
