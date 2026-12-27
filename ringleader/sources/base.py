@@ -104,6 +104,7 @@ class RawRef:
     size_bytes: int
     fingerprint: str | None = None
     source_ref: str | None = None
+    rollout_stamps: dict[str, str] | None = None
 
     @property
     def identity(self) -> str | None:
@@ -146,6 +147,7 @@ class NormalizedSession:
     git_checked_at: str | None = None
     source_ref: str | None = None
     started_at: str | None = None
+    rollout_stamps: dict[str, str] | None = None
 
 
 @runtime_checkable

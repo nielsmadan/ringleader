@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from ringleader.sources import codex as codex_module
 from ringleader.sources.base import (
+    CompanionFileSource,
     DiscoveryCacheSource,
     NameApplyingSource,
     PickerHidingSource,
@@ -91,6 +92,7 @@ def test_source_satisfies_protocol(tmp_path):
     src = CodexSource(sessions_dir=tmp_path)
     assert isinstance(src, Source)
     assert isinstance(src, NameApplyingSource)
+    assert isinstance(src, CompanionFileSource)
     assert isinstance(src, PickerHidingSource)
     assert isinstance(src, WorkspaceRebindingSource)
     assert isinstance(src, SessionLaunchingSource)
@@ -101,6 +103,7 @@ def test_source_satisfies_protocol(tmp_path):
         {
             "applies_names",
             "compresses_in_place",
+            "companion_files",
             "discovers_scoped",
             "seeds_discovery",
             "filesystem_lifecycle",

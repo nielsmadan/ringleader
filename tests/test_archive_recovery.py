@@ -36,7 +36,8 @@ from tests.cleanup_world import (
 REPO = Path(__file__).resolve().parent.parent
 
 _KILL_RUNNER = """\
-import signal, sys
+import os, signal, sys
+from pathlib import Path
 from ringleader import cli, lifecycle, registry
 
 def _pause(*args, **kwargs):
@@ -51,6 +52,20 @@ def _move_and_pause(src, dest):
 if sys.argv[1] == "move":
     move = lifecycle.shutil.move
     lifecycle.shutil.move = _move_and_pause
+    unlink = Path.unlink
+
+    def _unlink_and_pause(src, *args, **kwargs):
+        unlink(src, *args, **kwargs)
+        if src.name.startswith("rollout-"):
+            _pause()
+    Path.unlink = _unlink_and_pause
+elif sys.argv[1] == "link":
+    link = os.link
+
+    def _link_and_pause(src, dest, **kwargs):
+        link(src, dest, **kwargs)
+        _pause()
+    os.link = _link_and_pause
 else:
     registry.commit_registry = _pause
 sys.exit(cli.main(["session", *sys.argv[2:]]))
@@ -62,9 +77,14 @@ def _sha256(path: Path) -> str:
 
 
 def _sigkill_lifecycle(
-    selector: str, reg_path: Path, *, verb: str = "archive", after_transcript: bool = False
+    selector: str,
+    reg_path: Path,
+    *,
+    verb: str = "archive",
+    after_transcript: bool = False,
+    after_link: bool = False,
 ) -> None:
-    phase = "move" if after_transcript else "commit"
+    phase = "link" if after_link else "move" if after_transcript else "commit"
     with subprocess.Popen(
         [sys.executable, "-c", _KILL_RUNNER, phase, verb, selector, "--registry", str(reg_path)],
         stdout=subprocess.PIPE,

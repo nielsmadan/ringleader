@@ -36,7 +36,7 @@ from . import (
     stateio,
 )
 from .agents import SESSION_AGENTS, canonical_agent, source_of
-from .compressed import open_text, uncompressed_path
+from .compressed import open_text, prefer_plain, uncompressed_path
 from .config import load_config, never_delete, quiet_for
 from .durations import Duration, cutoff
 from .presence import PresenceClient, PresenceUnavailable
@@ -47,6 +47,12 @@ from .sources.base import (
     NormalizedSession,
     StoredSource,
     stat_fingerprint,
+)
+from .sources.codex import (
+    CodexSource,
+    RolloutInventory,
+    excluded_threads,
+    parse_codex_rollout,
 )
 
 VERSION: Final = 1
@@ -69,6 +75,7 @@ type Skip = Literal[
     "changed",
     "excluded",
     "kept",
+    "multiple_rollouts",
     "not_a_session",
     "not_found",
     "other_home",
@@ -76,6 +83,7 @@ type Skip = Literal[
     "recent",
     "running",
     "snoozed",
+    "split_archive",
     "too_young_to_delete",
     "unfinished",
     "unreadable",
@@ -202,17 +210,17 @@ def _attempts(thread: Mapping[str, Any]) -> int:
     return value if type(value) is int else 0
 
 
-def _prunable(thread: dict[str, Any], now_iso: str, *, days: int) -> bool:
-    return bool(prune.prune_candidates({"threads": [thread]}, now_iso, older_than_days=days))
-
-
 def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
-def _companion_files_with_content(source_name: str | None, file_path: str | Path) -> int:
+def _companion_files_with_content(
+    source_name: str | None, file_path: str | Path, *, companions: Iterable[Path] | None = None
+) -> int:
+    if companions is None:
+        companions = scanner.companion_paths(source_name, file_path)
     count = 0
-    for companion in scanner.companion_paths(source_name, file_path):
+    for companion in companions:
         if not os.path.lexists(companion):
             continue
         if companion.is_symlink():
@@ -231,9 +239,23 @@ def _companion_files_with_content(source_name: str | None, file_path: str | Path
     return count
 
 
-def _companions_clear(thread: Mapping[str, Any]) -> bool:
+def _companions_clear(
+    thread: dict[str, Any],
+    *,
+    codex_groups: RolloutInventory | None = None,
+    companions: tuple[Path, ...] | None = None,
+) -> bool:
     try:
-        return _companion_files_with_content(thread.get("source"), thread["file"]) == 0
+        if companions is None and codex_groups is not None and thread.get("source") == "codex":
+            companions = _companions(
+                scanner.source_for_thread(thread), Path(thread["file"]), codex_groups
+            )
+        return (
+            _companion_files_with_content(
+                thread.get("source"), thread["file"], companions=companions
+            )
+            == 0
+        )
     except OSError:
         return False
 
@@ -686,7 +708,13 @@ def _read_in_full(thread: Mapping[str, Any], fingerprint: str | None = None) -> 
     )
 
 
-def next_step(thread: dict[str, Any], policy: Policy, now_iso: str) -> Step | Skip:
+def next_step(
+    thread: dict[str, Any],
+    policy: Policy,
+    now_iso: str,
+    *,
+    codex_groups: RolloutInventory | None = None,
+) -> Step | Skip:
     if thread.get("decision") == "keep" or thread.get("keptAt"):
         return "kept"
     if overview.snooze_active(thread, now_iso):
@@ -699,24 +727,34 @@ def next_step(thread: dict[str, Any], policy: Policy, now_iso: str) -> Step | Sk
     if outcome in ("harvested", "nothing"):
         return "archive"
     count = _known_message_count(thread)
+    candidates = []
     if (
-        count is None
-        or count >= prune.DEFAULT_MAX_TURNS
-        or _protected(thread, policy.never_delete)
-        or not _prunable(thread, now_iso, days=0)
-        or not _companions_clear(thread)
+        count is not None
+        and count < prune.DEFAULT_MAX_TURNS
+        and not _protected(thread, policy.never_delete)
+    ):
+        candidates = prune.prune_candidates(
+            {"threads": [thread]}, now_iso, older_than_days=0, codex_groups=codex_groups
+        )
+    if (
+        not candidates
+        or not _companions_clear(thread, codex_groups=codex_groups)
         or not _read_in_full(thread)
     ):
         return "archive"
-    if not _prunable(thread, now_iso, days=prune.DEFAULT_OLDER_THAN_DAYS):
+    metrics = candidates[0].get("pruneMetrics", thread)
+    if any(
+        overview.age_days(item["mtime"], now_iso) < prune.DEFAULT_OLDER_THAN_DAYS
+        for item in (thread, metrics)
+    ):
         return "too_young_to_delete"
     return "delete" if policy.delete else "would_delete"
 
 
-def _newest_write(source: StoredSource, path: Path) -> float:
+def _newest_write(path: Path, companions: Iterable[Path]) -> float:
     def stamps() -> Iterator[float]:
         yield path.stat().st_mtime
-        for companion in scanner.companion_paths(source.name, path):
+        for companion in companions:
             if not os.path.lexists(companion):
                 continue
             yield companion.lstat().st_mtime
@@ -726,9 +764,9 @@ def _newest_write(source: StoredSource, path: Path) -> float:
     return max(stamps())
 
 
-def _quiet(source: StoredSource, path: Path, policy: Policy, now: datetime) -> bool:
+def _quiet(path: Path, companions: Iterable[Path], policy: Policy, now: datetime) -> bool:
     limit = cutoff(now, policy.quiet)
-    return limit is not None and _newest_write(source, path) <= limit.timestamp()
+    return limit is not None and _newest_write(path, companions) <= limit.timestamp()
 
 
 def _plain(path: Path, root: Path) -> bool:
@@ -737,7 +775,12 @@ def _plain(path: Path, root: Path) -> bool:
 
 
 def _check_entry(entry: Listed, registry_path: str | Path | None = None) -> StoredSource | Skip:
-    if exclusions.current(registry_path).covers_session(*entry.identity):
+    excluded = (
+        excluded_threads(registry_path)
+        if entry.agent == "codex"
+        else exclusions.current(registry_path)
+    )
+    if excluded.covers_session(*entry.identity):
         return "excluded"
     source = scanner.source_by_name(entry.agent)
     if not isinstance(source, NamedDiscoverySource):
@@ -749,16 +792,26 @@ def _check_entry(entry: Listed, registry_path: str | Path | None = None) -> Stor
     return stored
 
 
-def _locate(entry: Listed) -> tuple[StoredSource, Path] | Skip:
+def _locate(entry: Listed, codex_groups: RolloutInventory) -> tuple[StoredSource, Path] | Skip:
     stored = _check_entry(entry)
     if isinstance(stored, str):
         return stored
-    found = cast(NamedDiscoverySource, stored).files_named(entry.native_id)
+    found = (
+        codex_groups(stored.root).get(entry.native_id, [])
+        if isinstance(stored, CodexSource)
+        else cast(NamedDiscoverySource, stored).files_named(entry.native_id)
+    )
     if any(map(exclusions.current().covers, found)):
         return "excluded"
-    if len(found) != 1:
-        return "ambiguous" if found else "not_found"
-    return (stored, found[0]) if _plain(found[0], stored.root) else "ambiguous"
+    if isinstance(stored, CodexSource):
+        found = prefer_plain(found)
+    if not found:
+        return "not_found"
+    if (len(found) != 1 and entry.agent != "codex") or not all(
+        _plain(p, stored.root) for p in found
+    ):
+        return "ambiguous"
+    return stored, found[-1]
 
 
 def _parsed(
@@ -810,28 +863,67 @@ class Survey:
         return sorted((i for i in self.items if i.step in wanted), key=lambda i: i.order)
 
 
+def _companions(
+    source: StoredSource | None, path: Path, codex_groups: RolloutInventory
+) -> tuple[Path, ...]:
+    if isinstance(source, CodexSource) and (name := parse_codex_rollout(path)):
+        return tuple(p for p in codex_groups(source.root).get(name.thread_id, []) if p != path)
+    return scanner.companion_paths(source, path)
+
+
+def _multiple_rollouts(source: StoredSource, path: Path, companions: Iterable[Path]) -> bool:
+    return source.name == "codex" and any(
+        uncompressed_path(companion) != uncompressed_path(path) for companion in companions
+    )
+
+
 def _scan_one(
-    entry: Listed, reg: dict[str, Any], presence: Presence, policy: Policy, now: datetime
+    entry: Listed,
+    reg: dict[str, Any],
+    presence: Presence,
+    policy: Policy,
+    now: datetime,
+    codex_groups: RolloutInventory,
 ) -> NormalizedSession | Skip:
-    found = _locate(entry)
+    found = _locate(entry, codex_groups)
     if isinstance(found, str):
         return _absent(reg, entry, found)
     source, path = found
-    if any(registry.identity(row) == entry.identity for row in reg["archived"]):
-        return "already_archived"
+    if archived := next(
+        (row for row in reg["archived"] if registry.identity(row) == entry.identity), None
+    ):
+        archived_path = archived.get("archivePath")
+        split = archived_path and scanner.codex_archive_is_split(
+            archive_paths.lifecycle_thread(archived), Path(archived_path), groups=codex_groups
+        )
+        return "split_archive" if split else "already_archived"
+    companions = _companions(source, path, codex_groups)
+    if entry.agent == "codex":
+        archived_parts = codex_groups(paths.archive_root()).get(entry.native_id, [])
+        if any(map(exclusions.current().covers, archived_parts)):
+            return "excluded"
+        if any(part.name != path.name or part.samefile(path) for part in archived_parts):
+            return "split_archive"
+        if _multiple_rollouts(source, path, companions):
+            return "multiple_rollouts"
     if reason := presence.reason(*entry.identity):
         return reason
-    if not _quiet(source, path, policy, now):
+    if not _quiet(path, companions, policy, now):
         return "recent"
     row = next((row for row in reg["threads"] if registry.identity(row) == entry.identity), None)
     return _parsed(entry, source, path, row, now)
 
 
 def _scan_safely(
-    entry: Listed, reg: dict[str, Any], presence: Presence, policy: Policy, now: datetime
+    entry: Listed,
+    reg: dict[str, Any],
+    presence: Presence,
+    policy: Policy,
+    now: datetime,
+    codex_groups: RolloutInventory,
 ) -> NormalizedSession | Skip:
     try:
-        return _scan_one(entry, reg, presence, policy, now)
+        return _scan_one(entry, reg, presence, policy, now, codex_groups)
     except exclusions.ExclusionError:
         raise
     except exclusions.SessionExcluded:
@@ -841,6 +933,7 @@ def _scan_safely(
         return "unreadable"
 
 
+@exclusions.rollout_snapshot()
 def survey(
     entries: Iterable[Listed], registry_path: str, presence: Presence, now: datetime
 ) -> Survey:
@@ -848,7 +941,11 @@ def survey(
     policy = load_policy()
     entries = tuple(entries)
     reg = registry.load_registry(registry_path)
-    scanned = {entry.identity: _scan_safely(entry, reg, presence, policy, now) for entry in entries}
+    codex_groups = RolloutInventory()
+    scanned = {
+        entry.identity: _scan_safely(entry, reg, presence, policy, now, codex_groups)
+        for entry in entries
+    }
     sessions = [found for found in scanned.values() if isinstance(found, NormalizedSession)]
     if sessions:
         reg = registry.reconcile(reg, sessions, now.isoformat(), partial=True)
@@ -866,7 +963,9 @@ def survey(
         if isinstance(found, str):
             return Item(entry, found)
         thread = rows[entry.identity]
-        return Item(entry, next_step(thread, policy, now.isoformat()), thread)
+        return Item(
+            entry, next_step(thread, policy, now.isoformat(), codex_groups=codex_groups), thread
+        )
 
     named = {entry.identity for entry in entries}
     return Survey(tuple(map(item, entries)), sum(key not in named for key in rows), policy)
@@ -1010,6 +1109,24 @@ def _archived_mtime(
     return datetime.fromtimestamp(st.st_mtime, UTC).isoformat()
 
 
+def _readable_archive(
+    entry: Listed, record: dict[str, Any], root: Path, excluded: exclusions.Exclusions
+) -> Path:
+    path = archive_paths.archive_file(record, root)
+    if path is None:
+        forms = {uncompressed_path(m) for m in archive_paths.session_transcripts(record, root)}
+        if len(forms) > 1:
+            raise RuntimeError(f"archived transcript for {entry.qualified} is ambiguous")
+        raise RuntimeError(f"archived transcript for {entry.qualified} is missing")
+    if excluded.covers(path):
+        raise NotDue(f"{entry.qualified} is left alone: excluded")
+    if entry.agent == "codex":
+        parts = scanner.codex_archive_parts(archive_paths.lifecycle_thread(record), path, root)
+        if len({uncompressed_path(p) for p in parts}) > 1:
+            raise NotDue(f"{entry.qualified} is left alone: multiple_rollouts")
+    return path
+
+
 def _read_archived(
     entry: Listed,
     records: list[dict[str, Any]],
@@ -1037,14 +1154,7 @@ def _read_archived(
             f"{entry.qualified} was compacted and its archived transcript was removed"
         )
     root = paths.archive_root() if archive_root_path is None else Path(archive_root_path)
-    path = archive_paths.archive_file(record, root)
-    if path is None:
-        forms = {uncompressed_path(m) for m in archive_paths.session_transcripts(record, root)}
-        if len(forms) > 1:
-            raise RuntimeError(f"archived transcript for {entry.qualified} is ambiguous")
-        raise RuntimeError(f"archived transcript for {entry.qualified} is missing")
-    if excluded.covers(path):
-        raise NotDue(f"{entry.qualified} is left alone: excluded")
+    path = _readable_archive(entry, record, root, excluded)
     try:
         st = path.stat()
     except OSError as error:
@@ -1290,11 +1400,16 @@ def _act(
         policy = load_policy()
         if _on_disk(current) != thread["fileFingerprint"]:
             refusals.append("changed")
-        elif not _quiet(source, Path(current["file"]), policy, clock()):
+            return "changed"
+        path = Path(current["file"])
+        companions = scanner.companion_paths(source, path)
+        if _multiple_rollouts(source, path, companions):
+            refusals.append("multiple_rollouts")
+        elif not _quiet(path, companions, policy, clock()):
             refusals.append("recent")
         elif item.step == "delete" and not policy.delete:
             refusals.append("would_delete")
-        elif item.step == "delete" and not _companions_clear(current):
+        elif item.step == "delete" and not _companions_clear(current, companions=companions):
             refusals.append("changed")
         return refusals[-1] if refusals else None
 
@@ -1330,7 +1445,15 @@ def _act(
         return _Acted(item, "would_delete")
     if reason == "archive":
         return _Acted(item, "skipped", "changed")
-    if reason in ("changed", "running", "presence_unknown", "recent", "kept", "snoozed"):
+    if reason in (
+        "changed",
+        "running",
+        "presence_unknown",
+        "recent",
+        "kept",
+        "snoozed",
+        "multiple_rollouts",
+    ):
         return _Acted(item, "skipped", reason)
     errorlog.record(f"cleanup: {entry.qualified}", RuntimeError(outcome.message))
     return _Acted(item, "failed", reason if reason and reason != "other" else "not_applied")

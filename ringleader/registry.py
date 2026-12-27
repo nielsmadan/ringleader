@@ -37,6 +37,7 @@ _METADATA_FIELDS = {
     "gitBranch": "git_branch",  # from transcript; always available, refresh freely
     "cacheVersion": "cache_version",
     "fileFingerprint": "file_fingerprint",
+    "rolloutStamps": "rollout_stamps",
 }
 
 # Git-project identity needs the live filesystem, so a vanished cwd resolves to None.
@@ -692,7 +693,11 @@ def _as_dict(meta: NormalizedSession | dict[str, Any]) -> dict[str, Any]:
 
 
 def _new_thread(md: dict[str, Any]) -> dict[str, Any]:
-    thread = {rk: md.get(mk) for rk, mk in _METADATA_FIELDS.items()}
+    thread = {
+        rk: md.get(mk)
+        for rk, mk in _METADATA_FIELDS.items()
+        if rk != "rolloutStamps" or md.get(mk) is not None
+    }
     thread.update({rk: md.get(mk) for rk, mk in _GIT_PROJECT_FIELDS.items()})
     thread.update(
         {
@@ -894,6 +899,8 @@ def reconcile(  # noqa: PLR0912, PLR0913
             existing = dict(by_id[k])  # copy-on-write: never mutate the input
             pinned = existing.get("locationPinned")
             for rk, mk in _METADATA_FIELDS.items():
+                if rk == "rolloutStamps" and md.get(mk) is None:
+                    continue
                 if pinned and rk == "project":  # relocated: keep the pinned cwd
                     continue
                 existing[rk] = md.get(mk)

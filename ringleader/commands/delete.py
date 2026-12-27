@@ -5,6 +5,7 @@ import sys
 from datetime import UTC, datetime
 
 from .. import archive_paths, guard_args, paths, registry, scanner
+from ..stateio import publish_lock
 from . import default_registry
 
 
@@ -23,24 +24,30 @@ def cmd_delete(argv: list[str]) -> int:
 
         return contract_io.run_guarded(ap, args, action="delete", verb="delete", rejected=())
 
-    reg = registry.load_registry(args.registry)
-    t = registry.find_session(reg, args.id)
-    if t is None:
-        print(f"rl-delete: unknown session {args.id}", file=sys.stderr)
-        return 1
+    with publish_lock():
+        return _delete(args.registry, args.id)
 
+
+def _delete(registry_path: str, selector: str) -> int:
+    reg = registry.load_registry(registry_path)
+    t = registry.find_session(reg, selector)
+    if t is None:
+        print(f"rl-delete: unknown session {selector}", file=sys.stderr)
+        return 1
     try:
         f = scanner.filesystem_path(t, "delete")
         archive_paths.check_not_unrecorded_archive(reg, t, paths.archive_root())
-        companions = scanner.companion_paths(t.get("source"), f)
+        companions = scanner.companion_paths(scanner.source_for_thread(t), f)
         scanner.hide_from_picker(t)
-    except RuntimeError as e:
-        print(f"rl-delete: {e}", file=sys.stderr)
+        if t.get("source") == "codex":
+            scanner.unlink_rollouts(companions)
+            companions = ()
+        f.unlink(missing_ok=True)
+        scanner.remove_companions(companions)
+    except (RuntimeError, OSError) as e:
+        print(f"rl-delete: {e}. Kept the registry entry", file=sys.stderr)
         return 1
-
-    f.unlink(missing_ok=True)
-    scanner.remove_companions(companions)
-    registry.prune_session(reg, args.id, _now(), reason="deleted")
-    registry.commit_registry(args.registry, reg)
-    print(f"deleted {args.id}")
+    registry.prune_session(reg, selector, _now(), reason="deleted")
+    registry.commit_registry(registry_path, reg)
+    print(f"deleted {selector}")
     return 0

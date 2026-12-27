@@ -150,7 +150,12 @@ def _walk(node: dict[str, Any], crumbs: list[str], rest: list[str]) -> int:
         if not callable(entry):
             raise TypeError("invalid command table")
         try:
-            with exclusions.consulting(_named_registry(rest)):
+            with (
+                exclusions.consulting(_named_registry(rest)),
+                exclusions.rollout_snapshot(
+                    enabled=crumbs in (["session", "refresh"], ["prune"], ["cleanup", "list"])
+                ),
+            ):
                 if tuple(crumbs[:2]) not in _WITHOUT_EXCLUSIONS and not {"-h", "--help"} & set(
                     rest
                 ):

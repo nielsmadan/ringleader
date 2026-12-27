@@ -15,6 +15,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -106,7 +107,10 @@ def _jsonl_stem(raw: str) -> str | None:
 
 def _forms(path: str | Path) -> frozenset[str]:
     lexical = os.path.abspath(path)
-    return frozenset({_key(lexical), _key(os.path.realpath(lexical)), _key(os.path.realpath(path))})
+    forms = {_key(lexical), _key(os.path.realpath(lexical))}
+    if lexical != os.fspath(path):
+        forms.add(_key(os.path.realpath(path)))
+    return frozenset(forms)
 
 
 def _identity(session: Session) -> Session:
@@ -185,7 +189,15 @@ def _row_paths(record: Mapping[str, Any]) -> tuple[str, ...]:
         *(record.get(field) for field in ("file", "originalPath", "archivePath")),
         embedded.get("file") if isinstance(embedded, dict) else None,
     )
-    return tuple(path for path in found if isinstance(path, str) and path)
+    rollouts = record.get("rolloutStamps")
+    if rollouts is None and isinstance(embedded, Mapping):
+        rollouts = embedded.get("rolloutStamps")
+    if isinstance(rollouts, Mapping):
+        found = (*found, *rollouts)
+    originals = record.get("originalRolloutPaths")
+    if isinstance(originals, list):
+        found = (*found, *originals)
+    return tuple(dict.fromkeys(path for path in found if isinstance(path, str) and path))
 
 
 @dataclass(frozen=True)
@@ -200,6 +212,7 @@ class Exclusions:
     _ids: frozenset[str] = frozenset()
     _whole: frozenset[str] = frozenset()
     _prefixes: tuple[str, ...] = ()
+    _codex_stores: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         whole = frozenset(form for path in (*self.paths, *self.files) for form in _forms(path))
@@ -636,7 +649,19 @@ def _with_registries(
         for place in listed.paths
         if (moved := _moved(place, row)) is not None
     ]
-    return replace(excluded, files=tuple(dict.fromkeys((*own, *copies))))
+    codex_stores = {
+        Path(roots["store"]) / "sessions"
+        for row in known.rows
+        if source_of(row) == "codex"
+        and isinstance((roots := row.get("nativeRoots")), Mapping)
+        and isinstance(roots.get("store"), str)
+        and Path(roots["store"]).is_absolute()
+    }
+    return replace(
+        excluded,
+        files=tuple(dict.fromkeys((*own, *copies))),
+        _codex_stores=tuple(sorted(codex_stores)),
+    )
 
 
 # not a context variable, because the threads a command starts must see it too
@@ -673,7 +698,66 @@ def _registry_stamp(place: Path) -> tuple[Path, _Stamp] | None:
     return resolved, _stamp(st)
 
 
-def current(registry: str | Path | None = None) -> Exclusions:
+def _directory_stamp(path: Path) -> _Stamp | None:
+    try:
+        st = path.stat()
+        return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as error:
+        raise ExclusionError(f"cannot check Codex rollout exclusions: {error}") from error
+
+
+@dataclass(frozen=True)
+class _RolloutExclusions:
+    excluded: Exclusions
+    directories: dict[Path, _Stamp | None]
+
+    @classmethod
+    def scan(
+        cls, excluded: Exclusions, stores: tuple[Path, ...], archive: Path
+    ) -> _RolloutExclusions:
+        from .sources.codex import include_excluded_rollouts  # noqa: PLC0415
+
+        directories: dict[Path, _Stamp | None] = {}
+
+        def watch(folder: Path) -> None:
+            if folder not in directories:
+                directories[folder] = _directory_stamp(folder)
+
+        return cls(include_excluded_rollouts(excluded, stores, archive, watch=watch), directories)
+
+    def unchanged(self) -> bool:
+        return all(_directory_stamp(path) == stamp for path, stamp in self.directories.items())
+
+
+type _RolloutSnapshot = dict[tuple[Exclusions, _Stamp, tuple[Path, ...], Path], _RolloutExclusions]
+
+
+_rollout_snapshot: ContextVar[_RolloutSnapshot | None] = ContextVar(
+    "rollout_snapshot", default=None
+)
+
+
+@contextmanager
+def rollout_snapshot(*, enabled: bool = True) -> Iterator[None]:
+    """Reuse folder-derived Codex IDs during a bounded survey."""
+    if enabled and _rollout_snapshot.get() is not None:
+        yield
+        return
+    token = _rollout_snapshot.set({} if enabled else None)
+    try:
+        yield
+    finally:
+        _rollout_snapshot.reset(token)
+
+
+def current(
+    registry: str | Path | None = None,
+    *,
+    codex_dir: Path | None = None,
+    fresh_rollouts: bool = False,
+) -> Exclusions:
     path = configured_file()
     if path is None:
         return Exclusions()
@@ -698,7 +782,29 @@ def current(registry: str | Path | None = None) -> Exclusions:
             prev = found.get(resolved)
             found[resolved] = (st, prev[1] and is_checkpoint if prev is not None else is_checkpoint)
     entries = tuple((resolved, st, is_cp) for resolved, (st, is_cp) in found.items())
-    return _with_registries(path, list_stamp, entries)
+    excluded = _with_registries(path, list_stamp, entries)
+    if not excluded.paths:
+        return excluded
+    from .paths import archive_root  # noqa: PLC0415
+    from .sources.codex import default_codex_dir, include_excluded_rollouts  # noqa: PLC0415
+
+    stores = tuple(dict.fromkeys((default_codex_dir(), *excluded._codex_stores)))
+    if codex_dir is not None and codex_dir not in stores:
+        stores = (*stores, codex_dir)
+    archive = archive_root()
+    snapshot = _rollout_snapshot.get()
+    if snapshot is None:
+        return include_excluded_rollouts(excluded, stores, archive)
+    key = excluded, list_stamp, stores, archive
+    cached = snapshot.get(key)
+    if not fresh_rollouts and cached is not None and cached.unchanged():
+        return cached.excluded
+    for _ in range(2):
+        view = _RolloutExclusions.scan(excluded, stores, archive)
+        if view.unchanged():
+            snapshot[key] = view
+            return view.excluded
+    return view.excluded
 
 
 def shown(reg: Mapping[str, Any]) -> dict[str, Any]:
@@ -751,8 +857,14 @@ def check_parent(
             raise SessionExcluded(f"{agent}:{native_id} was forked from an excluded session")
 
 
-def check_record(record: Mapping[str, Any], registry: str | Path | None = None) -> None:
-    if current(registry).covers_record(record):
+def check_record(
+    record: Mapping[str, Any],
+    registry: str | Path | None = None,
+    *,
+    excluded: Exclusions | None = None,
+) -> None:
+    active = current(registry) if excluded is None else excluded
+    if active.covers_record(record):
         raise SessionExcluded(
             f"{source_of(record)}:{record.get('sessionId')} is an excluded session"
         )

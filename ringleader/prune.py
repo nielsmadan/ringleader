@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import stat
 import sys
@@ -17,10 +18,17 @@ from .archive_paths import (
 )
 from .batch import Txn, apply_batch, no_presence, run_batch
 from .compaction.apply import archive_deletion_target, digest_path, staged_temps
-from .compressed import is_transcript
+from .compressed import is_transcript, prefer_plain
 from .durations import Duration, cutoff, is_past
 from .progress import CancelCheck, never_cancelled
 from .revalidate import PresenceProbe
+from .sources.base import iso_mtime, stat_fingerprint
+from .sources.codex import (
+    CodexSource,
+    RolloutInventory,
+    _message_stats,
+    parse_codex_rollout,
+)
 
 DEFAULT_OLDER_THAN_DAYS = 7
 DEFAULT_MAX_TURNS = 12
@@ -30,15 +38,18 @@ type SkipHandler = Callable[[dict[str, Any], str], None]
 type Guard = Callable[[dict[str, Any], PresenceProbe], str | None]
 
 
+@exclusions.rollout_snapshot()
 def prune_candidates(
     reg: dict[str, Any],
     now_iso: str,
     *,
     older_than_days: int = DEFAULT_OLDER_THAN_DAYS,
     max_turns: int = DEFAULT_MAX_TURNS,
+    codex_groups: RolloutInventory | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     excluded = exclusions.current()
+    groups = codex_groups if codex_groups is not None else RolloutInventory()
     for t in reg["threads"]:
         if t.get("decision") in ("keep", "harvested") or excluded.covers_record(t):
             continue
@@ -48,9 +59,60 @@ def prune_candidates(
         # bytes-per-message (Codex transcripts embed full request/response payloads),
         # so byte size stays displayed but no longer gates eligibility.
         small = (t.get("messageCount") or 0) < max_turns
-        if small:
+        if not small:
+            continue
+        source = scanner.source_for_thread(t) if t.get("source") == "codex" else None
+        if not isinstance(source, CodexSource) or not parse_codex_rollout(
+            Path(t.get("file") or "")
+        ):
             out.append(t)
+            continue
+        try:
+            parts = groups(source.root).get(t["sessionId"], [])
+            stats = _prune_rollouts(t, parts, source.root, excluded)
+            if (
+                stats is not None
+                and overview.age_days(stats["mtime"], now_iso) >= older_than_days
+                and stats["messageCount"] < max_turns
+            ):
+                out.append({**t, "pruneMetrics": stats})
+        except (OSError, RuntimeError) as error:
+            _warn(f"skipped {t['sessionId']}: {error}")
     return out
+
+
+def _rollout_stamps(parts: Sequence[Path]) -> dict[str, str]:
+    return {str(path): stat_fingerprint(path.stat()) for path in parts}
+
+
+def _prune_rollouts(
+    thread: dict[str, Any], parts: list[Path], root: Path, excluded: exclusions.Exclusions
+) -> dict[str, Any] | None:
+    if not parts:
+        return None
+    if len(parts) == 1 and str(parts[0]) == thread.get("file"):
+        path = parts[0]
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or not os.access(path, os.R_OK):
+            raise RuntimeError(f"kept Codex rollouts: {path} is unreadable or outside {root}")
+        stats = {path: st}
+    else:
+        scanner.check_rollout_paths(parts, root, excluded=excluded)
+        stats = {path: path.stat() for path in parts}
+    stamps = {str(path): stat_fingerprint(st) for path, st in stats.items()}
+    known = thread.get("rolloutStamps")
+    if (known is not None or len(parts) > 1) and stamps != known:
+        raise RuntimeError(
+            "Codex rollouts changed since the scan. Run `rl session refresh` and retry"
+        )
+    logical = parts if len(parts) == 1 else prefer_plain(parts)
+    return {
+        "mtime": iso_mtime(max(stats.values(), key=lambda st: st.st_mtime_ns)),
+        "sizeBytes": sum(stats[p].st_size for p in logical),
+        "messageCount": sum(_message_stats(p)[2] for p in logical)
+        if len(logical) > 1
+        else thread["messageCount"],
+    }
 
 
 def _warn(message: str) -> None:
@@ -92,8 +154,19 @@ def _delete_candidate(
         reason = guard(thread, txn.live) if guard is not None else None
         if reason:
             return skip(reason)
-        companions = scanner.companion_paths(thread.get("source"), file)
+        companions = scanner.companion_paths(scanner.source_for_thread(thread), file)
+        planned = candidate.get("rolloutStamps")
+        if (planned is not None or (companions and thread.get("source") == "codex")) and (
+            planned != thread.get("rolloutStamps")
+            or planned != _rollout_stamps((file, *companions))
+        ):
+            return skip(
+                "Codex rollouts changed since selection. Run `rl session refresh` and retry"
+            )
         scanner.hide_from_picker(thread)
+        if thread.get("source") == "codex":
+            scanner.unlink_rollouts(companions)
+            companions = ()
         file.unlink(missing_ok=True)
         scanner.remove_companions(companions)
     except (RuntimeError, OSError) as error:
@@ -125,7 +198,7 @@ def _delete_batch(  # noqa: PLR0913 -- one batch's shared state, passed down
         )
 
     if isinstance(reg, registry.Registry) and reg.path is not None:
-        run = run_batch(reg.path, batch, act, presence=presence)
+        run = run_batch(reg.path, batch, act, presence=presence, publish=True)
         if run.error is not None:
             raise run.error
         if run.committed is not None:
@@ -220,12 +293,19 @@ def purge_archived(
                 exclusions.check(rp)
                 companions = scanner.companion_paths(thread.get("source"), rp)
                 scanner.check_companions(companions)
+                transcripts = (rp, *companions)
+                if thread.get("source") == "codex":
+                    scanner.codex_archive_parts(thread, rp, root)
+                    if scanner.codex_archive_is_split(thread, rp):
+                        raise RuntimeError(scanner.CODEX_SPLIT)
+                    scanner.unlink_rollouts((*companions, rp))
+                    transcripts = ()
             except (OSError, RuntimeError) as error:
                 report(f"skipped archived {ts['sessionId']}: {error}")
                 continue
             # Best-effort per artifact so one undeletable file can't strand the tombstone.
             compacted = (digest_path(rp), *staged_temps(rp))
-            for target in (rp, *companions, rp.with_suffix(".md"), *compacted):
+            for target in (*transcripts, rp.with_suffix(".md"), *compacted):
                 with contextlib.suppress(OSError):
                     if target.is_dir() and not target.is_symlink():
                         shutil.rmtree(target, ignore_errors=True)  # <id>/ sidecar dir

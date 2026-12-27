@@ -6,6 +6,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -87,17 +88,62 @@ def stored_rollouts(root: Path) -> Iterator[Path]:
     return (p for p in root.glob("**/*.jsonl*") if is_transcript(p))
 
 
-def excluded_threads(registry: str | Path | None = None) -> exclusions.Exclusions:
-    """The exclusions, with the threads whose rollouts lie in an excluded folder. Codex keeps
-    what it remembers under the thread's ID alone, and the names of the rollouts hold it."""
-    excluded = exclusions.current(registry)
-    if not excluded.paths:
+def include_excluded_rollouts(
+    excluded: exclusions.Exclusions,
+    sessions_dirs: Iterable[Path],
+    archive: Path,
+    *,
+    watch: Callable[[Path], None] | None = None,
+) -> exclusions.Exclusions:
+    configured = [path for path in excluded.paths if not is_transcript(path)]
+    if not configured:
         return excluded
-    live = default_codex_dir()
-    stored = (
-        p for root in (live, live.parent / "archived_sessions") for p in stored_rollouts(root)
-    )
-    return excluded.including("codex", exclusions.ids_in_names(excluded.hidden(stored)))
+    try:
+        stores = (
+            archive,
+            *(root for live in sessions_dirs for root in (live, live.parent / "archived_sessions")),
+        )
+        if watch is not None:
+            for path in configured:
+                watch(path.parent)
+            for root in stores:
+                watch(root)
+        roots = {root.resolve() for root in stores}
+        places = []
+        for path in configured:
+            place = path.resolve()
+            if watch is not None and path != place:
+                watch(path)
+                place = path.resolve()
+            places.append(place)
+        folders = set()
+        for place in places:
+            folded = Path(str(place).casefold())
+            for root in roots:
+                root_folded = Path(str(root).casefold())
+                if root_folded.is_relative_to(folded):
+                    folders.add(root)
+                elif folded.is_relative_to(root_folded):
+                    folders.add(place if place.is_dir() else root)
+        ids = {
+            tid
+            for folder in folders
+            for path, tid in _rollout_names(folder, True, watch=watch)
+            if any(path.is_relative_to(place) for place in places) or excluded.covers(path)
+        }
+    except (OSError, RuntimeError) as error:
+        raise exclusions.ExclusionError(
+            f"cannot check Codex rollout exclusions: {error}"
+        ) from error
+    return excluded.including("codex", sorted(ids))
+
+
+def excluded_threads(
+    registry: str | Path | None = None, *, sessions_dir: Path | None = None, fresh: bool = False
+) -> exclusions.Exclusions:
+    if sessions_dir is None and not fresh:
+        return exclusions.current(registry)
+    return exclusions.current(registry, codex_dir=sessions_dir, fresh_rollouts=fresh)
 
 
 def check_thread(thread_id: str) -> None:
@@ -106,7 +152,109 @@ def check_thread(thread_id: str) -> None:
 
 
 def rollout_files(root: Path) -> list[Path]:
-    return prefer_plain(exclusions.current().visible(stored_rollouts(root)))
+    excluded = excluded_threads(sessions_dir=root)
+    if not excluded:
+        return prefer_plain(stored_rollouts(root))
+    visible = []
+    hidden = set()
+    for path in stored_rollouts(root):
+        if not excluded.covers(path):
+            visible.append(path)
+        elif (name := parse_codex_rollout(path)) and not excluded.covers_session(
+            "codex", name.thread_id
+        ):
+            hidden.add(name.thread_id)
+    if hidden:
+        excluded_threads(sessions_dir=root, fresh=True)
+        visible = [
+            path
+            for path in visible
+            if (name := parse_codex_rollout(path)) is None or name.thread_id not in hidden
+        ]
+    return prefer_plain(visible)
+
+
+_CODEX_ROLLOUT_RE = re.compile(
+    r"^rollout-(?P<time>\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d)"
+    r"-(?P<thread>[0-9A-Za-z-]+)(?:_(?P<rollout>[0-9A-Za-z-]+))?$"
+)
+
+
+@dataclass(frozen=True)
+class CodexRollout:
+    timestamp: str
+    thread_id: str
+    rollout_id: str
+
+
+def parse_codex_rollout(path: Path) -> CodexRollout | None:
+    match = _CODEX_ROLLOUT_RE.fullmatch(uncompressed_path(path).stem)
+    if match is None:
+        return None
+    thread_id = match.group("thread")
+    rollout_id = match.group("rollout") or thread_id
+    return CodexRollout(match.group("time"), thread_id, rollout_id)
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _rollout_names(
+    root: Path, recursive: bool, *, watch: Callable[[Path], None] | None = None
+) -> Iterator[tuple[Path, str]]:
+    if watch is not None:
+        watch(root)
+    if not root.exists():
+        return
+    levels = (
+        root.walk(on_error=_raise_walk_error)
+        if recursive
+        else [(root, [], [path.name for path in root.iterdir()])]
+    )
+    for parent, dirs, files in levels:
+        if watch is not None:
+            for directory in dirs:
+                watch(parent / directory)
+        for name in (*dirs, *files):
+            plain = name.removesuffix(".zst")
+            if plain.endswith(".jsonl") and (
+                match := _CODEX_ROLLOUT_RE.fullmatch(plain.removesuffix(".jsonl"))
+            ):
+                yield parent / name, match["thread"]
+
+
+def rollout_groups(root: Path) -> dict[str, list[Path]]:
+    groups: dict[str, list[Path]] = {}
+    for path, thread_id in _rollout_names(root, True):
+        groups.setdefault(thread_id, []).append(path)
+    return groups
+
+
+class RolloutInventory:
+    def __init__(self) -> None:
+        self._stores: dict[Path, dict[str, list[Path]] | str] = {}
+
+    def __call__(self, root: Path) -> dict[str, list[Path]]:
+        if root not in self._stores:
+            try:
+                self._stores[root] = rollout_groups(root)
+            except OSError as error:
+                self._stores[root] = str(error)
+        found = self._stores[root]
+        if isinstance(found, str):
+            raise OSError(found)
+        return found
+
+
+def named_rollouts(root: Path, thread_id: str, *, recursive: bool = True) -> list[Path]:
+    return sorted(path for path, owner in _rollout_names(root, recursive) if owner == thread_id)
+
+
+def _live_path(root: Path, part: Path) -> Path:
+    name = parse_codex_rollout(part)
+    assert name is not None
+    return root.joinpath(*name.timestamp[:10].split("-"), part.name)
 
 
 def _forms(path: Path) -> Iterator[Path]:
@@ -114,6 +262,17 @@ def _forms(path: Path) -> Iterator[Path]:
     yield path
     if (alternate := other_form(path)) is not None:
         yield alternate
+
+
+def _rollout_stamps(paths: Iterable[Path]) -> dict[str, str]:
+    stamps = {}
+    for path in paths:
+        for form in _forms(path):
+            try:
+                stamps[str(form)] = stat_fingerprint(form.stat())
+            except OSError:
+                continue
+    return stamps
 
 
 def _rollout_path_forms(file_path: str | Path) -> tuple[str, str]:
@@ -224,6 +383,7 @@ class CodexSource:
             {
                 "applies_names",
                 "compresses_in_place",
+                "companion_files",
                 "discovers_scoped",
                 "seeds_discovery",
                 "filesystem_lifecycle",
@@ -273,13 +433,35 @@ class CodexSource:
         return self._refs(lambda _: True, lambda _p, _cwd: True)
 
     def files_named(self, session_id: str) -> list[Path]:
-        named = re.compile(
-            rf"rollout-\d{{4}}(?:-\d\d){{2}}T\d\d(?:-\d\d){{2}}-{re.escape(session_id)}"
+        return prefer_plain(named_rollouts(self.root, session_id))
+
+    def companion_paths(self, file_path: str) -> tuple[Path, ...]:
+        path = moved_form(file_path) or Path(file_path)
+        name = parse_codex_rollout(path)
+        if name is None:
+            return ()
+        live = path.is_relative_to(self.root)
+        return tuple(
+            p
+            for p in named_rollouts(
+                self.root if live else path.parent, name.thread_id, recursive=live
+            )
+            if p != path
         )
-        found = self.sessions_dir.glob(f"**/rollout-*-{session_id}.jsonl*")
-        return prefer_plain(
-            p for p in found if is_transcript(p) and named.fullmatch(uncompressed_path(p).stem)
-        )
+
+    def companion_destination(self, companion: Path, file_path: str) -> Path:
+        path = Path(file_path)
+        if (
+            not path.is_relative_to(self.root)
+            or uncompressed_path(companion).name == uncompressed_path(path).name
+        ):
+            return path.with_name(companion.name)
+        return _live_path(self.root, companion)
+
+    def check_archive_layout(self, companions: Iterable[Path]) -> None:
+        for part in companions:
+            if part != _live_path(self.root, part):
+                raise RuntimeError(f"kept {part}: Codex rollout is outside its dated directory")
 
     def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
         headers = dict(self._headers)
@@ -326,7 +508,14 @@ class CodexSource:
         if not self.sessions_dir.exists():
             return
         headers: FingerprintMemo[_Header] = {}
-        for p in rollout_files(self.sessions_dir) if files is None else files:
+        paths = rollout_files(self.sessions_dir) if files is None else list(files)
+        grouped: dict[str, list[Path]] = {}
+        if files is None:
+            for path in paths:
+                if name := parse_codex_rollout(path):
+                    grouped.setdefault(name.thread_id, []).append(path)
+        snapshots: dict[str, dict[str, str]] = {}
+        for p in paths:
             if not wanted(p):
                 if str(p) in self._headers:
                     headers[str(p)] = self._headers[str(p)]
@@ -340,6 +529,8 @@ class CodexSource:
             thread_id, interactive, session_cwd = header
             if not interactive or not wanted_meta(path, session_cwd):
                 continue
+            if thread_id in grouped and thread_id not in snapshots:
+                snapshots[thread_id] = _rollout_stamps(grouped[thread_id])
             yield RawRef(
                 source=self.name,
                 source_ref=thread_id,
@@ -347,6 +538,7 @@ class CodexSource:
                 mtime=iso_mtime(st),
                 size_bytes=st.st_size,
                 fingerprint=fingerprint,
+                rollout_stamps=snapshots.get(thread_id),
             )
         self._headers = headers
 
@@ -456,6 +648,14 @@ class CodexSource:
             columns = {row[1] for row in con.execute("PRAGMA table_info(threads)")}
             if not required <= columns:
                 raise CodexStateError(f"{db} {note}")
+            if required == _ARCHIVE_COLUMNS and parse_codex_rollout(Path(file_path)) is not None:
+                con.execute("BEGIN IMMEDIATE")
+                current = self._picker_path(con, session_id, file_path)
+                if current is not None:
+                    path, archived = current
+                    if not (path.is_file() or moved_form(path) or (before and archived)):
+                        raise CodexStateError(f"Codex picker rollout is missing: {path}")
+                    key = (session_id, *_rollout_path_forms(path))
             cur = con.execute(sql, (*before, *key, *after))
             con.commit()
             if cur.rowcount > 0:
@@ -468,6 +668,40 @@ class CodexSource:
             raise CodexStateError(f"cannot update Codex state db {db}: {e}") from e
         finally:
             con.close()
+
+    def _picker_path(
+        self, con: sqlite3.Connection, session_id: str, file_path: str
+    ) -> tuple[Path, bool] | None:
+        row = con.execute(
+            "SELECT rollout_path, archived FROM threads WHERE id = ?", (session_id,)
+        ).fetchone()
+        if row is None or row[0] in _rollout_path_forms(file_path):
+            return None
+        path = Path(row[0])
+        name = parse_codex_rollout(path)
+        if name is None or name.thread_id != session_id or path != _live_path(self.root, path):
+            raise CodexStateError(
+                f"Codex picker path is outside the rollouts for {session_id}: {path}"
+            )
+        return path, bool(row[1])
+
+    def check_restore_picker(
+        self, session_id: str, destination: Path, landings: Iterable[Path]
+    ) -> None:
+        db = _state_db(self.root.parent)
+        if db is None or parse_codex_rollout(destination) is None:
+            return
+        try:
+            with closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True)) as con:
+                current = self._picker_path(con, session_id, str(destination))
+                if current and uncompressed_path(current[0]) not in {
+                    uncompressed_path(p) for p in landings
+                }:
+                    path = current[0]
+                    if not (path.is_file() or moved_form(path)):
+                        raise CodexStateError(f"Codex picker rollout is missing: {path}")
+        except sqlite3.Error as error:
+            raise CodexStateError(f"cannot check Codex picker in {db}: {error}") from error
 
     def hide_from_picker(self, session_id: str, file_path: str) -> IndexUpdate:
         """Set the thread's `archived` flag in Codex's state DB, which is what

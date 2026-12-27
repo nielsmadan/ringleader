@@ -139,7 +139,7 @@ def is_running(thread: dict[str, Any], live: frozenset[Identity] | None) -> bool
 
 def lifecycle_block(thread: dict[str, Any]) -> str | None:
     try:
-        scanner.filesystem_path(thread, "archive")
+        scanner.filesystem_path(thread, "archive", preflight=False)
     except (RuntimeError, ValueError, KeyError) as error:
         return str(error)
     return None

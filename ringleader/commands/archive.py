@@ -51,7 +51,7 @@ def cmd_archive(argv: list[str]) -> int:
                     now_iso=datetime.now(UTC).isoformat(),
                     summary_file=args.summary_file,
                 )
-            except RuntimeError as e:
+            except (RuntimeError, OSError) as e:
                 print(f"rl-archive: {e}", file=sys.stderr)
                 return 1
 

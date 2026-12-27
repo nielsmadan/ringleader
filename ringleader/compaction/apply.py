@@ -138,7 +138,20 @@ def _skip_reason(record: dict[str, Any], archive_root: Path) -> str | None:
     found = archive_file(record, archive_root)
     if found is None:
         return _missing_reason(record, archive_root)
+    try:
+        _check_codex_compaction(record, found, archive_root)
+    except (RuntimeError, OSError) as error:
+        return str(error)
     return None
+
+
+def _check_codex_compaction(record: dict[str, Any], transcript: Path, root: Path) -> None:
+    thread = lifecycle_thread(record)
+    if scanner.codex_archive_is_split(thread, transcript):
+        raise RuntimeError(scanner.CODEX_SPLIT)
+    parts = scanner.codex_archive_parts(thread, transcript, root)
+    if len({uncompressed_path(p) for p in parts}) > 1:
+        raise RuntimeError("compaction requires one Codex rollout. Kept all parts")
 
 
 def _recorded_refusal(record: dict[str, Any]) -> str | None:
@@ -321,6 +334,7 @@ def remove_originals(
         missing = _missing_reason(record, archive_root)
         report(f"kept originals of {session_id}: {missing}, and no digest was found")
         return None
+    _check_codex_compaction(record, transcript, archive_root)
     alternate = other_form(transcript)
     companions = scanner.companion_paths(source_of(record), transcript)
     exclusions.check(transcript)

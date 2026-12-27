@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from collections.abc import Callable, Iterable
@@ -31,7 +32,13 @@ from .sources.base import (
     WorkspaceRelocatingSource,
 )
 from .sources.claude_code import ClaudeCodeSource
-from .sources.codex import CodexSource
+from .sources.codex import (
+    CodexSource,
+    RolloutInventory,
+    excluded_threads,
+    named_rollouts,
+    parse_codex_rollout,
+)
 from .sources.cursor import CursorSource
 from .sources.devin import DevinSource
 from .sources.droid import DroidSource
@@ -197,14 +204,15 @@ def _strictly_under(path: Path, root: Path) -> bool:
     return placed != root and placed.is_relative_to(root)
 
 
-def _outside_store(source: StoredSource, path: Path) -> Path | None:
+def _outside_store(source: StoredSource, owned: tuple[Path, ...]) -> Path | None:
     roots = source.store_roots if isinstance(source, SplitStoreSource) else (source.root,)
     stores = [root.resolve() for root in roots]
-    owned = (path, *companion_paths(source.name, path))
     return next((p for p in owned if not any(_strictly_under(p, s) for s in stores)), None)
 
 
-def filesystem_path(thread: dict[str, Any], operation: Operation) -> Path:
+def filesystem_path(
+    thread: dict[str, Any], operation: Operation, *, preflight: bool = True
+) -> Path:
     source_name = source_of(thread)
     source = source_for_thread(thread)
     file_path = thread.get("file")
@@ -219,10 +227,33 @@ def filesystem_path(thread: dict[str, Any], operation: Operation) -> Path:
             "the source has no filesystem transcript lifecycle"
         )
     path = Path(file_path)
-    exclusions.check_record(thread)
-    if operation not in ("revalidate", "sweep"):
-        check_companions(companion_paths(source_name, path))
-    if operation in _CONFINED_OPERATIONS and (stray := _outside_store(source, path)) is not None:
+    mutation = preflight and operation in ("archive", "delete", "prune", "purge", "unarchive")
+    checked = (
+        excluded_threads(sessions_dir=source.root, fresh=mutation)
+        if isinstance(source, CodexSource) and preflight
+        else None
+    )
+    exclusions.check_record(thread, excluded=checked)
+    inspect_companions = operation not in ("revalidate", "sweep") and (
+        preflight or not isinstance(source, CodexSource)
+    )
+    companions = companion_paths(source, path) if inspect_companions else ()
+    if isinstance(source, CodexSource) and (name := parse_codex_rollout(path)):
+        if name.thread_id != thread["sessionId"]:
+            raise RuntimeError(f"{path} belongs to a different Codex thread")
+        if mutation:
+            if named_rollouts(source.root.parent / "archived_sessions", name.thread_id):
+                raise RuntimeError("kept Codex rollouts split across its live and archived stores")
+            check_rollout_paths(
+                (p for p in (path, *companions) if os.path.lexists(p)),
+                source.root,
+                excluded=checked,
+            )
+    check_companions(companions)
+    if (
+        operation in _CONFINED_OPERATIONS
+        and (stray := _outside_store(source, (path, *companions))) is not None
+    ):
         raise RuntimeError(
             f"cannot {operation} {source_name} session {thread.get('sessionId')}: "
             f"{stray} is outside the {source_name} session store"
@@ -233,26 +264,34 @@ def filesystem_path(thread: dict[str, Any], operation: Operation) -> Path:
     if operation in _EXACT_OPERATIONS:
         raise TranscriptMovedError(
             f"cannot {operation} {source_name} session {thread.get('sessionId')}: "
-            f"its transcript is now {moved.name}; run `rl session refresh` and retry"
+            f"its transcript is now {moved.name}. Run `rl session refresh` and retry"
         )
     return moved
 
 
-def companion_paths(source_name: str | None, file_path: str | Path) -> tuple[Path, ...]:
+def companion_paths(source_name: str | Source | None, file_path: str | Path) -> tuple[Path, ...]:
     """The companions of the transcript at `file_path`. Empty for a source that
     keeps none, so archive/delete/prune can treat every source the same."""
-    src = source_by_name(source_name or "claude-code")
+    src = (
+        source_by_name(source_name or "claude-code")
+        if isinstance(source_name, str) or source_name is None
+        else source_name
+    )
     if not supports(src, "companion_files", CompanionFileSource):
         return ()
     return tuple(cast(CompanionFileSource, src).companion_paths(str(file_path)))
 
 
 def companion_moves(
-    source_name: str | None, file_path: str | Path, destination: str | Path
+    source_name: str | Source | None, file_path: str | Path, destination: str | Path
 ) -> tuple[tuple[Path, Path], ...]:
     """Each existing companion of the transcript at `file_path`, paired with where it goes
     when the transcript moves to `destination`."""
-    src = source_by_name(source_name or "claude-code")
+    src = (
+        source_by_name(source_name or "claude-code")
+        if isinstance(source_name, str) or source_name is None
+        else source_name
+    )
     if not supports(src, "companion_files", CompanionFileSource):
         return ()
     source = cast(CompanionFileSource, src)
@@ -260,6 +299,58 @@ def companion_moves(
         (companion, source.companion_destination(companion, str(destination)))
         for companion in source.companion_paths(str(file_path))
         if companion.exists(follow_symlinks=False)
+    )
+
+
+def check_rollout_paths(
+    parts: Iterable[Path], root: Path, *, excluded: exclusions.Exclusions | None = None
+) -> None:
+    for path in parts:
+        if excluded is None:
+            exclusions.check(path)
+        elif excluded.covers(path):
+            raise exclusions.SessionExcluded(f"{path.name} belongs to an excluded session")
+        if (
+            path.is_symlink()
+            or not _strictly_under(path, root.resolve())
+            or not path.is_file()
+            or not os.access(path, os.R_OK)
+        ):
+            raise RuntimeError(f"kept Codex rollouts: {path} is unreadable or outside {root}")
+
+
+def codex_archive_parts(thread: dict[str, Any], transcript: Path, root: Path) -> tuple[Path, ...]:
+    name = parse_codex_rollout(transcript) if source_of(thread) == "codex" else None
+    if name is None:
+        return ()
+    if name.thread_id != thread["sessionId"]:
+        raise RuntimeError(f"{transcript} belongs to a different Codex thread")
+    parts = named_rollouts(root, name.thread_id)
+    check_rollout_paths(parts, root)
+    source = source_for_thread(thread)
+    if isinstance(source, CodexSource):
+        for part in parts:
+            exclusions.check(source.companion_destination(part, thread["file"]))
+    if any(p.parent.resolve() != transcript.parent.resolve() for p in parts):
+        raise RuntimeError("kept Codex rollouts split across archive directories")
+    return tuple(parts)
+
+
+CODEX_SPLIT = (
+    "kept Codex rollouts split across the live store and archive. Run `rl session unarchive`"
+)
+
+
+def codex_archive_is_split(
+    thread: dict[str, Any], archived: Path, *, groups: RolloutInventory | None = None
+) -> bool:
+    source = source_for_thread(thread)
+    if not isinstance(source, CodexSource) or parse_codex_rollout(archived) is None:
+        return False
+    native = thread["sessionId"]
+    return any(
+        groups(root).get(native) if groups is not None else named_rollouts(root, native)
+        for root in (source.root, source.root.parent / "archived_sessions")
     )
 
 
@@ -275,6 +366,11 @@ def remove_companions(paths: Iterable[Path]) -> None:
             shutil.rmtree(path, ignore_errors=True)
         else:
             path.unlink(missing_ok=True)
+
+
+def unlink_rollouts(paths: Iterable[Path]) -> None:
+    for path in paths:
+        path.unlink(missing_ok=True)
 
 
 def hide_from_picker(thread: dict[str, Any]) -> IndexUpdate:
@@ -362,6 +458,7 @@ def _load_session(
             error.add_note(f"while refreshing {ref.source} session {ref.file or source_ref}")
             raise
     session.source_ref = source_ref
+    session.rollout_stamps = ref.rollout_stamps
     return session, cached
 
 
@@ -413,6 +510,7 @@ def _cached_sessions(src: Source, threads: Iterable[dict[str, Any]]) -> Iterable
             yield session
 
 
+@exclusions.rollout_snapshot()
 def scan(  # noqa: PLR0913
     sources: Iterable[Source] | None = None,
     git_resolver: GitResolver | None = None,
