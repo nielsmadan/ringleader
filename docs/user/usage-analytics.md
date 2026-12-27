@@ -134,6 +134,12 @@ file's facts are excluded, and no path or ID from the configured list appears in
 diagnostics. If a listed folder cannot be listed to count the sessions inside
 it, `excluded_sessions` is `null` for that source and in the total while `complete` stays unchanged.
 An unreadable or malformed exclusion list still stops the command before any store is opened.
+
+For an `exclusive` source, `rl usage daily` counts each subagent that Slugline reports as excluded
+without a path. An Antigravity conversation counts once even when Slugline reports both its
+database and its transcript. With `--totals`, the count includes skipped subagents from every
+source of the same harness.
+
 Because Slugline matches only file names and paths, a Codex child thread, a Pi subagent, and a fork
 made in the agent need their own entries on the list if Slugline should not open their files at all.
 Likewise, if a listed session's rows live in a file named after another ID (and not recorded in

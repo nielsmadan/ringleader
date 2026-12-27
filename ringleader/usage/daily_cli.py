@@ -258,11 +258,7 @@ def _norm_id(value: str) -> str:
 
 
 def _is_list_excluded(source: UsageSource, diagnostic: UsageDiagnostic) -> bool:
-    return (
-        source.admission == UsageAdmission.EXCLUSIVE
-        and diagnostic.code == UsageCode.EXCLUDED
-        and diagnostic.source is not None
-    )
+    return source.admission == UsageAdmission.EXCLUSIVE and diagnostic.code == UsageCode.EXCLUDED
 
 
 def _excluded_session_key(source: UsageSource, path: Path) -> ExcludedKey:
@@ -273,13 +269,11 @@ def _excluded_session_key(source: UsageSource, path: Path) -> ExcludedKey:
         rel = None
     if source.agent == Agent.CLAUDE and rel is not None and len(rel.parts) >= _SESSION_DEPTH:
         return (harness, "session", _norm_id(rel.parts[1].removesuffix(".jsonl")))
-    if (
-        source.agent == Agent.ANTIGRAVITY
-        and rel is not None
-        and len(rel.parts) >= _SESSION_DEPTH
-        and rel.parts[0] == "brain"
-    ):
-        return (harness, "session", _norm_id(rel.parts[1]))
+    if source.agent == Agent.ANTIGRAVITY and rel is not None:
+        if len(rel.parts) >= _SESSION_DEPTH and rel.parts[0] == "brain":
+            return (harness, "session", _norm_id(rel.parts[1]))
+        if rel.parent == Path("conversations") and rel.suffix == ".db":
+            return (harness, "session", _norm_id(rel.stem))
     if (
         source.agent == Agent.CODEX or (source.agent == Agent.PI and path.name.endswith(".jsonl"))
     ) and (ids := exclusion_list.ids_in_names((path,))):
@@ -521,15 +515,20 @@ def _seeds_parent_session(source: UsageSource, path: Path) -> bool:
     return len(rel.parts) <= _SESSION_DEPTH
 
 
-def _scan_list_exclusions(source: UsageSource, report: UsageCoverage) -> _ScannedCoverage:
+def _scan_list_exclusions(
+    source: UsageSource, report: UsageCoverage, source_index: int
+) -> _ScannedCoverage:
     excluded_keys: set[ExcludedKey] = set()
     seeded_sessions: set[_SessionNode] = set()
     count_unknown = False
     saw_list_excluded = False
     kept: list[UsageDiagnostic] = []
-    for diagnostic in report.diagnostics:
-        if _is_list_excluded(source, diagnostic) and diagnostic.source is not None:
+    for index, diagnostic in enumerate(report.diagnostics):
+        if _is_list_excluded(source, diagnostic):
             saw_list_excluded = True
+            if diagnostic.source is None:
+                excluded_keys.add((source.agent.value, "pathless", f"{source_index}:{index}"))
+                continue
             found = _excluded_keys_for_path(source, diagnostic.source)
             if found is None:
                 count_unknown = True
@@ -856,8 +855,8 @@ def _document(request: _DailyRequest) -> tuple[dict[str, object], bool]:
     with _temp_exclude_file(payload) as exclude_path:
         result = read_usage(request.sources, exclude_file=exclude_path)
     scanned = [
-        _scan_list_exclusions(source, report)
-        for source, report in zip(request.sources, result.coverage, strict=True)
+        _scan_list_exclusions(source, report, index)
+        for index, (source, report) in enumerate(zip(request.sources, result.coverage, strict=True))
     ]
     all_excluded: set[ExcludedKey] | None = set()
     seeded_excluded: set[_SessionNode] = set()
