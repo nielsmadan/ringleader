@@ -102,7 +102,7 @@ def cmd_unarchive(argv: list[str]) -> int:
         with stateio.sigterm_deferred():
             try:
                 dest, shown = lifecycle.restore(reg, ts)
-            except RuntimeError as e:
+            except (RuntimeError, OSError) as e:
                 print(f"rl-unarchive: {e}", file=sys.stderr)
                 return 1
             registry.commit_registry(args.registry, reg)

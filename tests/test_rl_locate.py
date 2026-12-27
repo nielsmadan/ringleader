@@ -215,7 +215,7 @@ def test_locate_compressed_live_and_archived_prefers_plain(tmp_path, capsys):
     ]
 
 
-def test_locate_codex_multipart_all_live_and_split_after_archive(tmp_path, capsys):
+def test_locate_codex_multipart_all_live_and_legacy_split_archive(tmp_path, capsys):
     codex_dir = Path(os.environ["CODEX_SESSIONS_DIR"])
     tid = session_id("codex", "multi")
     r2 = session_id("codex", "multi-r2")
@@ -242,9 +242,8 @@ def test_locate_codex_multipart_all_live_and_split_after_archive(tmp_path, capsy
     reg = registry.load_registry(paths.default_registry())
     [arch_row] = [r for r in reg["archived"] if r["sessionId"] == tid]
 
-    # Archiving moves only the file in the session's record, splitting the multi-part thread.
-    assert not Path(arch_row["originalPath"]).exists()
-    assert Path(arch_row["archivePath"]).exists()
+    for live in (p1, p2):
+        (Path(arch_row["archivePath"]).parent / live.name).rename(live)
 
     code, split_doc = _locate_json(capsys, "codex", tid)
     assert code == 0
@@ -275,15 +274,12 @@ def test_locate_codex_by_rollout_id_live_archived_and_excluded(tmp_path, capsys)
         "files": [{"path": str(p2), "place": "live", "threadId": tid, "rolloutId": r2}],
     }
 
-    # Archive the thread and move p2 into archive as well to test archived rollout lookup.
     assert rl(capsys, "session", "refresh")[0] == 0
     assert rl(capsys, "session", "archive", f"codex:{tid}")[0] == 0
     reg = registry.load_registry(paths.default_registry())
     [arch_row] = [r for r in reg["archived"] if r["sessionId"] == tid]
     arch_dir = Path(arch_row["archivePath"]).parent
     arch_p2 = arch_dir / p2.name
-    if p2.exists():
-        p2.rename(arch_p2)
 
     code, doc_arch = _locate_json(capsys, "codex", r2)
     assert code == 0
@@ -598,10 +594,17 @@ def test_locate_codex_archived_sessions_only_split_rollout_and_excluded(tmp_path
         ],
     }
 
-    # Archive the thread in Ringleader -> now split across all three places.
     assert rl(capsys, "session", "refresh")[0] == 0
-    assert rl(capsys, "session", "archive", f"codex:{split_tid}")[0] == 0
+    code, _, err = rl(capsys, "session", "archive", f"codex:{split_tid}")
+    assert code == 1 and "split" in err
+    arch = paths.archive_root() / "app" / p_for_rl.name
+    arch.parent.mkdir(parents=True)
+    p_for_rl.rename(arch)
     reg = registry.load_registry(paths.default_registry())
+    registry.archive_session(
+        reg, f"codex:{split_tid}", str(arch), "2026-09-10T00:00:00Z", original_path=str(p_for_rl)
+    )
+    registry.commit_registry(paths.default_registry(), reg)
     [arch_row] = [r for r in reg["archived"] if r["sessionId"] == split_tid]
     code, doc_three = _locate_json(capsys, "codex", split_tid)
     assert code == 0

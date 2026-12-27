@@ -219,7 +219,7 @@ def lifecycle_reason(thread: dict[str, Any], decision: Decision) -> str | None:
     if decision not in ("archive", "delete", "harvest"):
         return None
     try:
-        scanner.filesystem_path(thread, decision)
+        scanner.filesystem_path(thread, decision, preflight=False)
     except scanner.TranscriptMovedError:
         return None  # a lifecycle exists; revalidation refuses the stale selection
     except (RuntimeError, ValueError, KeyError) as error:
@@ -312,8 +312,11 @@ def _delete_in(txn: Txn, op: DeleteOp, ctx: OpContext) -> Outcome:
     try:
         transcript = scanner.filesystem_path(thread, "delete")
         archive_paths.check_not_unrecorded_archive(txn.reg, thread, paths.archive_root())
-        companions = scanner.companion_paths(thread.get("source"), transcript)
+        companions = scanner.companion_paths(scanner.source_for_thread(thread), transcript)
         scanner.hide_for_good(thread, ctx.last_look)
+        if thread.get("source") == "codex":
+            scanner.unlink_rollouts(companions)
+            companions = ()
         transcript.unlink(missing_ok=True)
     except (RuntimeError, OSError) as error:
         return _refused(seen, Refusal("other", str(error)), f"{seen.label}: {error}")

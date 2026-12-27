@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import glob
 import os
-import re
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -14,7 +13,7 @@ from .. import archive_paths, contract, contract_io, exclusions, paths, registry
 from ..agents import source_of
 from ..compressed import is_transcript, other_form, prefer_plain, uncompressed_path
 from ..sources.claude_code import ClaudeCodeSource
-from ..sources.codex import CodexSource, excluded_threads
+from ..sources.codex import CodexSource, excluded_threads, parse_codex_rollout
 from ..sources.pi import PiSource
 from ..stateio import loads_strict
 
@@ -24,17 +23,6 @@ type FilePlace = Literal["live", "archive"]
 
 SOURCES: Final[tuple[LocationSource, ...]] = ("claude-code", "codex", "pi")
 _BUCKETS: Final = ("threads", "archived", "deleted")
-_CODEX_ROLLOUT_RE: Final = re.compile(
-    r"^rollout-(?P<time>\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d)"
-    r"-(?P<thread>[0-9A-Za-z-]+)(?:_(?P<rollout>[0-9A-Za-z-]+))?$"
-)
-
-
-@dataclass(frozen=True)
-class CodexRollout:
-    timestamp: str
-    thread_id: str
-    rollout_id: str
 
 
 @dataclass(frozen=True)
@@ -71,15 +59,6 @@ class _RecordSet:
             if isinstance(value, str) and value:
                 return value
         return None
-
-
-def parse_codex_rollout(path: Path) -> CodexRollout | None:
-    match = _CODEX_ROLLOUT_RE.fullmatch(uncompressed_path(path).stem)
-    if match is None:
-        return None
-    thread_id = match.group("thread")
-    rollout_id = match.group("rollout") or thread_id
-    return CodexRollout(match.group("time"), thread_id, rollout_id)
 
 
 def _exact_file(path: Path) -> bool:

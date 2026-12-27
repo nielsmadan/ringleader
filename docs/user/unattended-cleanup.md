@@ -69,6 +69,8 @@ the second one stops with an error.
 - on the [exclusion list](#sessions-that-must-never-be-opened), which wins over the caller's list
 - running, or possibly running: `presence_unknown` means Hooklinesinker could not say. Cursor
   does not report all its open sessions, so **Cursor sessions are always left alone**
+- a Codex thread with several rollouts (`multiple_rollouts`), since a cleanup judgment reads one rollout
+- a Codex thread with files in both the live store and the archive (`split_archive`)
 - written to within `cleanup.quiet_for` (default `1d`), companion files included
 - kept with `rl session keep`, or snoozed
 - found under two files, or behind a symbolic link (`ambiguous`)

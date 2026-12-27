@@ -16,6 +16,18 @@ recreated the transcript, close the session and move the recreated transcript as
 retrying. `rl prune --delete` removes a recreated transcript only after finding the recorded
 archived transcript and verifying a byte-for-byte archive copy of each live companion file.
 
+A Codex thread can have several rollouts. After a revert, the replacement rollout can reference
+earlier turns through `history_base`, so older rollouts can still be needed to read the conversation.
+Ringleader moves the rollouts together and restores each to its original date directory. Both the
+plain and compressed copies travel with the rollout when both exist. An exclusion on any part
+protects the whole thread. Multi-file moves require the live and archive directories to share a
+filesystem that supports hard links.
+
+If a Codex archive or unarchive stops between rollouts, run the same command again. Prune and
+retention keep any thread split across the live store and archive. For a split left by an older
+version, run `rl session unarchive <id>` to bring the parts back together before archiving again.
+If a delete stops between parts, rerun it to remove the remaining files.
+
 OpenCode and Devin CLI sessions are rows rather than files. Ringleader opens those databases
 read-only, so archive, unarchive, delete, prune, finish, complete and sweep explicitly decline
 their sessions instead of changing an archival timestamp or deleting rows.
@@ -23,7 +35,8 @@ their sessions instead of changing an archival timestamp or deleting rows.
 ## Retention: compact, then delete
 
 Archived files accumulate, so two durations bound them. Both count from the day the session was
-archived:
+archived. Compaction skips Codex threads with multiple rollouts. The delete cutoff still applies
+to intact archived threads.
 
 ```sh
 rl config show

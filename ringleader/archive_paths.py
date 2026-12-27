@@ -9,6 +9,7 @@ from typing import Any
 from . import exclusions
 from .agents import source_of
 from .compressed import is_transcript, other_form, prefer_plain, uncompressed_path
+from .sources.codex import named_rollouts
 
 
 @dataclass(frozen=True)
@@ -186,6 +187,10 @@ def check_not_unrecorded_archive(
 ) -> None:
     if not archive_root.is_dir():
         return
+    if source_of(thread) == "codex" and named_rollouts(archive_root, thread["sessionId"]):
+        raise RuntimeError(
+            "kept Codex rollouts split across the live store and archive. Finish archiving first"
+        )
     excluded = exclusions.current(getattr(reg, "path", None))
     match = unrecorded_archive_for_thread(
         thread, archive_root, claimed=claimed_archive_paths(reg, archive_root), excluded=excluded

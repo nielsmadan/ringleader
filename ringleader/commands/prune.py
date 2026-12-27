@@ -134,6 +134,8 @@ def _stub_archive(live: Path, record: dict[str, Any], root: Path) -> Path:
         reason = archive_paths.interrupted_restore_reason(record, None)
         raise RuntimeError(reason or f"kept {live}: no archived transcript could be verified")
     exclusions.check(archived)
+    if scanner.codex_archive_is_split(archive_paths.lifecycle_thread(record), archived):
+        raise RuntimeError(scanner.CODEX_SPLIT)
     return archived
 
 
@@ -194,13 +196,16 @@ def _prune_archives(
 
 
 def _report_candidates(cands: list[dict[str, Any]], now: str, total: int) -> None:
-    cands.sort(key=lambda t: overview.age_days(t["mtime"], now), reverse=True)
+    cands.sort(
+        key=lambda t: overview.age_days(t.get("pruneMetrics", t)["mtime"], now), reverse=True
+    )
     for t in cands:
-        age = round(overview.age_days(t["mtime"], now))
+        metrics = t.get("pruneMetrics", t)
+        age = round(overview.age_days(metrics["mtime"], now))
         print(
             f"  [{overview.effective_status(t, now)}] {_label(t)} "
-            f"({age}d, {overview.human_size(t.get('sizeBytes'))}, "
-            f"{t.get('messageCount') or 0} msgs)  {t.get('project') or ''}"
+            f"({age}d, {overview.human_size(metrics.get('sizeBytes'))}, "
+            f"{metrics.get('messageCount') or 0} msgs)  {t.get('project') or ''}"
         )
     print(f"\n{len(cands)} sessions, {overview.human_size(total)}")
 
@@ -283,7 +288,7 @@ def cmd_prune(argv: list[str]) -> int:
         print("nothing to prune")
         return 0
 
-    total = sum(t.get("sizeBytes") or 0 for t in cands)
+    total = sum(t.get("pruneMetrics", t).get("sizeBytes") or 0 for t in cands)
     if cands:
         _report_candidates(cands, now, total)
     if arch:
@@ -314,11 +319,12 @@ def cmd_prune(argv: list[str]) -> int:
         print("aborted, nothing deleted")
         return 0
 
-    deleted = prune.delete_sessions(reg, cands, now)
-    purged, removed_stubs = _prune_archives(args.registry, arch, stubs, now)
-    removed_handoffs = prune.purge_handoffs(
-        handoffs_dir(), handoffs, time.time(), delete_after=retention
-    )
+    with exclusions.rollout_snapshot(enabled=False):
+        deleted = prune.delete_sessions(reg, cands, now)
+        purged, removed_stubs = _prune_archives(args.registry, arch, stubs, now)
+        removed_handoffs = prune.purge_handoffs(
+            handoffs_dir(), handoffs, time.time(), delete_after=retention
+        )
     skipped = len(cands) - deleted
     summary = (
         f"deleted {deleted} sessions, skipped {skipped}, purged {purged} archived, "
