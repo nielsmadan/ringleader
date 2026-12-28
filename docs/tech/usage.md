@@ -31,7 +31,7 @@ its reader, and is the authority for `--source`'s valid values.
 `daily_cli.py` expands the configured exclusion list (including registry forks, moved archives and
 known transcript paths) plus any `--exclude-id` entries via `exclusions.full_list()`, writes it to
 a temporary mode `0600` JSON file (unlinked on exit, error, `KeyboardInterrupt` and `SIGTERM`), and
-sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.4.0`)
+sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.5.0`)
 in one call. Entries rejected by Slugline's stricter format stop the run without echoing configured
 paths or IDs. It adapts native facts (including `parent_session_id` and resolved `root_session_id`) to the day partition in
 `export_core.py`, drops any fact whose session ID or source path is covered by the configured
@@ -49,8 +49,9 @@ diagnostics are redacted to `null` per harness and path exclusion. It turns skip
 distinct `excluded_sessions` counts without exposing configured paths or IDs, preserves remaining
 native coverage and structured diagnostics (including `record_timestamp_ms`) independently of date
 and path selection, and classifies each source's diagnostics for the asked day using
-`export_core.timestamp_on_day()` (the same zone rule as `partition_day()`). Because Slugline matches only file names and paths, a Codex child thread, a Pi
-subagent, and a fork made in the agent need their own entries on the exclusion list if Slugline
+`export_core.timestamp_on_day()` (the same zone rule as `partition_day()`). Except for Antigravity,
+Slugline matches only file names and paths, so a Codex child thread, a Pi subagent, and a fork made
+in the agent need their own entries on the exclusion list if Slugline
 should not open their files at all. See [Daily export](../user/usage-analytics.md#daily-export) for
 source admission requirements and invocations.
 
@@ -59,7 +60,17 @@ session. The source and diagnostic positions keep these counts distinct when `--
 sources. Antigravity's `conversations/<id>.db` and `brain/<id>/` share a session key, so the parent
 counts once. In other admissions, `excluded` remains a coverage gap.
 
-`rl usage daily` does not count agents of Claude workflows (`<uuid>/subagents/workflows/<run>/agent-*.jsonl`) or report them as a gap, while `rl usage local` does count them.
+For Antigravity, Slugline follows parent links in `conversation_summaries.db` and
+`conversations/<id>.db`. Whenever the exclusion list has an entry, it withholds a conversation whose
+links it cannot read, since an ancestor might be listed. With a list in use, a fault in the index or
+the `conversations` folder can withhold every conversation, so it makes `day_complete` `false`. A
+fault in one conversation's own database is one of `undated_gaps`, and also makes `day_complete`
+`false` if the database changed during the read. Without a list, Slugline reports none of these
+faults, and only the parent links are lost.
+
+Agents of Claude workflows (`<uuid>/subagents/workflows/<run>/agent-*.jsonl`) count in both
+`rl usage daily` and `rl usage local`. `<uuid>/subagents/workflows/step.jsonl` counts only in
+`rl usage daily`.
 
 ### Daily export JSON v1
 
@@ -75,7 +86,7 @@ always present in a raw result:
 | `day`, `zone` | Local ISO calendar date and zone name, or `"system-local"` when using the system zoneinfo file. No UTC bounds are implied: local dates can be non-contiguous. |
 | `filter` | `null` or `{kind, path}`, where kind is `folder`, `tree`, or `repo`. |
 | `complete` | Boolean for the requested reader scope. Stays `true` when nothing but listed sessions or their subagents was skipped; any other diagnostic or whole-root refusal makes it `false`. Does not promise coverage of omitted roots, every native format, every selected folder, or total spend. |
-| `day_complete` | Boolean for the asked day in `zone` (converting diagnostic `record_timestamp_ms` with the same local-date zone rule as facts). `false` if any non-`missing_usage` reading gap lands on the asked day, or if any declared source as a whole was not read (refused admission, unsupported harness, invalid root, or unavailable/unsafe root or Codex `sessions`/`archived_sessions` or Antigravity `brain` store folder), or if a session file was dropped because it changed during reading or disappeared before it could be opened; the latter applies to every day. `true` otherwise. Other undated gaps in single files, subdirectories, or records do not make `day_complete` false, so consumers must check both `day_complete` and `undated_gaps`. |
+| `day_complete` | Boolean for the asked day in `zone` (converting diagnostic `record_timestamp_ms` with the same local-date zone rule as facts). `false` if any non-`missing_usage` reading gap lands on the asked day, or if any declared source as a whole was not read (refused admission, unsupported harness, invalid root, or unavailable/unsafe root or Codex `sessions`/`archived_sessions` or Antigravity `brain` store folder or, with an exclusion list in use, its `conversations` folder or `conversation_summaries.db` index), or if a session file was dropped because it changed during reading or disappeared before it could be opened; the latter applies to every day. `true` otherwise. Other undated gaps in single files, subdirectories, or records do not make `day_complete` false, so consumers must check both `day_complete` and `undated_gaps`. |
 | `undated_gaps` | Total number of non-`missing_usage` reading gaps in single files, subdirectories, or records whose `record_timestamp_ms` is `null` (sum across `coverage`). Always inspect alongside `day_complete`. |
 | `day_missing_usage` | Total number of `missing_usage` diagnostics whose `record_timestamp_ms` lands on the asked day (sum across `coverage`). Missing agent figures are not reading gaps and do not make `day_complete` false. |
 | `undated_missing_usage` | Total number of `missing_usage` diagnostics with `record_timestamp_ms` `null` (sum across `coverage`), kept visible rather than dropped. |
@@ -92,7 +103,7 @@ Each fact carries:
 - `harness`, exact native `session_id` (join on both), nullable `parent_session_id` from
   Slugline's `UsageFact.parent` (`null` for top-level sessions, forks, resumes, or when the agent
   records no parent: Codex and Pi name the direct parent session, Claude names the containing
-  top-level session, and Antigravity is always `null`), and nullable `root_session_id` (the top
+  top-level session, and Antigravity names the direct parent conversation), and nullable `root_session_id` (the top
   session of a subagent, taken from Slugline's `UsageFact.root_session` when present and distinct
   from the session, otherwise resolved by following parents across the read's lineage graph in
   canonical `(source, record_line)` order; returns an ancestor only when observed with no parent or

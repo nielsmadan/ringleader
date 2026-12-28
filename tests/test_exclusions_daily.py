@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -1351,3 +1352,133 @@ def test_re_review_regressions_derived_redaction_unreadable_sibling_folder_and_c
     ]
     assert claude_fork not in out_d
     assert pi_secret not in out_d
+
+
+def _workflow_store(tmp_path: Path) -> tuple[Path, str, str]:
+    root = tmp_path.resolve() / "claude"
+    parent = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+    orphan_parent = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa"
+    _jsonl(root / "-proj" / f"{parent}.jsonl", _claude_row(parent, 100, "m-main"))
+    workflows = Path("subagents/workflows")
+    for sid, relative, agent, tokens in (
+        (parent, workflows / "run-1/agent-a1.jsonl", "a1", 10),
+        (parent, workflows / "step.jsonl", "a2", 20),
+        (orphan_parent, workflows / "run-1/agent-a3.jsonl", "a3", 40),
+    ):
+        _jsonl(
+            root / "-proj" / sid / relative,
+            _claude_row(sid, tokens, f"m-{agent}") | {"agentId": agent, "isSidechain": True},
+        )
+    return root, parent, orphan_parent
+
+
+def test_claude_workflow_agents_count_once_under_their_parent(tmp_path, capsys):
+    root, parent, orphan_parent = _workflow_store(tmp_path)
+    code, doc, _out, err = _daily(capsys, "--source", "claude", "exclusive", str(root), *DAY_ARGS)
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert sorted(
+        (
+            r["session_id"],
+            r["parent_session_id"],
+            r["root_session_id"],
+            r["tokens"]["input_tokens"],
+        )
+        for r in doc["increments"]
+    ) == [
+        ("a1", parent, parent, 10),
+        ("a2", parent, parent, 20),
+        ("a3", orphan_parent, orphan_parent, 40),
+        (parent, None, None, 100),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("listed", "kept", "excluded"),
+    [
+        ("parent", ["a3"], 1),
+        ("workflow", ["a3", "parent"], 1),
+        ("project", [], 2),
+    ],
+)
+def test_claude_workflow_agents_follow_exclusions(tmp_path, capsys, listed, kept, excluded):
+    root, parent, _orphan_parent = _workflow_store(tmp_path)
+    if listed == "parent":
+        world.exclude(tmp_path, sessions=[("claude", parent)])
+    else:
+        project = root / "-proj"
+        folder = project / parent / "subagents/workflows" if listed == "workflow" else project
+        world.exclude(tmp_path, folders=[folder])
+    code, doc, _out, err = _daily(capsys, "--source", "claude", "exclusive", str(root), *DAY_ARGS)
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert sorted(r["session_id"] for r in doc["increments"]) == sorted(
+        parent if sid == "parent" else sid for sid in kept
+    )
+    assert doc["excluded_sessions"] == excluded
+
+
+def _antigravity_store(tmp_path: Path) -> Path:
+    root = tmp_path.resolve() / "antigravity"
+    for sid in (AGY_OPEN, AGY_HIDDEN):
+        _jsonl(root / "brain" / sid / ".system_generated/logs/transcript_full.jsonl", _agy_row(400))
+    (root / "conversations").mkdir()
+    with sqlite3.connect(root / "conversations" / f"{AGY_OPEN}.db") as db:
+        db.execute("CREATE TABLE trajectory_metadata_blob(id TEXT PRIMARY KEY, data BLOB)")
+        size = bytes([len(AGY_HIDDEN)])
+        links = b"\x2a" + size + AGY_HIDDEN.encode() + b"\x32" + size + AGY_HIDDEN.encode()
+        db.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (links,))
+    db.close()
+    return root
+
+
+def test_antigravity_subagent_names_its_parent_and_follows_its_exclusion(tmp_path, capsys):
+    root = _antigravity_store(tmp_path)
+    args = ("--source", "antigravity", "exclusive", str(root), *DAY_ARGS)
+    code, doc, _out, err = _daily(capsys, *args)
+    assert (code, err, doc["day_complete"]) == (0, "", True)
+    assert {
+        r["session_id"]: (r["parent_session_id"], r["root_session_id"]) for r in doc["unallocated"]
+    } == {AGY_OPEN: (AGY_HIDDEN, AGY_HIDDEN), AGY_HIDDEN: (None, None)}
+
+    world.exclude(tmp_path, sessions=[("antigravity", AGY_HIDDEN)])
+    code, doc, out, err = _daily(capsys, *args)
+    assert (code, err, doc["complete"], doc["day_complete"]) == (0, "", True, True)
+    assert (doc["unallocated"], doc["excluded_sessions"]) == ([], 2)
+    assert AGY_HIDDEN not in out
+
+
+@pytest.mark.parametrize("totals", [False, True])
+@pytest.mark.parametrize("fault", ["index", "row", "journal", "folder"])
+def test_unreadable_antigravity_metadata_makes_day_incomplete(tmp_path, capsys, fault, totals):
+    root = _antigravity_store(tmp_path)
+    index = root / "conversation_summaries.db"
+    if fault == "folder":
+        (root / "conversations").rename(tmp_path / "moved")
+        (root / "conversations").symlink_to(tmp_path / "moved")
+    elif fault == "row":
+        with sqlite3.connect(index) as db:
+            db.execute(
+                "CREATE TABLE conversation_summaries"
+                "(conversation_id TEXT, parent_conversation_id TEXT)"
+            )
+            db.execute("INSERT INTO conversation_summaries VALUES (x'ff', ?)", (AGY_HIDDEN,))
+        db.close()
+    else:
+        index.write_bytes(b"not a database" * 100 if fault == "index" else b"")
+        if fault == "journal":
+            index.with_name(index.name + "-journal").write_bytes(b"pending")
+    world.exclude(tmp_path, sessions=[("claude", CLAUDE_HIDDEN)])
+    args = ["--source", "antigravity", "exclusive", str(root), *DAY_ARGS]
+    code, doc, _out, _err = _daily(capsys, *args, *(["--totals"] if totals else []))
+    assert (code, doc["complete"], doc["day_complete"]) == (1, False, False)
+    assert doc["coverage"][0]["day_complete"] is False
+
+
+def test_one_unreadable_antigravity_conversation_database_is_a_single_gap(tmp_path, capsys):
+    root = _antigravity_store(tmp_path)
+    (root / "conversations" / f"{AGY_OPEN}.db").write_bytes(b"not a database" * 100)
+    world.exclude(tmp_path, sessions=[("claude", CLAUDE_HIDDEN)])
+    code, doc, _out, _err = _daily(
+        capsys, "--source", "antigravity", "exclusive", str(root), *DAY_ARGS
+    )
+    assert (code, doc["complete"], doc["day_complete"], doc["undated_gaps"]) == (1, False, True, 1)
+    assert [r["session_id"] for r in doc["unallocated"]] == [AGY_HIDDEN]
