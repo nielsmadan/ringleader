@@ -52,6 +52,10 @@ cross-cutting constraints were adopted, and `reference/` records what the agents
 actually do. `doc --update` keeps `features/` and `tech/` in sync with code; `reference/` is
 re-verified when a dependency moves, not when we change.
 
+## Open work
+
+Open work is tracked as tasks in the Cadet project `ringleader`, not in this tree.
+
 ## A note on state
 
 Nothing under `docs/` describes machine-local state. `registry.json`, `archive/`, `harvests/`,

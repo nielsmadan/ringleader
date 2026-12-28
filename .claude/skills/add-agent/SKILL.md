@@ -7,9 +7,10 @@ description: Add support for another coding agent CLI to ringleader — verify h
 
 Ringleader edits and deletes the agent's real session state from outside, so every
 capability rests on facts observed on this machine, not on the agent's docs. The droid
-addition is the worked precedent: read `docs/plans/2026-09-22-droid-support.md` and its
-`-ledger.md` before starting. Its review overturned two rulings and one "verified" fact, and
-those corrections are the lessons this skill encodes.
+addition is the worked precedent: read `ringleader/sources/droid.py`, the droid gotchas in
+`docs/tech/sources.md` and the Droid section of `docs/reference/agent-session-management.md`
+before starting. Its review overturned two rulings and one "verified" fact, and those
+corrections are the lessons this skill encodes.
 
 `references/integration-points.md` lists every file and symbol to touch, by tier.
 
@@ -105,7 +106,7 @@ malformed-file case.
 ### Step 6: Verify the lifecycle end to end
 
 On a synthetic store under a temp `HOME` and `XDG_DATA_HOME` (never the real one), run each
-supported path and record the result in a table, as the droid ledger does:
+supported path and record the result in a table:
 
 | Step | Check |
 |---|---|

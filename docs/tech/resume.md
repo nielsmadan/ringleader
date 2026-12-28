@@ -56,8 +56,8 @@ length. From best to worst:
 
 Subsequence matching stops at the short identifying fields on purpose. Run over a several-hundred
 character summary, almost any three letters appear in order — on a real 1,935-session registry
-`gvw` matched 731 sessions — so blurbs match by substring only. This deliberately reverses the earlier rule of "subsequence over
-every field, permissive by design" in `docs/plans/2026-09-21-rl-resume-ledger.md`; do not restore it.
+`gvw` matched 731 sessions — so blurbs match by substring only.
+Do not extend subsequence matching to every field.
 
 The picker's ranking is deliberately not `rl session search`'s (`search.py`: name, id, blurb tiers,
 literal substring or glob). The picker is an interactive fuzzy filter that re-ranks on every
