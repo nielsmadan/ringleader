@@ -24,7 +24,7 @@ from . import default_registry
 QUIET_TIMEOUT = 3.0
 QUIET_INTERVAL = 0.25
 
-# Per the design's agent survey (docs/specs/2026-08-28-finish-session-design.md),
+# Per an agent survey of 2026-08-28,
 # Claude Code and Codex both put the id in a top-level "session_id" field, with a
 # near-identical flat schema. "sessionId" is accepted defensively alongside it but
 # is unverified against any real agent's payload. A nested "payload.session_id" is

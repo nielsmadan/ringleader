@@ -35,8 +35,8 @@ by camlock. 0009's other decision stands: `enrich` and `harvest` default to an i
   the compaction benchmark make against OpenRouter's public `GET /api/v1/models` endpoint,
   directly over httpx with a short timeout. It sends no key and carries no transcript text.
 - Tabled: camlock may later own authentication for every LLM provider ringleader talks to,
-  including the OpenRouter key behind `rl usage token`. That is recorded in
-  [the roadmap](../roadmap.md) and not decided here.
+  including the OpenRouter key behind `rl usage token`. That is not
+  decided here.
 
 See [tech/models.md](../tech/models.md) and [tech/compaction.md](../tech/compaction.md).
 

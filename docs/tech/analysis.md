@@ -212,7 +212,7 @@ does not empty the index.
 
 - **Whole file, always.** A transcript whose fingerprint changed is re-extracted from the start.
   A live session therefore costs one full read per run. The no-change run is cheap because
-  nothing else is read. There is no append-only path yet (see the roadmap).
+  nothing else is read. There is no append-only path.
 - **Claude.** The extractor builds the message graph and keeps the live branch. Calls and requests
   on abandoned branches stay in the index with `on_main_branch = 0`. Rewinds are recorded only on
   main threads, since subagent transcripts have none worth reporting.
@@ -424,7 +424,7 @@ one corpus, not guarantees.
   rollup queries and, for `rl usage`, the Codex replay detection.
 
 See [Rollup and replay-cache performance](#rollup-and-replay-cache-performance) for the numbers
-before and after, and the roadmap for parallel extraction.
+before and after. Extraction runs in one process.
 
 ## Calibration
 

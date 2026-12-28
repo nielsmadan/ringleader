@@ -6,7 +6,7 @@
 problem: every agent exposes a resume verb, so the work is resolving the id and the directory and
 then `exec`ing. Continuing it in a *different* agent is not.
 
-The approved design under `docs/specs/2026-08-29-session-portability-design.md` answers that with
+The approved session portability design of 2026-08-29 answers that with
 a portability layer: one versioned canonical conversation model, a `ConversationReader` and
 `ConversationWriter` per agent, a compact transform, staged round-trip validation, and a
 transaction journal. The target then genuinely continues the conversation in its own native
