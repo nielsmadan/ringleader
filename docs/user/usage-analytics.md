@@ -29,7 +29,12 @@ through `codex login` and prints the account's allowance; use `--device-auth` or
 `--no-device-auth`, defaulting to `--device-auth` over SSH, or `rl usage account sign-in <id>`
 later to finish or renew a login), or a Factory, OpenCode Go or OpenRouter key, which
 rl prompts for and keeps in the macOS Keychain. `rl usage account remove <id>` deletes an added
-account and its key, or hides a detected one (`unhide` brings it back). Read one account with
+account and its key, or hides a detected one (`unhide` brings it back). Once a subscription report
+has been saved for `FACTORY_API_KEY` or `OPENCODE_API_KEY`, that detected account stays visible in
+`rl usage account list`, `rl usage limits`, `rl usage subscription --account=<id> --cached` and the
+inbox even in processes without the variable, and can still be hidden or unhidden with `remove` and
+`unhide`; online fetches (`rl usage subscription --account=<id>` or `--refresh`, and `r` in the
+inbox) still report `missing_key` when the variable is unset. Read one account with
 `rl usage subscription --account=<id>` or `rl usage token --account=<id>`.
 
 ### Every account at once
@@ -52,7 +57,12 @@ Each account's figures are the ones `rl usage subscription --account=<id> --cach
   `usage.antigravity_auth agent`.
 - Codex and key accounts show the last report fetched for that account. Fetch one with
   `rl usage subscription --account=<id> --refresh`, or press `r` in the inbox. A figure saved by
-  `rl usage subscription` without `--account` does not appear here for Codex.
+  `rl usage subscription` without `--account` does not appear here for Codex. For an environment
+  subscription account (`FACTORY_API_KEY`, `OPENCODE_API_KEY`), setting the variable shows only
+  figures fetched with that key; without the variable, `rl usage limits` shows the newest saved
+  successful report for the account (whichever key fetched it), with its age and staleness, while
+  an account that was never fetched stays absent. Hide it with `rl usage account remove <id>` when
+  you no longer want it shown.
 - Your default Codex login also needs `rl config set usage.codex_auth agent`, and on-demand
   Antigravity fetches need `rl config set usage.antigravity_auth agent`.
 

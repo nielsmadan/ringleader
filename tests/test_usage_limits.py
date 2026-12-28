@@ -5,7 +5,7 @@ import signal
 import stat
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -721,3 +721,407 @@ def test_healthy_capture_limits_json_matches_main_contract(capsys, monkeypatch):
             "origin": "detected",
         },
     }
+
+
+_ENV_PROVIDERS = [
+    (
+        "opencode-go",
+        "OPENCODE_API_KEY",
+        "OpenCode Go (environment)",
+        "https://opencode.ai/inference/go/v1/usage",
+        {
+            "usage": {
+                "rolling": {"status": "ok", "percent": 30, "resetsAt": "2026-12-28T15:00:00.000Z"},
+                "weekly": {"status": "ok", "percent": 65, "resetsAt": "2026-12-30T00:00:00.000Z"},
+            }
+        },
+        [("rolling", 30.0), ("weekly", 65.0)],
+    ),
+    (
+        "droid",
+        "FACTORY_API_KEY",
+        "Droid (Factory) (environment)",
+        "https://api.factory.ai/api/billing/limits",
+        {
+            "usesTokenRateLimitsBilling": True,
+            "limits": {
+                "standard": {
+                    "fiveHour": {"usedPercent": 24, "secondsRemaining": 3600},
+                    "weekly": {"usedPercent": 50, "secondsRemaining": 86400},
+                    "monthly": {"usedPercent": 10, "secondsRemaining": 604800},
+                }
+            },
+            "extraUsageBalanceCents": 0,
+            "extraUsageAllowed": False,
+        },
+        [
+            ("standard:fiveHour", 24.0),
+            ("standard:weekly", 50.0),
+            ("standard:monthly", 10.0),
+        ],
+    ),
+]
+
+_FETCH_PROCESS = """
+import json, sys
+from datetime import datetime
+from ringleader.cli import main
+from ringleader.usage import remote_cache, remote_http
+from ringleader.usage.remote_types import HttpReply
+
+provider_url, body_json, account_id, now_iso = sys.argv[1:5]
+now = datetime.fromisoformat(now_iso)
+remote_cache.utc_now = lambda: now
+
+def _fake_get(url, headers, *, deadline):
+    assert url == provider_url, f"unexpected url {url!r}"
+    return HttpReply(200, {}, body_json.encode())
+
+remote_http.get = _fake_get
+sys.exit(main(["usage", "subscription", "--account=" + account_id, "--refresh", "--json"]))
+"""
+
+_LIMITS_PROCESS = """
+import sys
+from datetime import datetime
+from ringleader.cli import main
+from ringleader.usage import remote_cache
+
+now = datetime.fromisoformat(sys.argv[1])
+remote_cache.utc_now = lambda: now
+sys.exit(main(["usage", "limits", *sys.argv[2:]]))
+"""
+
+
+def _subprocess_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (
+            "FACTORY_API_KEY",
+            "OPENCODE_API_KEY",
+            "OPENROUTER_API_KEY",
+            "OPENROUTER_MANAGEMENT_KEY",
+        )
+    }
+    env["HOME"] = str(tmp_path / "home")
+    env["XDG_DATA_HOME"] = str(tmp_path / "data")
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    if extra:
+        env.update(extra)
+    return env
+
+
+@pytest.mark.parametrize("case", _ENV_PROVIDERS, ids=["opencode-go", "droid"])
+def test_environment_account_saved_in_one_process_shows_in_another_without_key(tmp_path, case):
+    provider, env_var, label, url, body, expected_windows = case
+    account_id = detected_id(provider, "environment")
+    fetched_at = NOW - timedelta(minutes=5)
+
+    fetch = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-c",
+            _FETCH_PROCESS,
+            url,
+            json.dumps(body),
+            account_id,
+            fetched_at.isoformat(),
+        ],
+        env=_subprocess_env(tmp_path, {env_var: "fake-key-process-one"}),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    fetched_doc = json.loads(fetch.stdout)
+    assert fetched_doc["results"][0]["status"] == "ok"
+
+    limits_json = subprocess.run(
+        [sys.executable, "-P", "-c", _LIMITS_PROCESS, NOW.isoformat(), "--json"],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    document = json.loads(limits_json.stdout)
+    assert (document["version"], document["kind"], document["diagnostic"]) == (
+        1,
+        "usage_limits",
+        None,
+    )
+    assert len(document["results"]) == 1
+    result = document["results"][0]
+    assert result["account"] == {
+        "id": account_id,
+        "label": label,
+        "provider": provider,
+        "origin": "detected",
+    }
+    assert (result["status"], result["cached"], result["stale"], result["fetched_at"]) == (
+        "ok",
+        True,
+        True,
+        fetched_at.isoformat(),
+    )
+    assert [(w["key"], w["used_percent"]) for w in result["data"]["windows"]] == expected_windows
+
+    limits_text = subprocess.run(
+        [sys.executable, "-P", "-c", _LIMITS_PROCESS, NOW.isoformat()],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert f"{label}  ({provider}, {account_id})" in limits_text.stdout
+    assert f"last fetched at {fetched_at.isoformat()} (cached) (stale)" in limits_text.stdout
+    assert f"{int(expected_windows[0][1])}% used" in limits_text.stdout
+
+
+def _save_env_subscription(
+    provider: str,
+    env_var: str,
+    key_value: str,
+    *,
+    percent: float,
+    fetched: datetime,
+) -> str:
+    account_id = detected_id(provider, "environment")
+    window = QuotaWindow("rolling", "Rolling", percent, 300, RESET.isoformat())
+    result = ProviderResult(
+        provider,
+        "subscription",
+        None,
+        "ok",
+        fetched.isoformat(),
+        False,
+        False,
+        SubscriptionData("Go" if provider == "opencode-go" else None, None, (window,)),
+        None,
+    )
+    cache_key = CacheKey(
+        provider,
+        "subscription",
+        accounts.environment_fingerprint(env_var, key_value),
+        account=account_id,
+    )
+    RemoteCache(version=2, clock=lambda: NOW).save(cache_key, result, now=fetched)
+    return account_id
+
+
+def test_environment_account_never_fetched_or_only_failed_stays_absent(capsys, monkeypatch):
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    monkeypatch.delenv("FACTORY_API_KEY", raising=False)
+    assert _limits(capsys)["results"] == []
+
+    account_id = detected_id("opencode-go", "environment")
+    failed = ProviderResult(
+        "opencode-go",
+        "subscription",
+        None,
+        "error",
+        None,
+        False,
+        False,
+        None,
+        remote_cache.CacheError("cache_read").diagnostic,
+    )
+    cache_key = CacheKey(
+        "opencode-go",
+        "subscription",
+        accounts.environment_fingerprint("OPENCODE_API_KEY", "fake-key"),
+        account=account_id,
+    )
+    RemoteCache(version=2, clock=lambda: NOW).save(
+        cache_key, failed, now=NOW - timedelta(seconds=10)
+    )
+    assert _limits(capsys)["results"] == []
+    _, out, _ = _run(capsys, "account", "list", "--json")
+    assert json.loads(out)["accounts"] == []
+
+
+def test_environment_account_remove_and_unhide_without_variable(capsys, monkeypatch):
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    account_id = _save_env_subscription(
+        "opencode-go",
+        "OPENCODE_API_KEY",
+        "fake-oc-1",
+        percent=45.0,
+        fetched=NOW - timedelta(seconds=20),
+    )
+
+    _, out, _ = _run(capsys, "account", "list", "--json")
+    listed = json.loads(out)["accounts"]
+    assert [(a["id"], a["label"], a["hidden"]) for a in listed] == [
+        (account_id, "OpenCode Go (environment)", False)
+    ]
+
+    code, out, _ = _run(capsys, "account", "remove", account_id, "--json")
+    assert (code, json.loads(out)["status"], json.loads(out)["account"]["hidden"]) == (
+        0,
+        "ok",
+        True,
+    )
+    assert _limits(capsys)["results"] == []
+    _, out, _ = _run(capsys, "account", "list", "--json")
+    assert json.loads(out)["accounts"] == []
+    _, out, _ = _run(capsys, "account", "list", "--all", "--json")
+    assert [(a["id"], a["hidden"]) for a in json.loads(out)["accounts"]] == [(account_id, True)]
+
+    monkeypatch.setenv("OPENCODE_API_KEY", "fake-oc-1")
+    assert _limits(capsys)["results"] == []
+    monkeypatch.delenv("OPENCODE_API_KEY")
+
+    code, out, _ = _run(capsys, "account", "unhide", account_id, "--json")
+    assert (code, json.loads(out)["status"], json.loads(out)["account"]["hidden"]) == (
+        0,
+        "ok",
+        False,
+    )
+    results = _limits(capsys)["results"]
+    assert [(r["account"]["id"], r["status"], r["stale"]) for r in results] == [
+        (account_id, "ok", False)
+    ]
+
+
+def test_environment_account_two_keys_newest_without_var_and_current_only_with_var(
+    capsys, monkeypatch
+):
+    account_id = _save_env_subscription(
+        "opencode-go",
+        "OPENCODE_API_KEY",
+        "key-old",
+        percent=20.0,
+        fetched=NOW - timedelta(minutes=10),
+    )
+    _save_env_subscription(
+        "opencode-go",
+        "OPENCODE_API_KEY",
+        "key-new",
+        percent=80.0,
+        fetched=NOW - timedelta(seconds=20),
+    )
+
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    [without_var] = _limits(capsys)["results"]
+    assert (without_var["account"]["id"], without_var["status"], without_var["stale"]) == (
+        account_id,
+        "ok",
+        False,
+    )
+    assert without_var["data"]["windows"][0]["used_percent"] == 80.0
+
+    monkeypatch.setenv("OPENCODE_API_KEY", "key-old")
+    [with_old] = _limits(capsys)["results"]
+    assert (with_old["status"], with_old["stale"]) == ("ok", True)
+    assert with_old["data"]["windows"][0]["used_percent"] == 20.0
+
+    monkeypatch.setenv("OPENCODE_API_KEY", "key-unfetched")
+    [with_unfetched] = _limits(capsys)["results"]
+    assert (with_unfetched["status"], with_unfetched["diagnostic"]["code"]) == (
+        "uncached",
+        "cache_miss",
+    )
+
+
+def test_environment_account_subscription_and_inbox_without_variable(capsys, monkeypatch):
+    monkeypatch.delenv("FACTORY_API_KEY", raising=False)
+    account_id = _save_env_subscription(
+        "droid", "FACTORY_API_KEY", "fake-fk-1", percent=55.0, fetched=NOW - timedelta(seconds=30)
+    )
+
+    _, out, _ = _run(capsys, "subscription", "--json", f"--account={account_id}", "--cached")
+    [cached] = json.loads(out)["results"]
+    assert (cached["status"], cached["cached"], cached["stale"]) == ("ok", True, False)
+    assert cached["data"]["windows"][0]["used_percent"] == 55.0
+
+    for extra in ((), ("--refresh",)):
+        _, out, _ = _run(capsys, "subscription", "--json", f"--account={account_id}", *extra)
+        [missing] = json.loads(out)["results"]
+        assert (missing["status"], missing["diagnostic"]["code"]) == (
+            "not_configured",
+            "missing_key",
+        )
+
+    code, out, _ = _run(capsys, "subscription", "--cached", "--_inbox", "--_accounts")
+    assert code == 0
+    [inbox_cached] = json.loads(out)
+    assert (inbox_cached["result"]["account"]["id"], inbox_cached["result"]["status"]) == (
+        account_id,
+        "ok",
+    )
+
+    code, out, _ = _run(capsys, "subscription", "--refresh", "--_inbox", "--_accounts")
+    assert code == 0
+    [inbox_refresh] = json.loads(out)
+    assert (
+        inbox_refresh["result"]["status"],
+        inbox_refresh["result"]["diagnostic"]["code"],
+    ) == (
+        "not_configured",
+        "missing_key",
+    )
+
+
+@pytest.mark.parametrize("mode", ["corrupt", "unreadable"])
+def test_unreadable_cache_does_not_break_other_accounts_when_env_unset(capsys, monkeypatch, mode):
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    _claude_capture()
+    write_capture()
+    _save_env_subscription(
+        "opencode-go",
+        "OPENCODE_API_KEY",
+        "fake-oc",
+        percent=10.0,
+        fetched=NOW - timedelta(seconds=10),
+    )
+    cache_path = state_dir() / "usage" / "remote-v2.json"
+    if mode == "corrupt":
+        cache_path.write_text("{corrupt")
+    else:
+        cache_path.chmod(0)
+    try:
+        results = _limits(capsys)["results"]
+        code, out, err = _run(capsys, "account", "list", "--json")
+    finally:
+        if mode == "unreadable":
+            cache_path.chmod(0o600)
+
+    assert [(r["provider"], r["status"]) for r in results] == [
+        ("claude", "ok"),
+        ("antigravity", "ok"),
+    ]
+    assert (code, err) == (0, "")
+    assert [a["provider"] for a in json.loads(out)["accounts"]] == ["claude", "antigravity"]
+
+
+def test_openrouter_environment_account_stays_absent_without_variable(capsys, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_MANAGEMENT_KEY", raising=False)
+    account_id = detected_id("openrouter", "environment")
+    key_result = ProviderResult(
+        "openrouter",
+        "key",
+        None,
+        "ok",
+        (NOW - timedelta(seconds=20)).isoformat(),
+        False,
+        False,
+        None,
+        None,
+    )
+    cache_key = CacheKey(
+        "openrouter",
+        "key",
+        accounts.environment_fingerprint("OPENROUTER_API_KEY", "sk-or-fake"),
+        account=account_id,
+    )
+    RemoteCache(version=2, clock=lambda: NOW).save(
+        cache_key, key_result, now=NOW - timedelta(seconds=20)
+    )
+    _, out, _ = _run(capsys, "account", "list", "--json")
+    assert json.loads(out)["accounts"] == []

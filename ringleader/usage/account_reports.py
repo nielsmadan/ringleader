@@ -484,7 +484,9 @@ def _keyed(run: _Run, item: _Fetch) -> ProviderResult:
         _known_fingerprint(account, item.field, run.context.environment),
     )
     if run.mode is ReportMode.CACHED:
-        if query.fingerprint is None:
+        if query.fingerprint is None and not (
+            account.credential == "environment" and account.scope == "subscription"
+        ):
             return _missing(run, item)
         return _cached(run, query)
     try:

@@ -795,7 +795,7 @@ Detection:
 | Claude Code (`claude_profile`) | anything is at `claude-limits.json` under the state dir |
 | Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
 | Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir, `~/.gemini/antigravity-cli` exists, or `usage.homes` configures an Antigravity home |
-| `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank |
+| `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank; for `droid` and `opencode-go`, also when the variable is unset if `usage/remote-v2.json` already holds a saved successful subscription report for that account |
 
 ### `usage_accounts`
 
@@ -908,7 +908,7 @@ identity. A subscription account yields one result; an OpenRouter account yields
 | `claude_profile` | The status-line capture: `status: "ok"`, `cached: true`, `fetched_at` = capture time, `stale` once the capture is over 600 s old. Windows keep their values; a `resets_at` in the past marks an elapsed window. No capture file: `not_configured`, `no_capture`. `--refresh` reads the capture too; nothing is fetched. |
 | `antigravity_capture` | Combines the [Antigravity capture](#antigravity-status-line-capture) and saved `agy usage --json` snapshots (newer timestamp wins; its age decides `stale`). Reading the capture needs no opt-in; on-demand `agy` fetch requires `usage.antigravity_auth agent`. Configured `usage.homes` Antigravity accounts have no capture and report their own `HOME` only. |
 | `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. A folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex. The detected default home needs `usage.codex_auth agent`, else `not_configured`, `opt_in_required`. |
-| `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`. |
+| `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`, except that in `--cached` mode (and `usage limits`) an `environment` subscription account without its variable returns the newest saved successful report for that account regardless of which key fetched it. |
 | droid, opencode-go | One `subscription` result: Factory's Standard and Droid Core windows (keys `standard:fiveHour` … `core:monthly`), or OpenCode Go's `rolling`, `weekly` and `monthly` meters (plan `Go`). A monthly window has `duration_minutes: null`. |
 
 Modes: `--cached` reads the saved report only (`uncached`, `cache_miss` when there is none) and
@@ -950,7 +950,8 @@ Result diagnostic codes (closed list):
 
 Account reports are cached in `usage/remote-v2.json`, keyed by account id and credential
 fingerprint (plus report, days and dates). `--cached --account=ID` reads that account's entry for
-the current key fingerprint (key accounts) or its newest entry (Codex). The commands without
+the current key fingerprint (key accounts with a key) or its newest saved successful entry (Codex,
+and environment subscription accounts whose variable is unset). The commands without
 `--account` keep `usage/remote-v1.json`; the files are separate, so an older rl never rewrites
 the new one.
 
