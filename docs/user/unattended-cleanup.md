@@ -232,5 +232,6 @@ version of `rl` that already removed excluded rows without recording an unfinish
 `rl data exclusions --forget` once to vacuum and truncate the WAL of every analysis index file.
 When a slimetrail search index exists, `--forget` runs `slimetrail forget` with the expanded
 exclusion list (requiring slimetrail 0.5.0 or newer).
+This can take several minutes on an index of a few gigabytes. Let it finish: a stopped run starts over.
 This does not delete a saved harvest or a handoff export (remove its file), and does not reach the
 summaries `rl analyze` generated for issues that span sessions.

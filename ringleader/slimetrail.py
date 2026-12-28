@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -30,7 +32,9 @@ from .presence import Runner, RunResult
 
 PROTOCOL = 1
 TIMEOUT_SECONDS = 300
-FORGET_TIMEOUT_SECONDS = 120
+FORGET_BASE_SECONDS = 600
+FORGET_SECONDS_PER_GB = 300
+FORGET_UNSIZED_SECONDS = 3600
 VERSION_TIMEOUT_SECONDS = 10
 MIN_EXCLUSIONS_VERSION = (0, 5, 0)
 _MIN_EXCLUSIONS_LABEL = ".".join(map(str, MIN_EXCLUSIONS_VERSION))
@@ -917,6 +921,14 @@ def start_index(
         raise SlimetrailUnavailable(f"slimetrail index exited with status {code}")
 
 
+def forget_timeout(size: int | None) -> int:
+    """Seconds a scrub may take. It rewrites the index, and a killed one starts over, so the
+    limit only ends a hung process."""
+    if size is None:
+        return FORGET_UNSIZED_SECONDS
+    return FORGET_BASE_SECONDS + math.ceil(size / 1e9 * FORGET_SECONDS_PER_GB)
+
+
 def forget(
     *,
     binary: Path | None = None,
@@ -933,8 +945,19 @@ def forget(
     argv = forget_argv(prepared.binary, exclude_file=prepared.exclude_file)
     try:
         result = _run_command(
-            "forget", prepared.binary, argv, timeout=FORGET_TIMEOUT_SECONDS, runner=runner
+            "forget",
+            prepared.binary,
+            argv,
+            timeout=forget_timeout(index_bytes(index_dir())),
+            runner=runner,
         )
+    except SlimetrailTimeout as e:
+        if prepared.ephemeral:
+            raise
+        raise SlimetrailTimeout(
+            f"{e}; running it again starts over, so finish it without a time limit: "
+            f"{shlex.join(argv)}"
+        ) from e
     finally:
         if prepared.ephemeral:
             with contextlib.suppress(OSError):

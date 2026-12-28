@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shlex
 import signal
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from ringleader import bundled, slimetrail
+from ringleader import bundled, exclusions, paths, slimetrail
 from ringleader.presence import RunResult
 from ringleader.slimetrail import (
     SearchRequest,
@@ -1343,7 +1344,16 @@ def test_forget_and_cli_exclusions_forget_cover_success_failure_and_unrecognized
             return RunResult(0, "slimetrail 0.5.0\n")
         raise subprocess.TimeoutExpired(argv, 120)
 
-    with pytest.raises(slimetrail.SlimetrailTimeout, match="timed out"):
+    with pytest.raises(slimetrail.SlimetrailTimeout, match="timed out") as timed_out:
+        slimetrail.forget(binary=Path(BINARY), runner=timeout_runner)
+    direct = slimetrail.forget_argv(BINARY, exclude_file=paths.slimetrail_exclusions_path())
+    assert str(timed_out.value).endswith(shlex.join(direct))
+    assert paths.slimetrail_exclusions_path().is_file()
+
+    with (
+        exclusions.consulting(tmp_path / "other-registry.json"),
+        pytest.raises(slimetrail.SlimetrailTimeout, match=r"timed out after \d+s$"),
+    ):
         slimetrail.forget(binary=Path(BINARY), runner=timeout_runner)
 
     def oserr_runner(argv):
@@ -1367,8 +1377,10 @@ def test_forget_and_cli_exclusions_forget_cover_success_failure_and_unrecognized
         'echo \'{"version":1,"incomplete":false,"diagnostics":[],"data":{"removed":1,"indexes_removed":0,"unmatched":["codex:secret-1"],"unrecognized_files":[]}}\'\n',
     )
     monkeypatch.setenv("PATH", str(ok_stub.parent))
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
     code, out, err = rl(capsys, "data", "exclusions", "--forget")
     assert code == 0
+    assert "stopping it starts over" in err
     assert f"scrubbed search index: {idx_dir} (1 session removed)" in out
     assert "no analysis index to scrub" not in out
     assert "secret-1" not in out and "secret-1" not in err
@@ -1441,3 +1453,28 @@ def test_doctor_works_with_0_5_0_and_warns_on_older_binary_with_exclusions(tmp_p
     assert still_ok[0]["state"] == "ok"
     still_warn = _rows(tmp_path, runner=lambda argv: RunResult(0, "slimetrail 0.4.0\n"))
     assert still_warn[0]["state"] == "warn"
+
+
+def test_forget_limit_grows_with_the_index(tmp_path, monkeypatch):
+    _set_exclusions(tmp_path, sessions=["codex:secret-1"])
+    limits: list[float] = []
+
+    def runner_for(timeout):
+        def run(argv):
+            if argv[1] == "--version":
+                return RunResult(0, "slimetrail 0.5.0\n")
+            limits.append(timeout)
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        return run
+
+    monkeypatch.setattr(slimetrail.presence, "subprocess_runner", runner_for)
+    for size in (0, 4_400_000_000, 40_000_000_000, None):
+        sizes = {slimetrail.index_dir(): size}
+        monkeypatch.setattr(slimetrail, "index_bytes", sizes.__getitem__)
+        with pytest.raises(slimetrail.SlimetrailTimeout):
+            slimetrail.forget(binary=Path(BINARY))
+    small, observed, large, unsized = limits
+    assert small < observed < large
+    # 4.4 GB took 134 s with the rows already deleted
+    assert min(observed, unsized) > 5 * 134

@@ -296,6 +296,8 @@ builds its argv from the request, parses only its CLI JSON protocol 1 (envelope 
   both `slimetrail.parse_search()` and `contentsearch.join()` drop any hit whose ancestor chain or
   registry record is covered by `exclusions.current()` as a second line of defence.
   `rl data exclusions --forget` runs `slimetrail forget` when the search index directory exists.
+  Its time limit grows with the index (`forget_timeout()`), because a killed scrub starts over; the
+  timeout error names the direct command, which reads the list file left in the state directory.
 - **Killing a search:** `KillableRunner` is the runner a caller can stop from another thread.
   `kill()` SIGKILLs the command it is running and every later command returns at once with
   `-SIGKILL`, so a kill that lands before the spawn still stops it. `killed` lets the caller
