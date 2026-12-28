@@ -6,6 +6,36 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.10.0 - 2026-12-28
+
+### Features
+
+- Report day completeness and subagent parents in rl usage daily (#65)
+- Pass exclusion lists to slimetrail 0.5.0 in content search and forget (#66)
+- Add --totals and root_session_id to rl usage daily (#67)
+- Report search index as not checked in rl data exclusions (#68)
+- Add list-price cost and cost_partial to rl usage daily --totals (#70)
+- Add rl session locate command (#71)
+- Count Claude workflow agents and growing sessions in daily usage (#82)
+- Show saved environment account limits without the key (#83)
+- Add --refresh and --older-than to rl usage limits (#86)
+
+### Fixes
+
+- Ignore carry-over usage row in Codex forks (#64)
+- Date Claude statusline captures by request time and guard against stale overwrites (#72)
+- Report codex verification failures (#73)
+- Write Codex target multi_agent_version on converted sessions (#69)
+- Recover unrecorded archived sessions on scan and unarchive (#75)
+- Report invalid usage roots (#74)
+- Mark dropped usage files incomplete (#76)
+- Count Claude answers by their last usable row (#77)
+- Preserve companions after interrupted session moves (#78)
+- Manage Codex rollouts as one session (#79)
+- Count pathless exclusions in daily usage (#80)
+- Keep Codex conversations that a fork still needs (#81)
+- Update hooklinesinker to 1.9.0
+
 ## 0.9.0 - 2026-12-26
 
 ### Features
