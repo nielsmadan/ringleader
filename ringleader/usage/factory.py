@@ -20,8 +20,12 @@ _POOLS = (("standard", "Standard"), ("core", "Droid Core"))
 _WINDOWS = (("fiveHour", "5-hour", 300), ("weekly", "Weekly", 10080), ("monthly", "Monthly", None))
 
 
-def fetch(key: str, *, transport: JsonGet, clock: Callable[[], datetime]) -> bytes:
-    return get_json(LIMITS_URL, key, name="Factory", transport=transport, clock=clock)
+def fetch(
+    key: str, *, transport: JsonGet, clock: Callable[[], datetime], deadline: float | None = None
+) -> bytes:
+    return get_json(
+        LIMITS_URL, key, name="Factory", transport=transport, clock=clock, deadline=deadline
+    )
 
 
 def _reset(raw: dict[str, object], now: datetime) -> str | None:

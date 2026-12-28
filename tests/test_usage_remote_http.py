@@ -131,7 +131,7 @@ def test_http_rejects_unsafe_headers_before_connection(headers):
 def test_parent_passes_secret_in_private_frame_not_argv(monkeypatch):
     observed = {}
 
-    def fake_worker(argv, request, *, deadline):
+    def fake_worker(argv, request, *, deadline, cancel=None):
         observed.update(argv=argv, request=request, deadline=deadline)
         encoded = json.dumps({"status": 200, "headers": {}, "body": "e30="}).encode()
         return struct.pack("!I", len(encoded)) + encoded

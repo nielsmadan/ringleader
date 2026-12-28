@@ -516,6 +516,16 @@ Antigravity entries get their own account ids without sharing the default captur
 report code as `--account=ID --cached` for each subscription account. One account's failure is
 caught there and becomes that account's error result.
 
+`account_refresh.refresh_limits()` is `rl usage limits --refresh`: it runs an offline pre-check
+per visible subscription account (leaving Claude as `not_fetchable`/`capture_only`, leaving fresh
+accounts untouched without opening the keychain or starting a process, honoring backoff, and
+marking missing opt-in/login/key as `not_fetchable`), then fetches due accounts concurrently in a
+thread pool under one shared monotonic deadline (`--timeout`, default `60s`). The deadline and a
+shared cancellation event propagate into `codex_subscription`, `antigravity_subscription`,
+`remote_http`, `KeychainStore` and `RemoteCache._lock`; the main thread handles `SIGINT`/`SIGTERM`
+to cancel all workers and reap every child process before exiting, and cache writes are serialized
+so parallel saves lose no result.
+
 `--cached` uses the fingerprint stored in the list (or derived from the environment value), so
 an offline read never touches the Keychain. When an environment subscription account's variable is
 unset, `--cached` (including `rl usage limits` and the inbox's initial load) queries

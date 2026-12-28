@@ -162,7 +162,7 @@ rl config connect                   # choose the OpenRouter connection compactio
 rl usage [--breakdown] [--by X]     # token usage across claude/codex/devin/droid/opencode/pi
 rl usage local windows             # captured subscription windows from disk
 rl usage subscription [--cached]   # Claude and Codex quota windows
-rl usage limits [--json]           # every subscription account's saved usage, offline
+rl usage limits [--refresh [--older-than 9m] [--timeout 60s]] [--json] # every subscription account's usage (offline unless --refresh)
 rl usage token [--cached]          # OpenRouter key spend, activity, and credits
 rl analyze [<selector>] [--by X]    # where sessions went wrong and where tokens went, from a SQLite index
 rl analyze session <id>             # one session in detail

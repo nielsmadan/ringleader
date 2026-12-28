@@ -6,6 +6,7 @@ import re
 import selectors
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -63,7 +64,13 @@ class CodexUsageError(Exception):
         super().__init__(self.diagnostic.message)
 
 
-def _version_probe(executable: str, deadline: float, environment: Mapping[str, str]) -> None:
+def _version_probe(
+    executable: str,
+    deadline: float,
+    environment: Mapping[str, str],
+    *,
+    cancel: threading.Event | None = None,
+) -> None:
     try:
         output = remote_http.run_worker(
             [executable, "--version"],
@@ -71,6 +78,7 @@ def _version_probe(executable: str, deadline: float, environment: Mapping[str, s
             deadline=deadline,
             max_output=1024,
             environment=environment,
+            cancel=cancel,
         )
     except remote_http.RemoteHttpError as exc:
         code = "codex_timeout" if exc.code == "http_timeout" else "unsupported_version"
@@ -96,13 +104,19 @@ def _rpc_error(value: object) -> CodexUsageError:
 
 class _Stdio:
     def __init__(
-        self, child: subprocess.Popen[bytes], selector: selectors.BaseSelector, deadline: float
+        self,
+        child: subprocess.Popen[bytes],
+        selector: selectors.BaseSelector,
+        deadline: float,
+        *,
+        cancel: threading.Event | None = None,
     ) -> None:
         assert child.stdin is not None and child.stdout is not None and child.stderr is not None
         self._input = child.stdin
         self._output_fd = child.stdout.fileno()
         self._selector = selector
         self._deadline = deadline
+        self._cancel = cancel
         self._buffer = bytearray()
         self._stdout_bytes = self._stderr_bytes = self._messages = 0
         for pipe in (child.stdin, child.stdout, child.stderr):
@@ -111,6 +125,8 @@ class _Stdio:
             selector.register(pipe, selectors.EVENT_READ)
 
     def _remaining(self) -> float:
+        if self._cancel is not None and self._cancel.is_set():
+            raise CodexUsageError("codex_timeout")
         remaining = self._deadline - time.monotonic()
         if remaining <= 0:
             raise CodexUsageError("codex_timeout")
@@ -148,7 +164,8 @@ class _Stdio:
                 line = bytes(self._buffer[:end])
                 del self._buffer[: end + 1]
                 return line
-            for selected, _ in self._selector.select(remaining):
+            wait = min(remaining, 0.05) if self._cancel is not None else remaining
+            for selected, _ in self._selector.select(wait):
                 self._receive(selected.fd)
 
     def reply(self, expected_id: int) -> dict[str, object]:
@@ -187,15 +204,21 @@ def _stop(child: subprocess.Popen[bytes]) -> None:
             pipe.close()
 
 
-def _query(executable: str, deadline: float, environment: Mapping[str, str]) -> dict[str, object]:
-    if deadline <= time.monotonic():
+def _query(
+    executable: str,
+    deadline: float,
+    environment: Mapping[str, str],
+    *,
+    cancel: threading.Event | None = None,
+) -> dict[str, object]:
+    if (cancel is not None and cancel.is_set()) or deadline <= time.monotonic():
         raise CodexUsageError("codex_timeout")
     argv = [executable, "app-server", "--listen", "stdio://", "-c", "analytics.enabled=false"]
     with (
         remote_http.piped_child(argv, _stop, environment=environment) as child,
         selectors.DefaultSelector() as selector,
     ):
-        stdio = _Stdio(child, selector, deadline)
+        stdio = _Stdio(child, selector, deadline, cancel=cancel)
         stdio.send(
             {
                 "id": 1,
@@ -227,8 +250,15 @@ def _query(executable: str, deadline: float, environment: Mapping[str, str]) -> 
         return stdio.reply(2)
 
 
-def read_rate_limits(home: str | None = None) -> dict[str, object]:
-    deadline = time.monotonic() + CODEX_SECONDS
+def read_rate_limits(
+    home: str | None = None,
+    *,
+    deadline: float | None = None,
+    cancel: threading.Event | None = None,
+) -> dict[str, object]:
+    effective = time.monotonic() + CODEX_SECONDS
+    if deadline is not None:
+        effective = min(effective, deadline)
     executable = shutil.which("codex")
     if executable is None:
         raise CodexUsageError("not_configured")
@@ -238,8 +268,8 @@ def read_rate_limits(home: str | None = None) -> dict[str, object]:
     if home is not None:
         environment["CODEX_HOME"] = home
     try:
-        _version_probe(executable, deadline, environment)
-        return _query(executable, deadline, environment)
+        _version_probe(executable, effective, environment, cancel=cancel)
+        return _query(executable, effective, environment, cancel=cancel)
     except (ValueError, TypeError, RecursionError):
         raise CodexUsageError("codex_protocol") from None
     except OSError:

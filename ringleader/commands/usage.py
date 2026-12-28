@@ -588,16 +588,66 @@ def _cmd_subscription(argv: list[str], prog: str) -> int:
 
 
 def _cmd_limits(argv: list[str], prog: str) -> int:
+    from ..usage.account_refresh import (  # noqa: PLC0415
+        DEFAULT_REFRESH_TIMEOUT,
+        parse_age_duration,
+        refresh_limits,
+    )
     from ..usage.account_reports import saved_limits  # noqa: PLC0415
     from ..usage.remote_cache import utc_now  # noqa: PLC0415
     from ..usage.remote_render import limits_text  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(
         prog=f"{prog} limits",
-        description="Saved subscription usage of every account. Reads only saved data.",
+        description=(
+            "Saved subscription usage of every account. Offline by default; "
+            "pass --refresh to fetch due accounts."
+        ),
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="fetch visible subscription accounts and save updated figures",
+    )
+    parser.add_argument(
+        "--older-than",
+        metavar="DURATION",
+        help="with --refresh, fetch only accounts whose saved figure is older than DURATION (e.g. 9m, 1h)",
+    )
+    parser.add_argument(
+        "--timeout",
+        metavar="DURATION",
+        help=f"with --refresh, overall deadline for all fetches (default {int(DEFAULT_REFRESH_TIMEOUT)}s)",
+    )
     args = parser.parse_args(argv)
+    if args.older_than is not None and not args.refresh:
+        parser.error("--older-than requires --refresh")
+    if args.timeout is not None and not args.refresh:
+        parser.error("--timeout requires --refresh")
+    older_than: float | None = None
+    if args.older_than is not None:
+        try:
+            older_than = parse_age_duration(args.older_than, allow_zero=True)
+        except ValueError as exc:
+            parser.error(str(exc))
+    timeout = DEFAULT_REFRESH_TIMEOUT
+    if args.timeout is not None:
+        try:
+            timeout = parse_age_duration(args.timeout, allow_zero=False)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.refresh:
+        refreshed = refresh_limits(clock=utc_now, older_than=older_than, timeout=timeout)
+        exit_code = 1 if refreshed.has_failures else 0
+        if args.json:
+            print(refreshed.to_json())
+            return exit_code
+        if refreshed.diagnostic is not None:
+            print(refreshed.diagnostic.message, file=sys.stderr)
+            return exit_code
+        print(limits_text(refreshed.results, utc_now()))
+        return exit_code
     document = saved_limits(clock=utc_now)
     if args.json:
         print(document.to_json())

@@ -322,12 +322,12 @@ def test_codex_query_uses_budget_remaining_after_version_probe(monkeypatch):
     monkeypatch.setattr(codex, "time", SimpleNamespace(monotonic=lambda: current))
     monkeypatch.setattr(codex.shutil, "which", lambda _: "fixture-codex")
 
-    def probe(executable, deadline, environment):
+    def probe(executable, deadline, environment, *, cancel=None):
         nonlocal current
         starts.append((executable, deadline - current))
         current += codex.CODEX_SECONDS / 2
 
-    def query(executable, deadline, environment):
+    def query(executable, deadline, environment, *, cancel=None):
         starts.append((executable, deadline - current))
         return CODEX_BODY
 

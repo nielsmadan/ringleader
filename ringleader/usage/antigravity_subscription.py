@@ -140,9 +140,13 @@ def _drain_pipe(pipe_fd: int, buf: bytearray, *, limit: int) -> bool:
 
 
 def _run_agy(
-    executable: str, *, deadline: float, environment: Mapping[str, str]
+    executable: str,
+    *,
+    deadline: float,
+    environment: Mapping[str, str],
+    cancel: threading.Event | None = None,
 ) -> tuple[int, bytes, bytes]:
-    if deadline <= time.monotonic():
+    if (cancel is not None and cancel.is_set()) or deadline <= time.monotonic():
         raise AntigravityUsageError("antigravity_timeout")
     argv = [executable, "usage", "--json"]
     with (
@@ -157,6 +161,8 @@ def _run_agy(
             os.set_blocking(pipe.fileno(), False)
             selector.register(pipe, selectors.EVENT_READ)
         while selector.get_map():
+            if cancel is not None and cancel.is_set():
+                raise AntigravityUsageError("antigravity_timeout")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AntigravityUsageError("antigravity_timeout")
@@ -173,14 +179,18 @@ def _run_agy(
                     _drain_pipe(key.fd, buf, limit=limit)
                     selector.unregister(key.fileobj)
                 break
-        if child.poll() is None:
+        while child.poll() is None:
+            if cancel is not None and cancel.is_set():
+                raise AntigravityUsageError("antigravity_timeout")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AntigravityUsageError("antigravity_timeout")
             try:
-                returncode = child.wait(timeout=remaining)
+                returncode = child.wait(timeout=min(remaining, 0.05))
+                break
             except subprocess.TimeoutExpired:
-                raise AntigravityUsageError("antigravity_timeout") from None
+                if deadline <= time.monotonic():
+                    raise AntigravityUsageError("antigravity_timeout") from None
         else:
             returncode = child.returncode
         return returncode, bytes(stdout), bytes(stderr)
@@ -195,8 +205,15 @@ def _classify_failure(stdout: bytes, stderr: bytes) -> AntigravityUsageError:
     return AntigravityUsageError("antigravity_error")
 
 
-def read_usage(home: str | None = None) -> dict[str, object]:
-    deadline = time.monotonic() + AGY_SECONDS
+def read_usage(
+    home: str | None = None,
+    *,
+    deadline: float | None = None,
+    cancel: threading.Event | None = None,
+) -> dict[str, object]:
+    effective = time.monotonic() + AGY_SECONDS
+    if deadline is not None:
+        effective = min(effective, deadline)
     executable = shutil.which("agy")
     if executable is None:
         raise AntigravityUsageError("not_configured")
@@ -207,7 +224,7 @@ def read_usage(home: str | None = None) -> dict[str, object]:
         environment["HOME"] = home
     try:
         returncode, stdout, stderr = _run_agy(
-            executable, deadline=deadline, environment=environment
+            executable, deadline=effective, environment=environment, cancel=cancel
         )
     except OSError:
         raise AntigravityUsageError("antigravity_error") from None

@@ -173,10 +173,11 @@ def run_worker(
     deadline: float,
     max_output: int = MAX_FRAME + 4,
     environment: Mapping[str, str] | None = None,
+    cancel: threading.Event | None = None,
 ) -> bytes:
     if len(request) > MAX_INPUT + 4:
         raise RemoteHttpError("http_protocol")
-    if deadline <= time.monotonic():
+    if (cancel is not None and cancel.is_set()) or deadline <= time.monotonic():
         raise RemoteHttpError("http_timeout")
     if environment is None:
         environment = {
@@ -184,7 +185,7 @@ def run_worker(
         }
     try:
         with piped_child(argv, _stop_worker, environment=environment) as child:
-            return _exchange(child, request, deadline, max_output)
+            return _exchange(child, request, deadline, max_output, cancel=cancel)
     except OSError as exc:
         raise RemoteHttpError from exc
 
@@ -196,8 +197,30 @@ def _write_input(pipe: IO[bytes], request: bytes, written: int) -> int:
         raise RemoteHttpError("http_protocol") from None
 
 
+def _wait_child(
+    child: subprocess.Popen[bytes], deadline: float, cancel: threading.Event | None
+) -> int:
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise RemoteHttpError("http_timeout")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RemoteHttpError("http_timeout")
+        wait_for = min(remaining, 0.05) if cancel is not None else remaining
+        try:
+            return child.wait(timeout=wait_for)
+        except subprocess.TimeoutExpired as exc:
+            if cancel is None or cancel.is_set() or deadline <= time.monotonic():
+                raise RemoteHttpError("http_timeout") from exc
+
+
 def _exchange(
-    child: subprocess.Popen[bytes], request: bytes, deadline: float, max_output: int
+    child: subprocess.Popen[bytes],
+    request: bytes,
+    deadline: float,
+    max_output: int,
+    *,
+    cancel: threading.Event | None = None,
 ) -> bytes:
     assert child.stdin is not None and child.stdout is not None and child.stderr is not None
     output = bytearray()
@@ -212,11 +235,14 @@ def _exchange(
             selector.register(pipe, events)
         while selector.get_map():
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if (cancel is not None and cancel.is_set()) or remaining <= 0:
                 raise RemoteHttpError("http_timeout")
-            ready = selector.select(remaining)
+            wait_for = min(remaining, 0.05) if cancel is not None else remaining
+            ready = selector.select(wait_for)
             if not ready:
-                raise RemoteHttpError("http_timeout")
+                if cancel is None or cancel.is_set() or deadline <= time.monotonic():
+                    raise RemoteHttpError("http_timeout")
+                continue
             for key, _ in ready:
                 selected = key.fileobj
                 if selected is child.stdin:
@@ -237,19 +263,18 @@ def _exchange(
                     stderr_bytes += len(chunk)
                     if stderr_bytes > MAX_STDERR:
                         raise RemoteHttpError("http_protocol")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RemoteHttpError("http_timeout")
-        try:
-            code = child.wait(timeout=remaining)
-        except subprocess.TimeoutExpired as exc:
-            raise RemoteHttpError("http_timeout") from exc
-        if code != 0:
+        if _wait_child(child, deadline, cancel) != 0:
             raise RemoteHttpError
     return bytes(output)
 
 
-def get(url: str, headers: Mapping[str, str], *, deadline: float) -> HttpReply:
+def get(
+    url: str,
+    headers: Mapping[str, str],
+    *,
+    deadline: float,
+    cancel: threading.Event | None = None,
+) -> HttpReply:
     validate_endpoint(url)
     payload = json.dumps(
         {"url": url, "headers": validate_headers(headers)}, allow_nan=False
@@ -259,6 +284,7 @@ def get(url: str, headers: Mapping[str, str], *, deadline: float) -> HttpReply:
         [sys.executable, "-I", "-m", "ringleader.usage.remote_http_worker"],
         request,
         deadline=min(deadline, time.monotonic() + HTTP_SECONDS),
+        cancel=cancel,
     )
     try:
         if (

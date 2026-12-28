@@ -19,8 +19,12 @@ USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
 _METERS = (("rolling", "5-hour", 300), ("weekly", "Weekly", 10080), ("monthly", "Monthly", None))
 
 
-def fetch(key: str, *, transport: JsonGet, clock: Callable[[], datetime]) -> bytes:
-    return get_json(USAGE_URL, key, name="OpenCode Go", transport=transport, clock=clock)
+def fetch(
+    key: str, *, transport: JsonGet, clock: Callable[[], datetime], deadline: float | None = None
+) -> bytes:
+    return get_json(
+        USAGE_URL, key, name="OpenCode Go", transport=transport, clock=clock, deadline=deadline
+    )
 
 
 def parse(body: bytes, *, secrets: Sequence[str] = ()) -> SubscriptionData:

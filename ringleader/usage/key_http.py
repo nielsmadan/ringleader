@@ -17,14 +17,23 @@ class KeyHttpError(Exception):
 
 
 def get_json(
-    url: str, key: str, *, name: str, transport: JsonGet, clock: Callable[[], datetime]
+    url: str,
+    key: str,
+    *,
+    name: str,
+    transport: JsonGet,
+    clock: Callable[[], datetime],
+    deadline: float | None = None,
 ) -> bytes:
     """One bearer-key GET; any failure becomes a fixed diagnostic that never carries the key."""
+    effective = time.monotonic() + remote_http.HTTP_SECONDS
+    if deadline is not None:
+        effective = min(effective, deadline)
     try:
         reply = transport(
             url,
             {"Authorization": f"Bearer {key}", "Accept": "application/json"},
-            deadline=time.monotonic() + remote_http.HTTP_SECONDS,
+            deadline=effective,
         )
     except remote_http.RemoteHttpError as exc:
         raise KeyHttpError(Diagnostic(exc.code, str(exc))) from None
