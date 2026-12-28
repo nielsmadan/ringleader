@@ -170,6 +170,12 @@ def cmd_exclusions(argv: list[str]) -> int:
         if code != 0:
             return code
         return 1 if emitted and emitted[0].get("failedIndexes") else 0
+    if args.forget and sys.stderr.isatty():
+        print(
+            "scrubbing the indexes; on a large search index this can take several minutes, "
+            "and stopping it starts over",
+            file=sys.stderr,
+        )
     doc = work()
     _print_exclusions_report(doc, forget=args.forget)
     return 1 if doc.get("failedIndexes") else 0
