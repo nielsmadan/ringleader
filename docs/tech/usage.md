@@ -465,7 +465,10 @@ An added account is a key account (keys in the credential store) or a Codex prof
 `usage/codex-homes/<id>`. Detected accounts are computed on every call and never stored: the
 default Claude Code profile when anything is at `claude-limits.json`, the default Codex home when it holds
 `auth.json`, Antigravity when anything is at its capture path, and one account per provider whose key
-variable is set in rl's environment. A capture that is not a readable regular file therefore stays
+variable is set in rl's environment — or, for environment subscription providers (`droid`, `opencode-go`)
+whose variable is unset, when `usage/remote-v2.json` already holds a saved successful subscription report
+for that account (an unreadable cache is ignored during detection so other accounts remain intact). A
+capture that is not a readable regular file therefore stays
 listed, and its report is `capture_invalid`. Only hidden detected ids are stored. Detected ids hash what was detected, so they are stable without a
 write.
 
@@ -514,7 +517,11 @@ report code as `--account=ID --cached` for each subscription account. One accoun
 caught there and becomes that account's error result.
 
 `--cached` uses the fingerprint stored in the list (or derived from the environment value), so
-an offline read never touches the Keychain.
+an offline read never touches the Keychain. When an environment subscription account's variable is
+unset, `--cached` (including `rl usage limits` and the inbox's initial load) queries
+`RemoteCache.latest_for` without a fingerprint so the newest saved successful report is returned
+regardless of which key fetched it; default and `--refresh` calls still return `missing_key`, and
+`rl usage account list`, `remove` and `unhide` work without the variable.
 
 `RemoteCache(version=2)` stores these in `usage/remote-v2.json`: the same entry format with an
 `account` field in each key, a `latest_for(AccountQuery)` lookup and `purge_account()`, which

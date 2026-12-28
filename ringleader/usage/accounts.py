@@ -404,6 +404,27 @@ def _added(entry: Mapping[str, object], context: Context) -> Account:
     )
 
 
+def _saved_environment_subscription_providers(context: Context) -> frozenset[Provider]:
+    from . import remote_cache  # noqa: PLC0415
+
+    cache = remote_cache.RemoteCache(
+        context.store_path.parent / "remote-v2.json",
+        clock=remote_cache.utc_now,
+        version=2,
+    )
+    try:
+        saved = cache.saved_subscription_accounts()
+    except (remote_cache.CacheError, OSError):
+        return frozenset()
+    return frozenset(
+        provider
+        for provider, setup in SETUPS.items()
+        if setup.credential == "token"
+        and setup.scope == "subscription"
+        and (provider, detected_id(provider, "environment")) in saved
+    )
+
+
 def detect(context: Context) -> list[Account]:
     found: list[Account] = []
     if os.path.lexists(context.capture_path):
@@ -457,13 +478,16 @@ def detect(context: Context) -> list[Account]:
                 capture=None,
             )
         )
+    saved_env: frozenset[Provider] | None = None
     for provider, setup in SETUPS.items():
+        if setup.credential != "token":
+            continue
         present = {
             secret.name: secret.variable
             for secret in setup.fields
             if context.environment.get(secret.variable, "").strip()
         }
-        if setup.credential == "token" and present:
+        if present:
             found.append(
                 Account(
                     id=detected_id(provider, "environment"),
@@ -475,6 +499,20 @@ def detect(context: Context) -> list[Account]:
                     environment=present,
                 )
             )
+            continue
+        if setup.scope == "subscription":
+            if saved_env is None:
+                saved_env = _saved_environment_subscription_providers(context)
+            if provider in saved_env:
+                found.append(
+                    Account(
+                        id=detected_id(provider, "environment"),
+                        label=f"{setup.display_name} (environment)",
+                        provider=provider,
+                        origin="detected",
+                        credential="environment",
+                    )
+                )
     return found
 
 

@@ -449,6 +449,17 @@ class RemoteCache:
         newest = max(matches, key=lambda entry: str(object_dict(entry["success"])["fetched_at"]))
         return self._snapshot(newest, now=now, cache_seconds=cache_seconds)
 
+    def saved_subscription_accounts(self) -> frozenset[tuple[Provider, str]]:
+        """(provider, account_id) pairs that have a saved successful subscription report."""
+        entries = object_dict(self._read()["entries"])
+        return frozenset(
+            (cast(Provider, fields["provider"]), account)
+            for value in entries.values()
+            if (entry := object_dict(value))["success"] is not None
+            and (fields := object_dict(entry["key"]))["scope"] == "subscription"
+            and isinstance((account := fields.get("account")), str)
+        )
+
     def purge_account(self, account: str, fingerprints: Sequence[str] = ()) -> None:
         """Drop an account's entries and the backoffs of every credential it used."""
         with _lock(self.path.with_suffix(".lock")):
