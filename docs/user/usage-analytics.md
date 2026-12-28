@@ -122,7 +122,7 @@ files named after another ID) without opening them, counts everything else, and 
 distinct sessions were left out in `excluded_sessions` (overall and per source in `coverage`).
 Subagents of any excluded session (from the exclusion list or `--exclude-id`, including parents
 inside an excluded folder) are also skipped via their recorded `parent` or `root_session` — and,
-where no root is recorded (Pi always, Codex sometimes), by following parent links through the other
+where no root is recorded (Pi always, Codex and Antigravity sometimes), by following parent links through the other
 facts in the same read (stopping safely on cycles). Where a chain cannot be followed because an
 intermediate session is absent or emitted no usage facts in the read and no root is recorded, the
 fact is kept; likewise, an opened subagent or misnamed file that emits zero facts and only
@@ -140,8 +140,13 @@ without a path. An Antigravity conversation counts once even when Slugline repor
 database and its transcript. With `--totals`, the count includes skipped subagents from every
 source of the same harness.
 
-Because Slugline matches only file names and paths, a Codex child thread, a Pi subagent, and a fork
-made in the agent need their own entries on the list if Slugline should not open their files at all.
+With a list in use, Antigravity usage also depends on the agent's own conversation databases, which
+name each conversation's parent. A conversation whose parents cannot be checked is left out and
+reported as a gap. If the shared index is damaged, cannot be read or changes during the read, any or
+all Antigravity conversations can be missing and `day_complete` is `false`; read the day again later.
+
+Except for Antigravity, Slugline matches only file names and paths, so a Codex child thread, a Pi
+subagent, and a fork made in the agent need their own entries on the list if Slugline should not open their files at all.
 Likewise, if a listed session's rows live in a file named after another ID (and not recorded in
 Ringleader's registry), Slugline still opens that file; `rl usage daily` drops those facts from the
 output, counts the session once in `excluded_sessions`, and warns on stderr (without naming the ID or
@@ -212,8 +217,8 @@ or records stay in `undated_gaps` without turning `day_complete` false, so a con
 both. Missing usage
 figures written by an agent (`missing_usage`) are not reading gaps and leave `day_complete` true;
 they are counted in `day_missing_usage` (for the asked day) and `undated_missing_usage` (when
-undated). Each fact also carries `parent_session_id` (the direct parent for Codex and Pi, the top
-session for Claude, and `null` for Antigravity, forks, resumes, and top-level sessions) and
+undated). Each fact also carries `parent_session_id` (the direct parent for Codex, Pi and
+Antigravity, the top session for Claude, and `null` for forks, resumes, and top-level sessions) and
 `root_session_id` (the top-level session of a subagent, or `null` for top-level sessions, forks,
 resumes, or a broken/cyclic parent chain whose top session cannot be confirmed).
 

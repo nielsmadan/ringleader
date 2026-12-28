@@ -1200,3 +1200,23 @@ def test_other_harness_exclusion_does_not_hide_missing_file(tmp_path):
         excluded=(Exclusions(sessions=(("codex", path.stem),)), frozenset()),
     )
     assert (coverage.day_complete, coverage.undated_gaps) == (False, 1)
+
+
+@pytest.mark.parametrize("relative", ["run-1/agent-a1.jsonl", "step.jsonl"])
+def test_missing_workflow_file_makes_day_incomplete(tmp_path, relative):
+    from zoneinfo import ZoneInfo
+
+    from ringleader.exclusions import Exclusions
+
+    root = tmp_path.resolve() / "claude"
+    session = root / "project" / "11111111-1111-4111-8111-111111111111"
+    path = session / "subagents/workflows" / relative
+    coverage = daily_cli._classify_diagnostics(
+        UsageSource(Agent.CLAUDE, root, UsageAdmission.EXCLUSIVE),
+        [UsageDiagnostic(UsageCode.SOURCE_UNAVAILABLE, path, None, None)],
+        complete=False,
+        day=date(2026, 7, 2),
+        zone=ZoneInfo("UTC"),
+        excluded=(Exclusions(), frozenset()),
+    )
+    assert (coverage.day_complete, coverage.undated_gaps) == (False, 1)

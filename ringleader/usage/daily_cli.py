@@ -243,6 +243,8 @@ def _source_index_for_fact(sources: Sequence[UsageSource], fact: NativeFact) -> 
 
 _SESSION_DEPTH = 2
 _CLAUDE_SUBAGENT_DEPTH = 4
+_CLAUDE_WORKFLOW_STEP_DEPTH = 5
+_CLAUDE_WORKFLOW_AGENT_DEPTH = 6
 _CODEX_LIVE_DEPTH = 5
 _CODEX_ARCHIVE_DEPTH = 2
 _PI_SUBAGENT_DEPTH = 3
@@ -281,6 +283,21 @@ def _excluded_session_key(source: UsageSource, path: Path) -> ExcludedKey:
     return (harness, "path", _norm_id(str(path)))
 
 
+def _is_claude_session_file(parts: tuple[str, ...]) -> bool:
+    name = parts[-1] if parts else ""
+    if not name.endswith(".jsonl"):
+        return False
+    if len(parts) == _SESSION_DEPTH:
+        return True
+    if len(parts) == _CLAUDE_SUBAGENT_DEPTH:
+        return parts[2] == "subagents" and name.startswith("agent-")
+    if parts[2:4] != ("subagents", "workflows"):
+        return False
+    return (len(parts) == _CLAUDE_WORKFLOW_STEP_DEPTH and name == "step.jsonl") or (
+        len(parts) == _CLAUDE_WORKFLOW_AGENT_DEPTH and name.startswith("agent-")
+    )
+
+
 def _is_session_file(source: UsageSource, path: Path) -> bool:
     try:
         rel = path.relative_to(source.root)
@@ -289,12 +306,7 @@ def _is_session_file(source: UsageSource, path: Path) -> bool:
     parts = rel.parts
     name = path.name
     if source.agent == Agent.CLAUDE:
-        return (len(parts) == _SESSION_DEPTH and name.endswith(".jsonl")) or (
-            len(parts) == _CLAUDE_SUBAGENT_DEPTH
-            and parts[2] == "subagents"
-            and name.startswith("agent-")
-            and name.endswith(".jsonl")
-        )
+        return _is_claude_session_file(parts)
     if source.agent == Agent.ANTIGRAVITY:
         return (
             len(parts) == _ANTIGRAVITY_LOG_DEPTH
@@ -418,7 +430,13 @@ def _store_roots(source: UsageSource) -> tuple[Path, ...]:
     if source.agent == Agent.CODEX:
         return (source.root, source.root / "sessions", source.root / "archived_sessions")
     if source.agent == Agent.ANTIGRAVITY:
-        return (source.root, source.root / "brain")
+        index = source.root / "conversation_summaries.db"
+        return (
+            source.root,
+            source.root / "brain",
+            source.root / "conversations",
+            *(index.with_name(index.name + suffix) for suffix in ("", "-wal", "-shm", "-journal")),
+        )
     return (source.root,)
 
 
