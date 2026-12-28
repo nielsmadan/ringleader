@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -182,19 +183,25 @@ def _has_newer_success(entries: Mapping[str, object], key: CacheKey, now: dateti
 
 
 @contextmanager
-def _lock(path: Path) -> Iterator[None]:
+def _lock(
+    path: Path, *, deadline: float | None = None, cancel: threading.Event | None = None
+) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         end = time.monotonic() + 1.0
+        if deadline is not None:
+            end = min(end, deadline)
         while True:
+            if cancel is not None and cancel.is_set():
+                raise CacheError("cache_busy") from None
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
                     raise CacheError("cache_busy") from None
-                time.sleep(min(0.01, max(0, end - time.monotonic())))
+                time.sleep(min(0.01, max(0.0, end - time.monotonic())))
         try:
             yield
         finally:
@@ -218,12 +225,16 @@ class RemoteCache:
         *,
         clock: Callable[[], datetime] = utc_now,
         version: int = 1,
+        lock_deadline: float | None = None,
+        cancel: threading.Event | None = None,
     ) -> None:
         if version not in (1, ACCOUNT_VERSION):
             raise ValueError(version)
         self.version = version
         self.path = path if path is not None else state_dir() / "usage" / f"remote-v{version}.json"
         self._clock = clock
+        self._lock_deadline = lock_deadline
+        self._cancel = cancel
 
     def _empty(self) -> dict[str, object]:
         return {"version": self.version, "entries": {}, "backoffs": {}}
@@ -520,7 +531,11 @@ class RemoteCache:
             safe_string(key.fingerprint, secrets=secrets)
             if backoff_key is not None:
                 safe_string(backoff_key.fingerprint, secrets=secrets)
-            with _lock(self.path.with_suffix(".lock")):
+            with _lock(
+                self.path.with_suffix(".lock"),
+                deadline=self._lock_deadline,
+                cancel=self._cancel,
+            ):
                 wall_now = self._clock()
                 _time(now.isoformat(), wall_now)
                 self._check_result(key, result, wall_now)

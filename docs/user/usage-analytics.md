@@ -42,11 +42,34 @@ inbox) still report `missing_key` when the variable is unset. Read one account w
 ```sh
 rl usage limits
 rl usage limits --json
+rl usage limits --refresh --older-than 9m
+rl usage limits --refresh --older-than 9m --timeout 60s --json
 ```
 
 One block for each subscription account: how much of each window is used and when it resets.
-It only reads saved data: it contacts no provider and opens no transcript, credential file or
-keychain.
+Without `--refresh`, it only reads saved data: it contacts no provider and opens no transcript,
+credential file or keychain.
+
+With `--refresh`, it fetches every visible subscription account that is due, saves what it
+fetched, and then prints all accounts:
+
+- `--older-than <duration>` (units `s`, `m`, `h`, `d`, `w`, for example `9m` or `1h`) fetches
+  only accounts whose saved figure is older than that age (or missing) and leaves fresh accounts
+  alone without opening the keychain or contacting their provider. Without `--older-than`,
+  `--refresh` fetches every fetchable account. `--older-than` requires `--refresh`.
+- `--timeout <duration>` sets the overall deadline for the whole refresh (default `60s`, requires
+  `--refresh`). Fetches run side by side; at the deadline, any running child process is ended and
+  reaped, results already fetched are kept, and unfinished accounts are reported as timed out.
+- Claude Code is never fetched here; its figure comes from the status-line capture.
+- Antigravity compares its status-line capture and its last fetch and uses the newer time to
+  decide whether it is due.
+- An account that fails keeps its last saved figure with its original fetch time and does not
+  stop the others. Provider retry times (backoff) are honored.
+- In `--refresh` mode, exit code `0` means no account failed (fresh and non-fetchable accounts
+  are not failures) and exit code `1` means at least one account failed or the account list/config
+  could not be read, in both text and `--json` output. `--json` adds a `refresh` array describing
+  what the call did for each account (`refreshed`, `fresh`, `failed`, or `not_fetchable`).
+
 Each account's figures are the ones `rl usage subscription --account=<id> --cached` shows:
 
 - Claude Code comes from its status-line capture. A capture over ten minutes old is marked

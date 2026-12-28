@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -60,6 +62,17 @@ INVALID_CONFIG = Diagnostic(
     "invalid_config", "Usage configuration is invalid. Check usage.cache_seconds and config.json."
 )
 REPORT_FAILED = Diagnostic("report_failed", "This account's saved usage could not be read.")
+REFRESH_TIMEOUT = Diagnostic("refresh_timeout", "Usage refresh exceeded its deadline.")
+
+
+@dataclass(frozen=True)
+class RefreshBudget:
+    deadline: float
+    cancel: threading.Event
+    save_lock: threading.Lock
+
+    def expired(self) -> bool:
+        return self.cancel.is_set() or self.deadline <= time.monotonic()
 
 
 @dataclass(frozen=True)
@@ -107,6 +120,7 @@ class _Run:
     transport: JsonGet
     context: Context
     store: Callable[[], SecretStore]
+    budget: RefreshBudget | None = None
 
 
 def _result(
@@ -249,10 +263,32 @@ def _newer_antigravity(
     return capture_result or snapshot
 
 
+def _serialized_save(
+    budget: RefreshBudget | None,
+    save_fn: Callable[[], Diagnostic | None],
+) -> Diagnostic | None:
+    if budget is None:
+        return save_fn()
+    if budget.cancel.is_set():
+        return CacheError("cache_busy").diagnostic
+    remaining = budget.deadline - time.monotonic()
+    if remaining <= 0 or not budget.save_lock.acquire(timeout=remaining):
+        return CacheError("cache_busy").diagnostic
+    try:
+        return save_fn()
+    finally:
+        budget.save_lock.release()
+
+
 def _antigravity_fetch(run: _Run, home: str, best: ProviderResult | None) -> ProviderResult:
     attempt_at = run.clock()
+    budget = run.budget
     try:
-        payload = antigravity_subscription.read_usage(home)
+        payload = antigravity_subscription.read_usage(
+            home,
+            deadline=None if budget is None else budget.deadline,
+            cancel=None if budget is None else budget.cancel,
+        )
         data = antigravity_subscription.parse_usage(payload)
     except antigravity_subscription.AntigravityUsageError as exc:
         diagnostic = exc.diagnostic
@@ -265,7 +301,7 @@ def _antigravity_fetch(run: _Run, home: str, best: ProviderResult | None) -> Pro
     result = _ok(run, "subscription", data, attempt_at)
     scope = fingerprint("antigravity", os.path.abspath(home))
     key = CacheKey("antigravity", "subscription", scope, account=run.account.id)
-    warning = run.cache.save(key, result, now=attempt_at)
+    warning = _serialized_save(budget, lambda: run.cache.save(key, result, now=attempt_at))
     return replace(result, diagnostic=warning)
 
 
@@ -335,6 +371,8 @@ def _antigravity(run: _Run) -> ProviderResult:
     home = run.account.home
     if home is None:
         return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
+    if run.budget is not None and run.budget.expired():
+        return _stale(_result(run, "subscription", "error", diagnostic=REFRESH_TIMEOUT), best)
     try:
         with accounts.home_lock(run.context, home):
             accounts.find_account(run.context, run.account.id)
@@ -389,9 +427,15 @@ def _codex(run: _Run) -> ProviderResult:
         and not snapshot.stale
     ):
         return _with_account(run, snapshot)
+    return _codex_locked(run, home, snapshot)
+
+
+def _codex_locked(run: _Run, home: str, snapshot: ProviderResult | None) -> ProviderResult:
+    if run.budget is not None and run.budget.expired():
+        return _stale(_result(run, "subscription", "error", diagnostic=REFRESH_TIMEOUT), snapshot)
     try:
         with accounts.home_lock(run.context, home):
-            accounts.find_account(run.context, account.id)
+            accounts.find_account(run.context, run.account.id)
             return _codex_fetch(run, home, snapshot)
     except AccountError as exc:
         if exc.code != "busy":
@@ -403,8 +447,13 @@ def _codex(run: _Run) -> ProviderResult:
 
 def _codex_fetch(run: _Run, home: str, snapshot: ProviderResult | None) -> ProviderResult:
     attempt_at = run.clock()
+    budget = run.budget
     try:
-        payload = codex_subscription.read_rate_limits(home)
+        payload = codex_subscription.read_rate_limits(
+            home,
+            deadline=None if budget is None else budget.deadline,
+            cancel=None if budget is None else budget.cancel,
+        )
         scope, data = codex_subscription.parse_usage(payload, profile=os.path.abspath(home))
     except codex_subscription.CodexUsageError as exc:
         diagnostic = exc.diagnostic
@@ -418,7 +467,7 @@ def _codex_fetch(run: _Run, home: str, snapshot: ProviderResult | None) -> Provi
         return _stale(_result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD), snapshot)
     result = _ok(run, "subscription", data, attempt_at)
     key = CacheKey("codex", "subscription", scope or "unknown", account=run.account.id)
-    warning = run.cache.save(key, result, now=attempt_at)
+    warning = _serialized_save(budget, lambda: run.cache.save(key, result, now=attempt_at))
     return replace(result, diagnostic=warning)
 
 
@@ -449,7 +498,13 @@ def _credential(run: _Run, name: str) -> _Credential | None:
         return _Credential(value, accounts.environment_fingerprint(variable, value))
     if name not in account.fields:
         return None
-    secret = run.store().get(account.id, name)
+    budget = run.budget
+    secret = run.store().get(
+        account.id,
+        name,
+        deadline=None if budget is None else budget.deadline,
+        cancel=None if budget is None else budget.cancel,
+    )
     if secret is None:
         raise SecretStoreError("credential_unreadable")
     return _Credential(secret, accounts.secret_fingerprint(account.id, name, secret))
@@ -474,6 +529,20 @@ def _missing(run: _Run, item: _Fetch) -> ProviderResult:
     )
 
 
+def _keyed_credential(run: _Run, item: _Fetch) -> _Credential | ProviderResult:
+    if run.budget is not None and run.budget.expired():
+        return _result(run, item.scope, "error", diagnostic=REFRESH_TIMEOUT)
+    try:
+        credential = _credential(run, item.field)
+    except SecretStoreError as exc:
+        if run.budget is not None and run.budget.expired():
+            return _result(run, item.scope, "error", diagnostic=REFRESH_TIMEOUT)
+        return _result(run, item.scope, "error", diagnostic=Diagnostic(exc.code, str(exc)))
+    if credential is None:
+        return _missing(run, item)
+    return credential
+
+
 def _keyed(run: _Run, item: _Fetch) -> ProviderResult:
     account = run.account
     query = AccountQuery(
@@ -489,12 +558,10 @@ def _keyed(run: _Run, item: _Fetch) -> ProviderResult:
         ):
             return _missing(run, item)
         return _cached(run, query)
-    try:
-        credential = _credential(run, item.field)
-    except SecretStoreError as exc:
-        return _result(run, item.scope, "error", diagnostic=Diagnostic(exc.code, str(exc)))
-    if credential is None:
-        return _missing(run, item)
+    resolved = _keyed_credential(run, item)
+    if isinstance(resolved, ProviderResult):
+        return resolved
+    credential = resolved
     observed = run.clock()
     since, until = item.period(observed)
     key = CacheKey(
@@ -554,13 +621,16 @@ def _keyed(run: _Run, item: _Fetch) -> ProviderResult:
         result = _result(run, item.scope, "error", diagnostic=exc.diagnostic)
     except InvalidPayload:
         result = _result(run, item.scope, "error", diagnostic=INVALID_PAYLOAD)
-    saved = run.cache.save(
-        key,
-        result,
-        now=attempt_at,
-        backoff_key=backoff,
-        retry_at=result.diagnostic.retry_at if result.diagnostic else None,
-        secrets=secrets,
+    saved = _serialized_save(
+        run.budget,
+        lambda: run.cache.save(
+            key,
+            result,
+            now=attempt_at,
+            backoff_key=backoff,
+            retry_at=result.diagnostic.retry_at if result.diagnostic else None,
+            secrets=secrets,
+        ),
     )
     if result.status == "error":
         return _stale(result, snapshot)
@@ -606,14 +676,21 @@ def _openrouter(run: _Run, request: Request) -> tuple[ProviderResult, ...]:
 
 def _subscription_key(run: _Run) -> ProviderResult:
     provider = run.account.provider
+    deadline = None if run.budget is None else run.budget.deadline
 
     def fetch(secret: str, attempt_at: datetime, _: tuple[str | None, str | None]) -> ReportData:
         try:
             if provider == "droid":
-                body = factory.fetch(secret, transport=run.transport, clock=run.clock)
+                body = factory.fetch(
+                    secret, transport=run.transport, clock=run.clock, deadline=deadline
+                )
                 return factory.parse(body, now=attempt_at, secrets=(secret,))
-            body = opencode_go.fetch(secret, transport=run.transport, clock=run.clock)
-            return opencode_go.parse(body, secrets=(secret,))
+            if provider == "opencode-go":
+                body = opencode_go.fetch(
+                    secret, transport=run.transport, clock=run.clock, deadline=deadline
+                )
+                return opencode_go.parse(body, secrets=(secret,))
+            raise InvalidPayload
         except KeyHttpError as exc:
             raise _ProviderError(exc.diagnostic) from None
 

@@ -966,16 +966,41 @@ the new one.
 ```
 
 Each result carries its `account`, and is the result `rl usage subscription --account=ID --cached`
-gives for it. Results come in account order. It is always offline and writes nothing: unlike
-`account list`, it leaves an interrupted `add` or `remove` for later. It opens only the account
-list, the config file, the status-line captures and `usage/remote-v2.json`, and starts no
-process. A figure saved by `rl usage subscription` without `--account` lives in
+gives for it. Results come in account order. Without `--refresh`, it is always offline and writes
+nothing: unlike `account list`, it leaves an interrupted `add` or `remove` for later. It opens
+only the account list, the config file, the status-line captures and `usage/remote-v2.json`, and
+starts no process. A figure saved by `rl usage subscription` without `--account` lives in
 `usage/remote-v1.json` and does not appear.
 
-A top-level `diagnostic` (`list_unreadable` or `invalid_config`) means `results` is `[]`. An
-account whose saved data cannot be read gives an `error` result and the others are still listed.
-When nothing more specific applies the diagnostic is `report_failed` and the result's
-`account.label` is its id.
+With `--refresh` (and optional `--older-than DURATION` and `--timeout DURATION`), the document
+keeps `"version": 1`, `"kind": "usage_limits"`, `"diagnostic"` and `"results"`, and adds a
+`"refresh"` array in account order with one entry per visible subscription account:
+
+```json
+{"account": {"id": "…", "label": "…", "provider": "…", "origin": "added" | "detected"},
+ "outcome": "refreshed" | "fresh" | "failed" | "not_fetchable",
+ "code": null | "…",
+ "message": null | "…",
+ "retry_at": null | "…"}
+```
+
+- `refreshed`: fetched and saved in this call (`code`, `message` and `retry_at` are `null`).
+- `fresh`: saved figure was not older than `--older-than`, so no keychain or provider was touched.
+- `failed`: fetch failed, timed out, hit backoff or could not be saved (`code` and `message` name
+  the cause; `retry_at` is set for rate limits and backoff). The account's `results` entry keeps
+  its previous saved figure and original `fetched_at` when one exists.
+- `not_fetchable`: cannot be fetched here (`capture_only` for Claude, `opt_in_required`,
+  `not_signed_in`, `missing_key`, or `not_configured`).
+
+In `--refresh` mode, exit code `0` means no account failed (`fresh` and `not_fetchable` are not
+failures) and exit code `1` means at least one account failed or a top-level `diagnostic` is set,
+in both text and `--json` modes. Plain `rl usage limits --json` omits `"refresh"` and stays
+unchanged.
+
+A top-level `diagnostic` (`list_unreadable` or `invalid_config`) means `results` is `[]` (and
+`refresh` is `[]` in `--refresh` mode). An account whose saved data cannot be read gives an
+`error` result and the others are still listed. When nothing more specific applies the diagnostic
+is `report_failed` and the result's `account.label` is its id.
 
 ### Antigravity status-line capture
 

@@ -89,7 +89,13 @@ def _no_native_usage_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_real_security_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(argv: Sequence[str], stdin: bytes) -> NoReturn:
+    def refuse(
+        argv: Sequence[str],
+        stdin: bytes,
+        *,
+        deadline: float | None = None,
+        cancel: object = None,
+    ) -> NoReturn:
         raise AssertionError("a test reached the real /usr/bin/security")
 
     monkeypatch.setattr("ringleader.usage.secret_store.run_security", refuse)
