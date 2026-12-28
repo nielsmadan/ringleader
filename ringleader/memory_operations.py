@@ -176,7 +176,8 @@ def _decode(data: dict[str, Any], operation_id: str, path: Path) -> Operation:
     try:
         ref = MemoryRef(**data["ref"])
         native = MemoryRef(**data["native"])
-        operation = Operation(**(data | {"ref": ref, "native": native}))
+        values: dict[str, Any] = data | {"ref": ref, "native": native}
+        operation = Operation(**values)
         _validate(operation, operation_id, path)
     except (KeyError, ValueError, TypeError) as exc:
         journal = _directory(operation_id) / "journal.json"

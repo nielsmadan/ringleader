@@ -438,7 +438,9 @@ def _show_recovery(parser: MemoryParser, path: Path) -> int:
     from ..memory_operations import recovery_listing  # noqa: PLC0415 -- recovery metadata only
 
     listing = recovery_listing(path, _now())
-    records = [dict(row, retry=row["operationId"] in listing.retry) for row in listing.rows]
+    records: list[dict[str, Any]] = [
+        dict(row, retry=row["operationId"] in listing.retry) for row in listing.rows
+    ]
     lines = [
         f"{row['operationId']}  {row['source']}  {row['name']}  {row['sourceState']}  "
         f"recovery {'until ' + row['recoveryExpiresAt'] if row['restorable'] else 'unavailable'}  "
