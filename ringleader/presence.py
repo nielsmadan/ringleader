@@ -257,6 +257,32 @@ def _record(raw: object) -> PresenceSession | None:
     )
 
 
+_DECLARED_MARKER = " (declared with install --executable"
+
+
+def _declared_active_from_report(payload: Mapping[str, Any]) -> Path | None:
+    """The path of hooklinesinker's `active_executable` doctor check when it reports a
+    usable declared executable, the path the helper's own commands and hooks use."""
+    if payload.get("protocol") != PROTOCOL:
+        return None
+    for check in payload.get("checks", []):
+        if (
+            not isinstance(check, dict)
+            or check.get("name") != "active_executable"
+            or not check.get("ok")
+        ):
+            continue
+        detail = str(check.get("detail", ""))
+        cut = detail.rfind(_DECLARED_MARKER)
+        if cut <= 0 or not detail.endswith(")"):
+            continue
+        raw = detail[:cut]
+        path = Path(raw)
+        if path.is_absolute() and "\x00" not in raw and ".." not in path.parts:
+            return path
+    return None
+
+
 def _envelope_problems(raw: object) -> tuple[str, ...]:
     out = []
     for problem in raw if isinstance(raw, list) else []:
@@ -322,6 +348,7 @@ class PresenceClient:
         self._system = system
         self._machine = machine
         self._vendor_dir = Path(vendor_dir) if vendor_dir is not None else None
+        self._declared: dict[Path, Path | None] = {}
 
     @property
     def executable(self) -> Path:
@@ -497,6 +524,15 @@ class PresenceClient:
             path = None
         return HookStatus(state, f"{state} at {raw_path}" if raw_path else state, path)
 
+    def _declared_active_executable(self, binary: Path) -> Path | None:
+        """The executable this hooklinesinker declares as its active one per its doctor
+        report; None when it declares none or the report cannot be read."""
+        if binary not in self._declared:
+            result = self._invoke(binary, ["doctor", "--json"])
+            payload = None if isinstance(result, str) else load_json_object(result.stdout)
+            self._declared[binary] = _declared_active_from_report(payload) if payload else None
+        return self._declared[binary]
+
     def _probe(self, binary: Path) -> BinaryInfo | None:
         result = self._invoke(binary, ["version", "--json"])
         if isinstance(result, str) or result.returncode != 0:
@@ -518,6 +554,16 @@ class PresenceClient:
             raise PresenceUnavailable(
                 f"{where} speaks protocol {info.protocol}; ringleader speaks protocol "
                 f"{PROTOCOL} — refusing to use it"
+            )
+        declared = self._declared_active_executable(self.executable)
+        if declared is not None:
+            return (
+                self.executable,
+                True,
+                (
+                    f"{self.binary.reason}; registering keeps the declared {declared}"
+                    " as the active executable"
+                ),
             )
         shared = active_binary_path()
         current = self._probe(shared) if shared.is_file() else None
@@ -588,14 +634,15 @@ class PresenceClient:
                 f"left alone: {detail}",
             )
         change = "adds" if status.state == "missing" else "rewrites"
+        declared = self._declared_active_executable(binary) if self.binary.external else None
+        runs = declared if declared is not None else active_binary_path()
         return HookPlan(
             agent,
             status.state,
             status.path,
             True,
             False,
-            f"`hooks install` {change} hooklinesinker's commands in {where} to run"
-            f" {active_binary_path()}",
+            f"`hooks install` {change} hooklinesinker's commands in {where} to run {runs}",
         )
 
     def plan_install(self, agents: Sequence[str], generated: GeneratedFiles) -> InstallPlan:

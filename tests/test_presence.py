@@ -1042,7 +1042,7 @@ def test_install_with_a_binary_on_path_leaves_its_existing_hooks_alone(tmp_path,
     assert outcome.ok is True
     assert outcome.binary == str(on_path)
     assert outcome.hooks[0].detail.startswith("left alone: its hooks name another hooklinesinker")
-    assert runner.commands() == ["version", "hooks status", "install"]
+    assert runner.commands() == ["version", "doctor", "hooks status", "install"]
 
 
 def test_install_with_a_binary_on_path_adds_hooks_an_agent_lacks(tmp_path, monkeypatch):
@@ -1167,6 +1167,107 @@ def test_the_plan_says_when_an_external_binary_becomes_the_shared_one(tmp_path, 
     plan = client.plan_install([], GeneratedFiles())
 
     assert plan.reason == (
+        f"found on PATH; registering copies it in as the shared {presence.active_binary_path()}"
+    )
+
+
+def declared_active(checks_path):
+    return ok(
+        {
+            "protocol": 1,
+            "version": "0.5.0",
+            "checks": [
+                {
+                    "name": "active_executable",
+                    "ok": True,
+                    "detail": f"{checks_path} (declared with install --executable)",
+                }
+            ],
+        }
+    )
+
+
+def test_a_declared_active_executable_promises_no_copy_in_the_plan(tmp_path, monkeypatch):
+    declared = tmp_path / "srv" / "hooklinesinker"
+    runner = FakeRunner(
+        results={
+            "version": ok({"protocol": 1, "version": "0.5.0"}),
+            "doctor": declared_active(declared),
+        }
+    )
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    reason = client.plan_install([], GeneratedFiles()).reason
+
+    assert reason == (
+        f"found on PATH; registering keeps the declared {declared} as the active executable"
+    )
+    assert "copies" not in reason
+
+
+def test_a_declared_active_executable_is_what_missing_hooks_run(tmp_path, monkeypatch):
+    declared = tmp_path / "srv" / "hooklinesinker"
+    runner = FakeRunner(
+        results={
+            "version": ok({"protocol": 1, "version": "0.5.0"}),
+            "doctor": declared_active(declared),
+            **hooks_to_install("claude"),
+        }
+    )
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    plan = client.plan_install(["claude"], GeneratedFiles())
+
+    assert plan.hooks[0].detail == (
+        f"`hooks install` adds hooklinesinker's commands in claude to run {declared}"
+    )
+
+
+def test_missing_hooks_name_the_shared_path_without_a_declaration(tmp_path, monkeypatch):
+    runner = FakeRunner(
+        results={
+            "version": ok({"protocol": 1, "version": "0.5.0"}),
+            **hooks_to_install("claude"),
+        }
+    )
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    plan = client.plan_install(["claude"], GeneratedFiles())
+
+    assert plan.hooks[0].detail == (
+        "`hooks install` adds hooklinesinker's commands in claude to run"
+        f" {presence.active_binary_path()}"
+    )
+
+
+def test_an_unusable_declaration_leaves_the_plan_as_without_one(tmp_path, monkeypatch):
+    declared = tmp_path / "srv" / "hooklinesinker"
+    runner = FakeRunner(
+        results={
+            "version": ok({"protocol": 1, "version": "0.5.0"}),
+            "doctor": ok(
+                {
+                    "protocol": 1,
+                    "version": "0.5.0",
+                    "checks": [
+                        {
+                            "name": "active_executable",
+                            "ok": False,
+                            "detail": (
+                                f"{declared} (declared with install --executable, but missing"
+                                " or not executable)"
+                            ),
+                        }
+                    ],
+                }
+            ),
+        }
+    )
+    client, _ = external_client(tmp_path, monkeypatch, runner)
+
+    reason = client.plan_install([], GeneratedFiles()).reason
+
+    assert reason == (
         f"found on PATH; registering copies it in as the shared {presence.active_binary_path()}"
     )
 
