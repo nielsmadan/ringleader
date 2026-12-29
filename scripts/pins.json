@@ -22,12 +22,12 @@
   },
   "slimetrail": {
     "repository": "nielsmadan/slimetrail",
-    "version": "0.5.0",
-    "commit": "c8d898973b031bc419d9d63c3b34aed88b142935",
+    "version": "0.6.0",
+    "commit": "4ba09fa267652b0b585e27f891dd15d202c36195",
     "assets": {
-      "slimetrail-macos-universal": "sha256:5dfe0f7c6a271b6b8bbbddf068cf4d1fdd4f0f1ef8345ab5cd27770a95ce0ad5",
-      "slimetrail-linux-aarch64": "sha256:770d6dd2ac63fa053b2377c4f2b93dd4a1020719e21cf2c3dbd7f45f817f0343",
-      "slimetrail-linux-x86_64": "sha256:419a790f1c750806a2bf8051b1c3a1bf6cf432fa7184d955ce333b9d2dbf9c35"
+      "slimetrail-macos-universal": "sha256:24dc91da41c011e5592cfb118bef1c4f8cd34d8ce8399b8454d6a491d1a06379",
+      "slimetrail-linux-aarch64": "sha256:887e38a21fcd7192958700964573aebe119cde643604e99dd634ecad9197106b",
+      "slimetrail-linux-x86_64": "sha256:95735d61f113c29ce15453647e2d9c7e8ded372be108161d3179242f1a7c500d"
     },
     "after_update": [
       [
