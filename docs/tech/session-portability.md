@@ -28,7 +28,8 @@ rl session fork-checkpoint \
   --source-agent pi --source-id "$native_uuid" --source-sha256 "$checkpoint_sha256" \
   --destination-home "$pi_agent_dir" --destination-cwd "$workspace" \
   --destination-provider "$provider" --destination-model "$model_id" \
-  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
+  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file" \
+  [--title "$title"]
 ```
 
 The fork carries a full working session: tool calls and results, images, custom messages,
@@ -95,7 +96,12 @@ How the fork treats rows that Pi itself treats specially:
 Success (exit 0) is one JSON object with `version: 1`, `status: "created"` or
 `"already_created"`, `operation_id`, `harness: "pi"`, `session_id`,
 `destination_home`, `cwd`, `native_path`, `destination_provider`, `destination_model`,
-`omitted_setup` and `hidden_context`. The new session's title is `Fork of <source UUID>`.
+`omitted_setup` and `hidden_context`. The new session's title is the `--title` value, or
+`Fork of <source UUID>` when omitted. `--title` must be a single line of printable characters
+(1 to 200 characters, no spaces at either end; pass `--title="$title"` when the value may
+begin with `-`); anything else refuses with `invalid_request` (exit 2) before opening any
+path or writing anything. The effective title is part of the operation's retry key, so
+repeating an operation ID with a different title refuses with `operation_conflict` (exit 1).
 
 - `omitted_setup` names what was left out: `reasoning`, `system_prompt`, `session_settings`
   (model and thinking level changes), `title`, `other_branches`, `failed_turns`,
@@ -157,7 +163,8 @@ rl session fork-checkpoint \
   --source-agent codex --source-id "$native_uuid" --source-sha256 "$checkpoint_sha256" \
   --destination-home "$codex_home" --destination-cwd "$workspace" \
   --destination-provider "$provider" --destination-model "$model_id" \
-  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
+  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file" \
+  [--title "$title"]
 ```
 
 **Codex must be verified again after every update.** The record binds the SHA-256 of the
@@ -254,7 +261,7 @@ the recorded one. Codex then compacts at the first turn, or its request fails.
 ### Codex result
 
 The fields are those of the Pi handoff with `harness: "codex"`. The new session's title is
-`Fork of <source UUID>`. It is a new thread: a rollout under `sessions/`, a name in
+the `--title` value, or `Fork of <source UUID>` when omitted. It is a new thread: a rollout under `sessions/`, a name in
 `session_index.jsonl`, and a `threads` row with the destination provider and model.
 
 - `omitted_setup` names what was left out: `reasoning`, `base_instructions`, `harness_context`,
@@ -335,7 +342,8 @@ rl session fork-checkpoint \
   --source-agent claude --source-id "$native_uuid" --source-sha256 "$checkpoint_sha256" \
   --destination-home "$claude_config_dir" --destination-cwd "$workspace" \
   --destination-provider anthropic --destination-model "$model_id" \
-  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file"
+  --operation-id "$operation_id" --operations "$journal_dir" --verified "$verification_file" \
+  [--title "$title"]
 ```
 
 **Claude must be verified again after every update.** The record binds the SHA-256 of the
@@ -364,7 +372,8 @@ prints why, and this command refuses.
 
 ### Result
 
-The fields are those of the Pi handoff with `harness: "claude-code"`. The new session's title is `Fork of <source UUID>`.
+The fields are those of the Pi handoff with `harness: "claude-code"`. The new session's title is
+the `--title` value, or `Fork of <source UUID>` when omitted.
 
 - `omitted_setup` names what was left out: `reasoning`, `system_prompt`, `request_records`,
   `generated_context` (reminders Claude writes again itself), `subagent_messages`,
@@ -400,7 +409,11 @@ Session content can hold anything a tool printed, so all checkpoint forks publis
 with their full copy in the journal as before.
 
 - `journal.json` and `receipt.json` hold IDs, digests, sizes, paths and kinds. They are
-  written before any content.
+  written before any content. A caller-supplied `--title` is hashed into the operation key in
+  `journal.json` and is not stored in plaintext in `journal.json` or `receipt.json`; it is kept
+  in the published session (and Codex's `session_index.jsonl` and `state_5.sqlite`), in
+  `<destination>/.ringleader-checkpoints/registry.json`, and in `artifacts.json` (and any
+  in-flight `.ringleader-<operation_id>-*.pending` file) only until publication is confirmed.
 - `artifacts.json` holds the converted session, never the raw source. It is deleted once
   the published file has been checked by inode, size and digest, and for Codex also its
   `threads` row. `created` is returned only after that.

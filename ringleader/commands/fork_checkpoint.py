@@ -38,6 +38,7 @@ def cmd_fork_checkpoint(argv: list[str]) -> int:
         "destination-model",
     ):
         parser.add_argument(f"--{flag}", required=True)
+    parser.add_argument("--title", default=None)
     try:
         request = CheckpointRequest(**vars(parser.parse_args(argv)))
     except CheckpointRefusal as exc:

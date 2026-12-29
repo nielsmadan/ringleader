@@ -831,6 +831,53 @@ def test_retry_accepts_a_new_sealed_copy_of_the_same_bytes(world: World, fork: C
     assert fork() == {**created, "status": "already_created"}
 
 
+def test_custom_title_is_written_and_bound_to_the_operation(
+    world: World, fork: Call, refuse: Call
+) -> None:
+    title = "Release prep — Pi"
+    created = fork(title=title)
+    [child] = world.children()
+    rows = records(child.read_bytes())
+    assert [row["name"] for row in rows if row.get("type") == "session_info"] == [title]
+    assert fork(title=title) == {**created, "status": "already_created"}
+    refuse("operation_conflict", title="Another title")
+    refuse("operation_conflict")
+    assert world.children() == [child]
+
+
+def test_no_title_fork_uses_default_title_and_conflicts_with_custom_title(
+    world: World, fork: Call, refuse: Call
+) -> None:
+    created = fork()
+    rows = records(Path(created["native_path"]).read_bytes())
+    assert [row["name"] for row in rows if row.get("type") == "session_info"] == [
+        f"Fork of {SOURCE_ID}"
+    ]
+    refuse("operation_conflict", title="Different title")
+    assert len(world.children()) == 1
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["", " leading", "trailing ", "line\nbreak", "ctrl\x00char", "a" * 201],
+)
+def test_refuses_invalid_titles_before_opening_paths(
+    world: World, refuse: Call, title: str
+) -> None:
+    missing = world.root / "missing"
+    refuse(
+        "invalid_request",
+        exit_code=2,
+        source_home=str(missing / "src"),
+        destination_home=str(missing / "dst"),
+        operations=str(missing / "ops"),
+        title=title,
+    )
+    assert not missing.exists()
+    assert list(world.destination.iterdir()) == []
+    assert not world.journal.exists()
+
+
 def test_changed_requests_conflict_with_the_operation_id(
     world: World, fork: Call, refuse: Call
 ) -> None:

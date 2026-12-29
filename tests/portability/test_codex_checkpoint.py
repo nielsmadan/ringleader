@@ -231,8 +231,8 @@ def fork(world: World, call: Call) -> Call:
 
 @pytest.fixture
 def refuse(world: World, call: Call) -> Callable[..., str]:
-    def run(code: str, **flags: str) -> str:
-        result = call(_argv("fork-checkpoint", world.flags(**flags)), 1)
+    def run(code: str, exit_code: int = 1, **flags: str) -> str:
+        result = call(_argv("fork-checkpoint", world.flags(**flags)), exit_code)
         assert (result["status"], result["error"]["code"]) == ("refused", code), result
         message: str = result["error"]["message"]
         return message
@@ -340,9 +340,77 @@ def test_changed_requests_conflict_with_the_operation_id(
     refuse("operation_conflict", destination_cwd=str(other))
     refuse("operation_conflict", destination_provider="other-provider")
     refuse("operation_conflict", destination_model="other-model")
+    refuse("operation_conflict", title="Different title")
     world.seal(FIXTURE.read_bytes().replace(b"SYNTHETIC_TOOL_ANSWER", b"SYNTHETIC_TOOL_CHANGE"))
     refuse("operation_conflict")
     world.assert_one_fork(created["session_id"])
+
+
+def test_custom_title_is_written_and_bound_to_the_operation(
+    world: World, fork: Call, refuse: Callable[..., str]
+) -> None:
+    title = "Release prep — Codex"
+    created = fork(title=title)
+    [child] = world.children()
+    rows = records(child.read_bytes())
+    assert rows[0]["payload"]["ringleader_title"] == title
+    index_rows = records((world.destination / "session_index.jsonl").read_bytes())
+    assert [(row["id"], row["thread_name"]) for row in index_rows] == [
+        (created["session_id"], title)
+    ]
+    assert world.database("SELECT title FROM threads WHERE id=?", created["session_id"]) == [
+        (title,)
+    ]
+    escaped_title = json.dumps(title)[1:-1].encode()
+    for name in ("journal.json", "receipt.json"):
+        raw = (world.journal / OPERATION / name).read_bytes()
+        assert title.encode() not in raw
+        assert escaped_title not in raw
+        assert b"Release prep" not in raw
+    assert fork(title=title) == {**created, "status": "already_created"}
+    refuse("operation_conflict", title="Another title")
+    refuse("operation_conflict")
+    world.assert_one_fork(created["session_id"])
+
+
+def test_interrupted_custom_title_fork_conflicts_on_different_title_and_recovers_on_same(
+    world: World, fork: Call, refuse: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    title = "Interrupted custom title"
+    with monkeypatch.context() as patch:
+        _crash_at(patch, "before:file:0:action", KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(_argv("fork-checkpoint", world.flags(title=title)))
+    refuse("operation_conflict", title="Different title")
+    refuse("operation_conflict")
+    recovered = fork(title=title)
+    assert recovered["status"] == "already_created"
+    world.assert_one_fork(recovered["session_id"])
+    index_rows = records((world.destination / "session_index.jsonl").read_bytes())
+    assert [(row["id"], row["thread_name"]) for row in index_rows] == [
+        (recovered["session_id"], title)
+    ]
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["", " leading", "trailing ", "line\nbreak", "ctrl\x00char", "a" * 201],
+)
+def test_refuses_invalid_titles_before_opening_paths(
+    world: World, refuse: Callable[..., str], title: str
+) -> None:
+    missing = world.root / "missing"
+    refuse(
+        "invalid_request",
+        exit_code=2,
+        source_home=str(missing / "src"),
+        destination_home=str(missing / "dst"),
+        operations=str(missing / "ops"),
+        title=title,
+    )
+    assert not missing.exists()
+    assert world.seen() == ([], [], [])
+    assert not world.journal.exists()
 
 
 def _added(row: dict[str, Any]) -> bytes:
