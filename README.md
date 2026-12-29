@@ -328,7 +328,8 @@ built), [decisions/](docs/decisions/overview.md) (ADRs), and
 ## Development
 
 ```sh
-just test              # pytest
+just test              # pytest (parallel, up to 6 workers by default)
+just coverage          # pytest with branch coverage
 just check             # everything CI runs: ruff check + format --check + mypy + tests
 just setup             # install dependencies and hooks, then verify the checkout
 just doctor            # verify tools and hook installation
@@ -336,6 +337,12 @@ just install-editable  # track the working tree
 just sandbox           # isolated throwaway world for exercising the skills
 just sync-playbook     # re-sync the bundled skill playbooks
 ```
+
+`just test`, `just coverage`, and `just check` run `pytest` in parallel with `pytest-xdist` (up to
+6 workers by default, via `-n auto --maxprocesses 6`). Set `RINGLEADER_TEST_WORKERS` to a positive
+integer, `auto`, or `logical` to change the worker count, or `RINGLEADER_TEST_WORKERS=0` (or
+`just workers=0 test`) to run serially. Running `uv run python -m pytest <path>` directly runs
+serially without worker startup overhead.
 
 Hooks are defined in `lefthook.yml`: pre-commit lints and format-checks staged `*.py`;
 pre-push runs `ruff check`, `mypy`, and the suite through `curtains run`, so pushing needs
