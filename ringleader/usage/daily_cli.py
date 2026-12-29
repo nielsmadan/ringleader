@@ -8,7 +8,6 @@ import stat
 import sys
 import tempfile
 import threading
-import unicodedata
 from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -33,6 +32,8 @@ from slugline.usage import UsageFact as NativeFact
 
 from .. import exclusions as exclusion_list
 from ..agents import canonical_agent
+from .claude import is_copied_row
+from .claude import norm_id as _norm_id
 from .codex import is_fork_seed_usage
 from .daily_totals import ExcludedKey, SourceCoverageInput, count_day
 from .export_core import (
@@ -253,10 +254,6 @@ _ANTIGRAVITY_LOGS = frozenset({"transcript_full.jsonl", "transcript.jsonl"})
 
 
 type _SessionNode = tuple[str, str]
-
-
-def _norm_id(value: str) -> str:
-    return unicodedata.normalize("NFC", value).casefold()
 
 
 def _is_list_excluded(source: UsageSource, diagnostic: UsageDiagnostic) -> bool:
@@ -853,12 +850,6 @@ class _DailyRequest:
     totals: bool = False
 
 
-def _valid_origin_id(value: object) -> str | None:
-    if not isinstance(value, str) or not value or value != value.strip() or "\0" in value:
-        return None
-    return value
-
-
 def _classify_claude_copy_row(
     raw: bytes,
     *,
@@ -874,17 +865,7 @@ def _classify_claude_copy_row(
     message = parsed.get("message")
     if not isinstance(message, Mapping) or message.get("id") != expected_event_id:
         return None
-    row_sid = _valid_origin_id(parsed.get("sessionId")) or fallback_session_id
-    row_sid_norm = _norm_id(row_sid)
-    req_sid = _valid_origin_id(parsed.get("requestSessionId"))
-    if req_sid is not None and _norm_id(req_sid) != row_sid_norm:
-        return True
-    forked = parsed.get("forkedFrom")
-    if isinstance(forked, Mapping):
-        forked_sid = _valid_origin_id(forked.get("sessionId"))
-        if forked_sid is not None and _norm_id(forked_sid) != row_sid_norm:
-            return True
-    return False
+    return is_copied_row(parsed, fallback_session_id)
 
 
 def _open_regular_readonly(path: Path) -> int:

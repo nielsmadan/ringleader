@@ -796,3 +796,136 @@ def test_a_session_ranks_from_exactly_the_minimum_number_of_calls(conn):
     put(conn, "short", session=B, tool_calls=specs("short", *([fail("make")] * (enough - 1))))
     worst = rollups.worst_sessions(conn, scope(), {}, NOW, None, 10)
     assert [(s.session_id, s.tool_calls) for s in worst] == [(A, enough)]
+
+
+def test_copied_claude_facts_credit_original_in_rollups_and_session_detail(conn):
+    orig = "mmm-orig"
+    before = "aaa-fork"
+    after = "zzz-fork"
+    shared_req = request(1, 500)
+    shared_call = specs("shared", bash("ls"))[0]
+    shared_msg = replace(message(0, "no, stop"), rule_kind="correction")
+    before_own_req = replace(request(2, 100), dedupe_key="m-before|r-before")
+    after_own_req = replace(request(3, 200), dedupe_key="m-after|r-after")
+    before_own_call = specs("before", bash("pwd"))[0]
+    after_own_call = specs("after", bash("date"))[0]
+
+    put(
+        conn,
+        "aaa-fork",
+        session=before,
+        cwd="/w/before",
+        requests=(replace(shared_req, is_copy=True), before_own_req),
+        tool_calls=({**shared_call, "is_copy": True}, before_own_call),
+        user_messages=(replace(shared_msg, is_copy=True),),
+    )
+    orig_path = put(
+        conn,
+        "mmm-orig",
+        session=orig,
+        cwd="/w/orig",
+        requests=(shared_req,),
+        tool_calls=(shared_call,),
+        user_messages=(shared_msg,),
+    )
+    put(
+        conn,
+        "zzz-fork",
+        session=after,
+        cwd="/w/after",
+        requests=(replace(shared_req, is_copy=True), after_own_req),
+        tool_calls=({**shared_call, "is_copy": True}, after_own_call),
+        user_messages=(replace(shared_msg, is_copy=True),),
+    )
+
+    by_folder = {r.key: (r.tokens.total, r.calls) for r in rollup(conn, scope(), "folder")}
+    assert by_folder == {
+        "/w/orig": (510, 1),
+        "/w/before": (110, 1),
+        "/w/after": (210, 1),
+    }
+    assert totals(conn, scope(), {}, []).tokens.total == 830
+    assert totals(conn, scope(selectors=("/w/before",)), {}, []).tokens.total == 110
+
+    orig_detail = rollups.session_detail(conn, "claude-code", orig, {}, NOW, None, None)
+    before_detail = rollups.session_detail(conn, "claude-code", before, {}, NOW, None, None)
+    after_detail = rollups.session_detail(conn, "claude-code", after, {}, NOW, None, None)
+    assert (
+        orig_detail.tokens.total,
+        len(orig_detail.tool_usage),
+        orig_detail.user_messages.counts,
+    ) == (
+        510,
+        1,
+        {"correction": 1},
+    )
+    assert (
+        before_detail.tokens.total,
+        [t.tool for t in before_detail.tool_usage],
+        before_detail.user_messages.counts,
+    ) == (110, ["Bash"], {})
+    assert (
+        after_detail.tokens.total,
+        [t.tool for t in after_detail.tool_usage],
+        after_detail.user_messages.counts,
+    ) == (210, ["Bash"], {})
+
+    with store.transaction(conn):
+        store.drop_transcripts(conn, (str(orig_path),))
+    by_folder_no_orig = {r.key: (r.tokens.total, r.calls) for r in rollup(conn, scope(), "folder")}
+    assert by_folder_no_orig == {
+        "/w/before": (620, 2),
+        "/w/after": (210, 1),
+    }
+    before_after_drop = rollups.session_detail(conn, "claude-code", before, {}, NOW, None, None)
+    after_after_drop = rollups.session_detail(conn, "claude-code", after, {}, NOW, None, None)
+    assert before_after_drop.tokens.total == 620
+    assert after_after_drop.tokens.total == 210
+
+
+def test_error_calls_does_not_pick_a_fork_error_over_an_unmarked_ok_call(conn):
+    ok_call = specs("shared", bash("ls"))[0]
+    err_copy = {**fail("ls", category="exit_code"), "call_id": ok_call["call_id"], "is_copy": True}
+    put(conn, "aaa-fork", session=B, tool_calls=(err_copy,))
+    put(conn, "mmm-orig", session=A, tool_calls=(ok_call,))
+    assert rollups.error_calls(conn, scope(), {}) == []
+
+
+def test_existing_fork_message_label_does_not_attach_when_credit_moves_to_original(conn, tmp_path):
+    from ringleader.analysis import labels as labels_module
+
+    orig = "mmm-orig"
+    before = "aaa-fork"
+    shared_msg = message(0, "please check that again")
+    fork_own_msg = replace(
+        message(1, "new fork question"), line=10, message_id="u-fork", dedupe_key="u-fork"
+    )
+    put(
+        conn,
+        "aaa-fork",
+        session=before,
+        user_messages=(replace(shared_msg, is_copy=True), fork_own_msg),
+    )
+    put(conn, "mmm-orig", session=orig, user_messages=(shared_msg,))
+
+    with closing(store.open_labels(tmp_path / "labels.sqlite")) as label_conn:
+        with store.transaction(label_conn):
+            label_conn.execute(
+                "INSERT INTO message_labels VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    labels_module.message_key("claude-code", before, shared_msg.dedupe_key),
+                    shared_msg.content_hash,
+                    labels_module.LABEL_PROMPT_VERSION,
+                    "correction",
+                    "test",
+                    "m",
+                    NOW.isoformat(),
+                ),
+            )
+        orig_detail = rollups.session_detail(conn, "claude-code", orig, {}, NOW, None, label_conn)
+        fork_detail = rollups.session_detail(conn, "claude-code", before, {}, NOW, None, label_conn)
+
+    assert orig_detail.user_messages.counts == {}
+    assert orig_detail.user_messages.unlabelled == 1
+    assert fork_detail.user_messages.counts == {}
+    assert fork_detail.user_messages.unlabelled == 1

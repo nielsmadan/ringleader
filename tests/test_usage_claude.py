@@ -1,6 +1,9 @@
 import json
+from pathlib import Path
 
-from ringleader.usage.claude import ClaudeUsageReader, session_of
+import pytest
+from ringleader import exclusions
+from ringleader.usage.claude import ClaudeUsageReader, is_copied_row, session_of
 
 
 def _write(dir_, project, session, records):
@@ -257,3 +260,207 @@ def test_session_report_grows_over_the_parent_turns_and_totals_include_the_subag
     assert [t for _, t in rep.top_turns] == [2070, 1070]
     assert rep.turns == 3
     assert rep.totals.input == 3010
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        lambda orig_id: {"requestSessionId": orig_id},
+        lambda orig_id: {"requestSessionId": orig_id.upper()},
+        lambda orig_id: {"forkedFrom": {"sessionId": orig_id}},
+        lambda orig_id: {"forkedFrom": {"sessionId": orig_id.upper(), "messageUuid": "u1"}},
+    ],
+    ids=[
+        "requestSessionId",
+        "requestSessionId-case",
+        "forkedFrom",
+        "forkedFrom-case",
+    ],
+)
+def test_copied_claude_messages_credit_original_across_before_and_after_forks(tmp_path, marker):
+    orig_id = "mmm-orig"
+    before_id = "aaa-fork"
+    after_id = "zzz-fork"
+    orig_msg = {**_assistant("m-orig", "r-orig", inp=100, out=20), "sessionId": orig_id}
+    before_copy = {**orig_msg, "sessionId": before_id, **marker(orig_id)}
+    before_own = {**_assistant("m-before", "r-before", inp=30, out=5), "sessionId": before_id}
+    after_copy = {**orig_msg, "sessionId": after_id, **marker(orig_id)}
+    after_own = {**_assistant("m-after", "r-after", inp=40, out=6), "sessionId": after_id}
+
+    _write(tmp_path, "-Users-x-wrksp-a", before_id, [before_copy, before_own])
+    _write(tmp_path, "-Users-x-wrksp-b", orig_id, [orig_msg])
+    _write(tmp_path, "-Users-x-wrksp-c", after_id, [after_copy, after_own])
+
+    reader = ClaudeUsageReader(projects_dir=tmp_path)
+    all_recs = list(reader.records())
+    by_session = {
+        sid: [r.record_id for r in all_recs if r.session_id == sid]
+        for sid in (before_id, orig_id, after_id)
+    }
+
+    assert by_session == {
+        before_id: ["m-before|r-before"],
+        orig_id: ["m-orig|r-orig"],
+        after_id: ["m-after|r-after"],
+    }
+    assert sum(r.total for r in all_recs) == (100 + 20 + 550) + (30 + 5 + 550) + (40 + 6 + 550)
+    assert [r.record_id for r in reader.records(session_prefix=orig_id)] == ["m-orig|r-orig"]
+    assert [r.record_id for r in reader.records(session_prefix=before_id)] == ["m-before|r-before"]
+    assert [r.record_id for r in reader.records(session_prefix=after_id)] == ["m-after|r-after"]
+
+
+def test_copied_claude_messages_fall_back_to_earliest_fork_when_original_gone(tmp_path):
+    orig_id = "mmm-orig"
+    before_id = "aaa-fork"
+    after_id = "zzz-fork"
+    shared = _assistant("m-orig", "r-orig", inp=100, out=20)
+    _write(
+        tmp_path,
+        "-Users-x-wrksp-foo",
+        before_id,
+        [
+            {**shared, "sessionId": before_id, "requestSessionId": orig_id},
+            {**_assistant("m-before", "r-before", inp=30, out=5), "sessionId": before_id},
+        ],
+    )
+    _write(
+        tmp_path,
+        "-Users-x-wrksp-foo",
+        after_id,
+        [
+            {**shared, "sessionId": after_id, "forkedFrom": {"sessionId": orig_id}},
+            {**_assistant("m-after", "r-after", inp=40, out=6), "sessionId": after_id},
+        ],
+    )
+
+    reader = ClaudeUsageReader(projects_dir=tmp_path)
+    all_recs = list(reader.records())
+    assert sorted((r.session_id, r.record_id) for r in all_recs) == [
+        (before_id, "m-before|r-before"),
+        (before_id, "m-orig|r-orig"),
+        (after_id, "m-after|r-after"),
+    ]
+    assert sorted(r.record_id for r in reader.records(session_prefix=before_id)) == [
+        "m-before|r-before",
+        "m-orig|r-orig",
+    ]
+    assert [r.record_id for r in reader.records(session_prefix=after_id)] == ["m-after|r-after"]
+
+
+def test_copied_claude_messages_excluded_session_is_not_opened_or_named(tmp_path, monkeypatch):
+    orig_id = "mmm-orig"
+    before_id = "aaa-fork"
+    after_id = "zzz-fork"
+    shared = _assistant("m-orig", "r-orig", inp=100, out=20)
+    orig_path = _write(tmp_path, "-Users-x-wrksp-foo", orig_id, [{**shared, "sessionId": orig_id}])
+    _write(
+        tmp_path,
+        "-Users-x-wrksp-foo",
+        before_id,
+        [{**shared, "sessionId": before_id, "requestSessionId": orig_id}],
+    )
+    _write(
+        tmp_path,
+        "-Users-x-wrksp-foo",
+        after_id,
+        [{**shared, "sessionId": after_id, "forkedFrom": {"sessionId": orig_id}}],
+    )
+
+    exclude_file = tmp_path / "exclude.json"
+    exclude_file.write_text(
+        json.dumps({"version": 1, "sessions": [f"claude:{orig_id}"], "paths": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(exclusions, "configured_file", lambda: exclude_file)
+
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def spy(self, *args, **kwargs):
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy)
+    reader = ClaudeUsageReader(projects_dir=tmp_path)
+    recs = list(reader.records())
+    prefix_recs = list(reader.records(session_prefix=before_id))
+
+    assert orig_path not in opened
+    assert [r.session_id for r in recs] == [before_id]
+    assert [r.session_id for r in prefix_recs] == [before_id]
+    assert orig_id not in {r.session_id for r in recs}
+
+
+def test_copied_claude_checkpoint_round_trip_and_resolved_prefix_fast_path(tmp_path, monkeypatch):
+    orig_id = "aaa-orig"
+    fork_id = "zzz-fork"
+    shared = _assistant("m-orig", "r-orig", inp=100, out=20)
+    _write(tmp_path, "-Users-x-wrksp-foo", orig_id, [{**shared, "sessionId": orig_id}])
+    _write(
+        tmp_path,
+        "-Users-x-wrksp-foo",
+        fork_id,
+        [
+            {**shared, "sessionId": fork_id, "requestSessionId": orig_id},
+            {**_assistant("m-fork", "r-fork", inp=30, out=5), "sessionId": fork_id},
+        ],
+    )
+    other_path = _write(
+        tmp_path,
+        "-Users-x-wrksp-other",
+        "other",
+        [{**_assistant("m-o", "r-o"), "sessionId": "other"}],
+    )
+
+    reader = ClaudeUsageReader(projects_dir=tmp_path)
+    first = list(reader.records())
+    assert sorted((r.session_id, r.record_id) for r in first) == [
+        (orig_id, "m-orig|r-orig"),
+        ("other", "m-o|r-o"),
+        (fork_id, "m-fork|r-fork"),
+    ]
+
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def spy_open(self, *args, **kwargs):
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy_open)
+    second = list(reader.records())
+    assert opened == []
+    assert sorted((r.session_id, r.record_id) for r in second) == [
+        (orig_id, "m-orig|r-orig"),
+        ("other", "m-o|r-o"),
+        (fork_id, "m-fork|r-fork"),
+    ]
+
+    scanned: list[Path] = []
+    real_cached = ClaudeUsageReader._cached_credits
+
+    def spy_cached(self, path, checkpoint):
+        scanned.append(path)
+        return real_cached(self, path, checkpoint)
+
+    monkeypatch.setattr(ClaudeUsageReader, "_cached_credits", spy_cached)
+    assert [r.record_id for r in reader.records(session_prefix=fork_id)] == ["m-fork|r-fork"]
+    assert other_path not in scanned
+
+
+def test_is_copied_row_rejects_same_session_and_malformed_markers():
+    assert is_copied_row({"sessionId": "s1", "requestSessionId": "s1"}, "s1") is False
+    assert is_copied_row({"sessionId": "s1", "requestSessionId": "S1"}, "s1") is False
+    assert is_copied_row({"sessionId": "s1", "requestSessionId": " s2 "}, "s1") is False
+    assert is_copied_row({"sessionId": "s1", "requestSessionId": "s2\0"}, "s1") is False
+    assert is_copied_row({"sessionId": "s1", "requestSessionId": 123}, "s1") is False
+    assert is_copied_row({"sessionId": "s1", "forkedFrom": {"sessionId": "s1"}}, "s1") is False
+    assert is_copied_row({"sessionId": "s1", "forkedFrom": "bad"}, "s1") is False
+    assert (
+        is_copied_row(
+            {"sessionId": "s1", "requestSessionId": "s1", "forkedFrom": {"sessionId": "s0"}}, "s1"
+        )
+        is True
+    )
+    assert is_copied_row({"requestSessionId": "s0"}, "s1") is True
+    assert is_copied_row({"forkedFrom": {"sessionId": "s0"}}, "s1") is True

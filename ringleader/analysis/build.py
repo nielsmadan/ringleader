@@ -39,6 +39,7 @@ def request_fact(  # noqa: PLR0913 -- one fact from its token counts and its nei
     previous: RequestFact | None,
     skill: str | None = None,
     plugin: str | None = None,
+    is_copy: bool = False,
 ) -> RequestFact:
     return RequestFact(
         line=line,
@@ -59,6 +60,7 @@ def request_fact(  # noqa: PLR0913 -- one fact from its token counts and its nei
         on_main_branch=True,
         skill=skill,
         plugin=plugin,
+        is_copy=is_copy,
     )
 
 
@@ -100,6 +102,7 @@ def message_fact(  # noqa: PLR0913 -- one fact from what both transcript formats
     text: str,
     is_interrupt: bool,
     slash_command: str | None,
+    is_copy: bool = False,
 ) -> UserMessageFact:
     capped = text[:MESSAGE_CHARS]
     return UserMessageFact(
@@ -115,4 +118,5 @@ def message_fact(  # noqa: PLR0913 -- one fact from what both transcript formats
         rule_kind=taxonomy.rule_message_kind(capped, origin, slash_command, is_interrupt),
         content_hash=taxonomy.short_hash(capped),
         on_main_branch=True,
+        is_copy=is_copy,
     )

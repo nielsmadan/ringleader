@@ -30,7 +30,7 @@ from .facts import (
 from .health import ThreadStats
 from .signals import SignalHit
 
-FACTS_VERSION: int = 10
+FACTS_VERSION: int = 11
 DERIVE_VERSION: int = 6
 LABELS_SCHEMA_VERSION: int = 1
 BUSY_TIMEOUT_SECONDS = 30.0
@@ -59,7 +59,7 @@ FACTS_DDL: tuple[str, ...] = (
         " cache_write_1h INTEGER NOT NULL, reasoning INTEGER NOT NULL,"
         " context_tokens INTEGER NOT NULL, context_window INTEGER, gap_seconds REAL,"
         " rebuild INTEGER NOT NULL, on_main_branch INTEGER NOT NULL, skill TEXT, plugin TEXT,"
-        " PRIMARY KEY (path, dedupe_key))"
+        " is_copy INTEGER NOT NULL, PRIMARY KEY (path, dedupe_key))"
     ),
     (
         "CREATE TABLE tool_calls (path TEXT NOT NULL REFERENCES transcripts(path) ON DELETE CASCADE,"
@@ -70,14 +70,15 @@ FACTS_DDL: tuple[str, ...] = (
         " input_preview TEXT NOT NULL, edit_old_hash TEXT, edit_new_hash TEXT, is_error INTEGER,"
         " status TEXT NOT NULL, error_category TEXT, error_text TEXT, signature TEXT,"
         " on_main_branch INTEGER NOT NULL, read_offset INTEGER, read_limit INTEGER,"
-        " PRIMARY KEY (path, seq))"
+        " is_copy INTEGER NOT NULL, PRIMARY KEY (path, seq))"
     ),
     (
         "CREATE TABLE user_messages (path TEXT NOT NULL REFERENCES transcripts(path)"
         " ON DELETE CASCADE, line INTEGER NOT NULL, before_call INTEGER NOT NULL,"
         " message_id TEXT NOT NULL, dedupe_key TEXT NOT NULL, ts TEXT NOT NULL, origin TEXT NOT NULL,"
         " text TEXT NOT NULL, is_interrupt INTEGER NOT NULL, slash_command TEXT, rule_kind TEXT,"
-        " content_hash TEXT NOT NULL, on_main_branch INTEGER NOT NULL, PRIMARY KEY (path, line))"
+        " content_hash TEXT NOT NULL, on_main_branch INTEGER NOT NULL, is_copy INTEGER NOT NULL,"
+        " PRIMARY KEY (path, line))"
     ),
     (
         "CREATE TABLE compactions (path TEXT NOT NULL REFERENCES transcripts(path) ON DELETE CASCADE,"
@@ -458,6 +459,7 @@ def _request_row(path: str, r: RequestFact) -> tuple[Any, ...]:
         int(r.on_main_branch),
         r.skill,
         r.plugin,
+        int(r.is_copy),
     )
 
 
@@ -490,6 +492,7 @@ def _call_row(path: str, c: ToolCallFact) -> tuple[Any, ...]:
         int(c.on_main_branch),
         c.read_offset,
         c.read_limit,
+        int(c.is_copy),
     )
 
 
@@ -508,6 +511,7 @@ def _message_row(path: str, m: UserMessageFact) -> tuple[Any, ...]:
         m.rule_kind,
         m.content_hash,
         int(m.on_main_branch),
+        int(m.is_copy),
     )
 
 
@@ -602,15 +606,15 @@ def replace_transcript(
     conn.execute("DELETE FROM failures WHERE path = ?", (path,))
     conn.execute(f"INSERT INTO transcripts VALUES ({_placeholders(20)})", _transcript_row(facts))
     conn.executemany(
-        f"INSERT INTO requests VALUES ({_placeholders(20)})",
+        f"INSERT INTO requests VALUES ({_placeholders(21)})",
         [_request_row(path, r) for r in facts.requests],
     )
     conn.executemany(
-        f"INSERT INTO tool_calls VALUES ({_placeholders(27)})",
+        f"INSERT INTO tool_calls VALUES ({_placeholders(28)})",
         [_call_row(path, c) for c in facts.tool_calls],
     )
     conn.executemany(
-        f"INSERT INTO user_messages VALUES ({_placeholders(13)})",
+        f"INSERT INTO user_messages VALUES ({_placeholders(14)})",
         [_message_row(path, m) for m in facts.user_messages],
     )
     conn.executemany(
@@ -718,6 +722,7 @@ def _request_fact(r: sqlite3.Row) -> RequestFact:
         on_main_branch=bool(r["on_main_branch"]),
         skill=r["skill"],
         plugin=r["plugin"],
+        is_copy=bool(r["is_copy"]),
     )
 
 
@@ -748,6 +753,7 @@ def _call_fact(r: sqlite3.Row) -> ToolCallFact:
         on_main_branch=bool(r["on_main_branch"]),
         read_offset=r["read_offset"],
         read_limit=r["read_limit"],
+        is_copy=bool(r["is_copy"]),
     )
 
 
@@ -765,6 +771,7 @@ def _message_fact(r: sqlite3.Row) -> UserMessageFact:
         rule_kind=r["rule_kind"],
         content_hash=r["content_hash"],
         on_main_branch=bool(r["on_main_branch"]),
+        is_copy=bool(r["is_copy"]),
     )
 
 

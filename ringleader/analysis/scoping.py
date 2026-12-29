@@ -34,6 +34,27 @@ def placeholders(n: int) -> str:
     return ", ".join("?" * n)
 
 
+def selector_filter(
+    conn: sqlite3.Connection,
+    scope: Scope,
+    projects: Mapping[tuple[str, str], ProjectInfo] | None,
+    *,
+    columns: tuple[str, str, str] = ("t.agent", "t.session_id", "t.cwd"),
+) -> Filter | None:
+    if not scope.selectors:
+        return None
+    known = projects or {}
+
+    @cache
+    def chosen(agent: str, session_id: str, cwd: str | None) -> int:
+        return int(selected(scope.selectors, known.get((agent, session_id)), cwd))
+
+    name = f"rl_selected_{id(chosen)}"
+    conn.create_function(name, 3, chosen, deterministic=True)
+    agent_col, session_col, cwd_col = columns
+    return Filter(f"{name}({agent_col}, {session_col}, {cwd_col})", ())
+
+
 def scope_filter(
     conn: sqlite3.Connection,
     scope: Scope,
@@ -46,16 +67,9 @@ def scope_filter(
     if scope.agents:
         clauses.append(f"t.agent IN ({placeholders(len(scope.agents))})")
         params.extend(sorted(scope.agents))
-    if scope.selectors:
-        known = projects or {}
-
-        @cache
-        def chosen(agent: str, session_id: str, cwd: str | None) -> int:
-            return int(selected(scope.selectors, known.get((agent, session_id)), cwd))
-
-        name = f"rl_selected_{id(chosen)}"
-        conn.create_function(name, 3, chosen, deterministic=True)
-        clauses.append(f"{name}(t.agent, t.session_id, t.cwd)")
+    if (sel := selector_filter(conn, scope, projects)) is not None:
+        clauses.append(sel.where)
+        params.extend(sel.params)
     return Filter(" AND ".join(clauses) or "1", tuple(params))
 
 

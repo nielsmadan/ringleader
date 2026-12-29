@@ -331,7 +331,7 @@ def _messages(
         index,
         "SELECT * FROM (SELECT t.agent, t.session_id, m.dedupe_key, m.content_hash, m.text,"
         " m.ts, ROW_NUMBER() OVER (PARTITION BY t.agent, t.session_id, m.dedupe_key"
-        " ORDER BY t.sort_key, m.line) AS rn FROM user_messages m JOIN transcripts t"
+        " ORDER BY m.is_copy, t.sort_key, m.line) AS rn FROM user_messages m JOIN transcripts t"
         " USING (path) WHERE m.origin = 'human' AND m.rule_kind IS NULL"
         f" AND m.is_interrupt = 0 AND {name}(t.agent, t.session_id))"
         " WHERE rn = 1 ORDER BY ts DESC, dedupe_key",

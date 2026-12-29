@@ -2,7 +2,7 @@ import dataclasses
 import json
 
 from ringleader.usage.base import UsageRecord
-from ringleader.usage.transfer import dedupe, load_exports, machine_id, write_export
+from ringleader.usage.transfer import dedupe, dump, load_exports, machine_id, write_export
 
 
 def _rec(session="s1", ts="2026-08-17T10:00:00Z", machine=None, inp=100, record_id=None):
@@ -120,3 +120,12 @@ def test_an_export_without_cache_write_1h_or_nested_still_loads(tmp_path):
     loaded = load_exports(tmp_path)
 
     assert [(r.machine, r.cache_write_1h, r.nested) for r in loaded] == [("old", 0, False)]
+
+
+def test_dump_omits_internal_copied_flag_and_dedupe_prefers_unmarked():
+    copy = _rec(session="fork", record_id="m1|r1")
+    copy.copied = True
+    orig = _rec(session="orig", record_id="m1|r1")
+    exported = dump([copy, orig], "m1")
+    assert all("copied" not in row for row in exported["records"])
+    assert [r.session_id for r in dedupe([copy, orig])] == ["orig"]
