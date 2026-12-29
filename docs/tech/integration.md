@@ -178,10 +178,14 @@ malformed responses stay distinguishable from an empty set of running sessions.
 or `.` entry never selects one from the cwd), else the shared installation at
 `$XDG_DATA_HOME/hooklinesinker/bin/hooklinesinker`. Anything but the shared one is **external**:
 someone else installed it, so ringleader registers through it and never repoints its hooks.
-Registering runs its `install --consumer`, which copies it in as the shared binary when none is
-active or it is newer; the plan says so when that will happen.
-This matters because `hooklinesinker hooks install` always writes the shared path and rewrites
-every hook naming another `hooklinesinker`, whichever binary runs it.
+Registering runs its `install --consumer`. Without a declaration it copies the binary in as the
+shared one when none is active or it is newer, and the plan says so when that will happen.
+Hooklinesinker may instead declare an active executable (`install --executable`, reported by
+`doctor --json` in its `active_executable` check); registering then copies nothing. This matters
+because `hooklinesinker hooks install` always writes commands that run that active executable —
+the declared path, else the shared path — and rewrites every hook naming another
+`hooklinesinker`, whichever binary runs it. The plan reads the doctor report of an external
+binary and names the declared path instead of a copy when one is declared.
 
 `commands/presence.py` exposes install, status, and uninstall under `rl data presence`.
 Installation plans first and prints the plan before confirming (`--dry-run` stops there): the
