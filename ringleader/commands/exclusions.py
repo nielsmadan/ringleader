@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .. import contract_io, exclusions, search, stored_text
+from .. import contract_io, exclusions, search, slimetrail, stored_text
 from . import default_registry
 
 
@@ -69,7 +69,54 @@ def _print_forget_details(doc: dict[str, Any]) -> None:
         print("no analysis index to scrub")
 
 
-def _print_exclusions_report(doc: dict[str, Any], *, forget: bool) -> None:
+_SEARCH_INDEX_REASONS = {
+    "no_exclusions": "nothing to check",
+    "not_cleared": (
+        "no listed session was found, but earlier text is not confirmed gone; "
+        "run `rl data exclusions --forget` to settle it"
+    ),
+    "other_index_versions": (
+        "index files from another slimetrail version are present; "
+        "run `rl data exclusions --forget` to scrub it"
+    ),
+    "index_busy": "index is busy; try again in a moment",
+    "index_unavailable": "index is unavailable",
+    "slimetrail_unavailable": "needs slimetrail 0.7.0 or newer",
+    "unsupported_slimetrail": "installed slimetrail is too old; needs slimetrail 0.7.0 or newer",
+    "timeout": "timed out waiting for slimetrail; try again",
+    "unreadable_output": "could not read slimetrail output",
+}
+
+
+def _search_index_json(check: slimetrail.SearchIndexCheck) -> dict[str, Any]:
+    if check.status == "not_checked":
+        return {"status": "not_checked", "sessions": None, "reason": check.reason}
+    return {"status": check.status, "sessions": check.sessions}
+
+
+def _format_search_index_line(check: slimetrail.SearchIndexCheck) -> str:
+    if check.status == "clear":
+        return "search index: clear"
+    if check.status == "holds" and check.sessions is not None:
+        noun = "session" if check.sessions == 1 else "sessions"
+        return (
+            f"search index: holds {check.sessions} listed {noun} "
+            "(run `rl data exclusions --forget` to scrub it)"
+        )
+    detail = (
+        _SEARCH_INDEX_REASONS.get(check.reason, "reason unknown")
+        if check.reason is not None
+        else "reason unknown"
+    )
+    return f"search index: not checked ({detail})"
+
+
+def _print_exclusions_report(
+    doc: dict[str, Any],
+    *,
+    forget: bool,
+    search_index: slimetrail.SearchIndexCheck | None = None,
+) -> None:
     remaining = doc.get("remainingIndexTranscripts", 0)
     if doc["file"] is None:
         print(f"no exclusion list — set one with `rl config set {exclusions.SETTING} <file>`")
@@ -82,11 +129,8 @@ def _print_exclusions_report(doc: dict[str, Any], *, forget: bool) -> None:
         )
         if forget and remaining:
             print(f"not removed: {remaining} transcripts in the analysis index", file=sys.stderr)
-        if not forget:
-            print(
-                "search index: not checked "
-                "(run `rl data exclusions --forget` to scrub it if present)"
-            )
+        if not forget and search_index is not None:
+            print(_format_search_index_line(search_index))
             if doc["registryText"] or doc["indexTranscripts"]:
                 print("run `rl data exclusions --forget` to remove it")
     if forget:
@@ -128,7 +172,7 @@ def cmd_exclusions(argv: list[str]) -> int:
 
     registry_path = args.registry if args.registry is not None else str(default_registry())
 
-    def work() -> dict[str, Any]:
+    def work() -> tuple[dict[str, Any], slimetrail.SearchIndexCheck | None]:
         path, excluded = exclusions.configured_file(), exclusions.current()
         stored = (stored_text.forget if args.forget else stored_text.find)(registry_path)
         doc: dict[str, Any] = {
@@ -150,19 +194,20 @@ def cmd_exclusions(argv: list[str]) -> int:
             doc["failedIndexes"] = [
                 {"path": item.path, "error": item.error} for item in stored.failed_indexes
             ]
-        else:
-            doc["searchIndex"] = {"status": "not_checked"}
-            if stored.failed_indexes:
-                doc["failedIndexes"] = [
-                    {"path": item.path, "error": item.error} for item in stored.failed_indexes
-                ]
-        return doc
+            return doc, None
+        assert stored.search_index is not None
+        doc["searchIndex"] = _search_index_json(stored.search_index)
+        if stored.failed_indexes:
+            doc["failedIndexes"] = [
+                {"path": item.path, "error": item.error} for item in stored.failed_indexes
+            ]
+        return doc, stored.search_index
 
     if args.json:
         emitted: list[dict[str, Any]] = []
 
         def run() -> dict[str, Any]:
-            result = work()
+            result, _ = work()
             emitted.append(result)
             return result
 
@@ -176,6 +221,6 @@ def cmd_exclusions(argv: list[str]) -> int:
             "and stopping it starts over",
             file=sys.stderr,
         )
-    doc = work()
-    _print_exclusions_report(doc, forget=args.forget)
+    doc, search_index = work()
+    _print_exclusions_report(doc, forget=args.forget, search_index=search_index)
     return 1 if doc.get("failedIndexes") else 0

@@ -18,6 +18,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
@@ -35,9 +36,14 @@ TIMEOUT_SECONDS = 300
 FORGET_BASE_SECONDS = 600
 FORGET_SECONDS_PER_GB = 300
 FORGET_UNSIZED_SECONDS = 3600
+FORGET_CHECK_TIMEOUT_SECONDS = 30
 VERSION_TIMEOUT_SECONDS = 10
 MIN_EXCLUSIONS_VERSION = (0, 5, 0)
+MIN_FORGET_CHECK_VERSION = (0, 7, 0)
 _MIN_EXCLUSIONS_LABEL = ".".join(map(str, MIN_EXCLUSIONS_VERSION))
+SEARCH_INDEX_NOT_CHECKED_REASONS = frozenset(
+    {"not_cleared", "other_index_versions", "index_busy", "index_unavailable"}
+)
 AGENTS = SESSION_AGENTS
 _SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 _INFORMATIONAL = frozenset(
@@ -73,6 +79,7 @@ type BinarySource = Literal["bundled", "path"]
 type PathLookup = Callable[[str, str | None], str | None]
 type Spawner = Callable[[list[str]], subprocess.Popen[bytes]]
 type IndexState = Literal["absent", "present", "unreadable"]
+type SearchIndexStatus = Literal["clear", "holds", "not_checked"]
 
 
 @dataclass(frozen=True)
@@ -171,6 +178,13 @@ class ForgetOutcome:
     removed: int
     indexes_removed: int
     unrecognized_files: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SearchIndexCheck:
+    status: SearchIndexStatus
+    sessions: int | None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -347,6 +361,10 @@ def index_argv(
 
 def forget_argv(binary: Path | str, *, exclude_file: Path) -> list[str]:
     return _argv(binary, "forget", (), exclude_file=exclude_file)
+
+
+def forget_check_argv(binary: Path | str, *, exclude_file: Path) -> list[str]:
+    return _argv(binary, "forget", ("--check",), exclude_file=exclude_file)
 
 
 def _text(value: object) -> str | None:
@@ -551,7 +569,55 @@ def parse_forget(
     )
 
 
-def supports_exclusions(reported: str | None) -> bool:
+def _is_unsupported_check_flag(stderr: str) -> bool:
+    folded = stderr.casefold()
+    return "--check" in folded and any(
+        hint in folded for hint in ("unexpected argument", "unrecognized", "unknown")
+    )
+
+
+_EXIT_USAGE = 2
+
+
+def _parse_forget_check_data(data: dict[str, Any]) -> SearchIndexCheck:
+    status = data.get("status")
+    sessions = data.get("sessions")
+    reason = data.get("reason")
+    if status == "clear" and type(sessions) is int and sessions == 0 and reason is None:
+        return SearchIndexCheck("clear", 0)
+    if status == "holds" and type(sessions) is int and sessions >= 1 and reason is None:
+        return SearchIndexCheck("holds", sessions)
+    if (
+        status == "not_checked"
+        and sessions is None
+        and isinstance(reason, str)
+        and reason in SEARCH_INDEX_NOT_CHECKED_REASONS
+    ):
+        return SearchIndexCheck("not_checked", None, reason)
+    return SearchIndexCheck("not_checked", None, "unreadable_output")
+
+
+def parse_forget_check(result: RunResult) -> SearchIndexCheck:
+    if result.returncode == _EXIT_USAGE and _is_unsupported_check_flag(result.stderr):
+        return SearchIndexCheck("not_checked", None, "unsupported_slimetrail")
+    if result.returncode != 0:
+        return SearchIndexCheck("not_checked", None, "unreadable_output")
+    payload = presence.load_json_object(result.stdout)
+    if payload is None:
+        return SearchIndexCheck("not_checked", None, "unreadable_output")
+    proto = payload.get("version")
+    data = payload.get("data")
+    if (
+        type(proto) is not int
+        or proto != PROTOCOL
+        or payload.get("incomplete") is True
+        or not isinstance(data, dict)
+    ):
+        return SearchIndexCheck("not_checked", None, "unreadable_output")
+    return _parse_forget_check_data(data)
+
+
+def _version_at_least(reported: str | None, minimum: tuple[int, int, int]) -> bool:
     if reported is None:
         return False
     match = _SEMVER.match(reported.strip())
@@ -559,9 +625,17 @@ def supports_exclusions(reported: str | None) -> bool:
         return False
     parsed = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
     prerelease = match.group(4)
-    if parsed > MIN_EXCLUSIONS_VERSION:
+    if parsed > minimum:
         return True
-    return parsed == MIN_EXCLUSIONS_VERSION and prerelease is None
+    return parsed == minimum and prerelease is None
+
+
+def supports_exclusions(reported: str | None) -> bool:
+    return _version_at_least(reported, MIN_EXCLUSIONS_VERSION)
+
+
+def supports_forget_check(reported: str | None) -> bool:
+    return _version_at_least(reported, MIN_FORGET_CHECK_VERSION)
 
 
 def _binary_stamp(binary: Path) -> tuple[str, int, int, int, int] | None:
@@ -963,6 +1037,44 @@ def forget(
             with contextlib.suppress(OSError):
                 prepared.exclude_file.unlink()
     return parse_forget(result, binary=prepared.binary, excluded=prepared.excluded)
+
+
+def check_forget(
+    *,
+    binary: Path | None = None,
+    runner: Runner | None = None,
+    excluded: exclusions.Exclusions | None = None,
+) -> SearchIndexCheck:
+    active = exclusions.current() if excluded is None else excluded
+    if not active:
+        return SearchIndexCheck("not_checked", None, "no_exclusions")
+    try:
+        executable = binary if binary is not None else resolve_binary().path
+    except SlimetrailUnavailable:
+        return SearchIndexCheck("not_checked", None, "slimetrail_unavailable")
+    reported = version(executable, runner)
+    if reported is None:
+        return SearchIndexCheck("not_checked", None, "slimetrail_unavailable")
+    if not supports_forget_check(reported):
+        return SearchIndexCheck("not_checked", None, "unsupported_slimetrail")
+    payload = exclusions.expand_for_tool(exclusions.full_list(excluded=active))
+    try:
+        with tempfile.TemporaryDirectory(prefix="ringleader-exclusions-") as tmpdir:
+            exclude_file = Path(tmpdir) / "exclusions.json"
+            stateio.atomic_write_text(exclude_file, json.dumps(payload), mode=_EXCLUDE_FILE_MODE)
+            argv = forget_check_argv(executable, exclude_file=exclude_file)
+            result = _run_command(
+                "forget",
+                executable,
+                argv,
+                timeout=FORGET_CHECK_TIMEOUT_SECONDS,
+                runner=runner,
+            )
+    except SlimetrailTimeout:
+        return SearchIndexCheck("not_checked", None, "timeout")
+    except (SlimetrailUnavailable, OSError):
+        return SearchIndexCheck("not_checked", None, "slimetrail_unavailable")
+    return parse_forget_check(result)
 
 
 def after_timeout(
