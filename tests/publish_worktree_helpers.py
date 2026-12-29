@@ -23,7 +23,7 @@ class Killed(BaseException):
 
 def git(checkout: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(checkout), *args],
+        ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", str(checkout), *args],
         check=True,
         capture_output=True,
         text=True,
@@ -135,6 +135,8 @@ def squash(world: World, branch: str, *, extra: str = "") -> str:
 def build_repository(main: Path) -> Path:
     main.mkdir()
     git(main, "init", "-q", "--initial-branch=main")
+    git(main, "config", "maintenance.auto", "false")
+    git(main, "config", "gc.auto", "0")
     git(main, "config", "user.email", "test@example.com")
     git(main, "config", "user.name", "Test")
     git(main, "remote", "add", "origin", f"https://{REMOTE}.git")

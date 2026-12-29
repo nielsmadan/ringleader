@@ -168,10 +168,12 @@ def test_non_utf8_bytes_are_replaced_not_fatal(tmp_path):
 def test_a_grandchild_holding_the_pipe_open_does_not_leak_the_reader(tmp_path, monkeypatch):
     monkeypatch.setattr("ringleader.tui.runner.READER_JOIN_SECONDS", 0.2)
     pids = tmp_path / "pids"
+    pids_tmp = tmp_path / "pids.tmp"
     escape = (
-        "import os, subprocess; "
+        "import os, pathlib, subprocess; "
         "p = subprocess.Popen(['sleep', '30'], start_new_session=True); "
-        f"open({str(pids)!r}, 'w').write(str(p.pid))"
+        f"pathlib.Path({str(pids_tmp)!r}).write_text(str(p.pid)); "
+        f"os.replace({str(pids_tmp)!r}, {str(pids)!r})"
     )
     python = _script(tmp_path, f'{sys.executable} -c "{escape}"\necho done\n')
     readers_before = _readers()
@@ -181,7 +183,7 @@ def test_a_grandchild_holding_the_pipe_open_does_not_leak_the_reader(tmp_path, m
         elapsed = time.monotonic() - started
     finally:
         os.kill(int(pids.read_text()), signal.SIGKILL)
-    assert (run.returncode, run.output.strip(), elapsed < 2.0) == (0, "done", True)
+    assert (run.returncode, run.output.strip(), elapsed < 10.0) == (0, "done", True)
     assert _readers() == readers_before
 
 

@@ -65,6 +65,8 @@ def _clean_checkout(tmp_path):
     checkout.mkdir()
     for args in (
         ("init", "-q"),
+        ("config", "maintenance.auto", "false"),
+        ("config", "gc.auto", "0"),
         ("config", "user.email", "test@example.com"),
         ("config", "user.name", "Test"),
         ("commit", "--allow-empty", "-qm", "initial"),
