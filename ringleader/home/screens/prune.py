@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.widgets import Footer, Header, OptionList, ProgressBar, Static
+from textual.widgets import Footer, OptionList, ProgressBar, Static
 
 from ... import lifecycle, overview, prune, registry, resume, revalidate
 from ...agents import source_of
@@ -17,6 +17,7 @@ from ...decisions import Outcome, PruneOp
 from ...durations import NEVER
 from ...revalidate import Seen
 from ...roundup import RoundupProgress
+from ...tui.header import SafeHeader
 from ...tui.keys import nav_bindings
 from ...tui.modals import ConfirmModal
 from ...tui.rows import highlighted_key, set_rows
@@ -125,7 +126,7 @@ class PruneScreen(InboxScreen):
         return self._result
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("", id="prune-title")
         yield Static("", id="prune-purge")
         yield Static("", id="prune-status")

@@ -7,7 +7,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import VerticalScroll
-from textual.widgets import Footer, Header, ProgressBar, Static
+from textual.widgets import Footer, ProgressBar, Static
 
 from ... import roundup
 from ...config import (
@@ -19,6 +19,7 @@ from ...config import (
 )
 from ...roundup import EnrichScope, PhasesResult, RoundupPhase, RoundupPlan, duration
 from ...tui.background import CancelToken, Done, Failed
+from ...tui.header import SafeHeader
 from ...tui.modals import ChoiceModal, ChoiceOption, ConfirmModal
 from .. import overlay
 from ..base import InboxScreen, RoundupRun
@@ -246,7 +247,7 @@ class RoundupScreen(InboxScreen):
         return self._plan
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static(Text("Roundup"), id="roundup-title")
         yield ProgressBar(id="roundup-bar", show_eta=False)
         with VerticalScroll(id="roundup-scroll"):

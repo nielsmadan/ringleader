@@ -5,10 +5,11 @@ from typing import ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.widgets import Footer, Header, OptionList, Static, Tree
+from textual.widgets import Footer, OptionList, Static, Tree
 from textual.widgets.tree import TreeNode as TreeItem
 
 from ... import overview
+from ...tui.header import SafeHeader
 from ...tui.keys import nav_bindings
 from ...tui.rows import highlighted_key, set_rows
 from ..base import InboxScreen
@@ -128,7 +129,7 @@ class ProjectsScreen(InboxScreen):
         return self.inbox.projects_memory.view
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("", id="projects-title")
         yield OptionList(id="projects", compact=True)
         tree = FolderTree("folders", id="tree")

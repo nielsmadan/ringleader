@@ -9,13 +9,14 @@ from typing import ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.widgets import Footer, Header, Log, OptionList, Static
+from textual.widgets import Footer, Log, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ... import overview
 from ...decisions import MemoryAssignOp
 from ...harvests import Harvest
 from ...memory_types import MemoryOrigin
+from ...tui.header import SafeHeader
 from ...tui.keys import nav_bindings
 from ...tui.modals import CheckoutModal
 from ...tui.rows import highlighted_key
@@ -80,7 +81,7 @@ class HarvestContentScreen(InboxScreen):
         self.item = item
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static(Text(self.item.name or self.item.origin_id), id="harvest-title")
         yield Log(id="harvest-content", auto_scroll=False)
         yield Footer()
@@ -130,7 +131,7 @@ class HarvestsScreen(InboxScreen):
         self._assigned: tuple[str, str, int] | None = None
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("", id="harvests-title")
         yield Static("", id="harvests-problems")
         yield OptionList(id="harvest-rows", compact=True)

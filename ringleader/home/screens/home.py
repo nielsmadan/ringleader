@@ -6,11 +6,12 @@ from typing import Any, ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.widgets import Footer, Header, Label, OptionList, Static
+from textual.widgets import Footer, Label, OptionList, Static
 
 from ... import overview, registry, resume
 from ...agents import source_of
 from ...revalidate import Identity
+from ...tui.header import SafeHeader
 from ...tui.keys import nav_bindings
 from ...tui.rows import highlighted_key, set_rows
 from ..base import InboxScreen, ScreenTarget
@@ -141,7 +142,7 @@ class HomeScreen(InboxScreen):
     _shown: tuple[HomeState, frozenset[Identity] | None] | None = None
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("", id="counts")
         yield Static("", id="status")
         yield Static("", id="recommended")

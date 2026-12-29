@@ -7,11 +7,12 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.message import Message
-from textual.widgets import Footer, Header, Static, TextArea
+from textual.widgets import Footer, Static, TextArea
 
 from ... import export, overview, resume
 from ...agents import source_of
 from ...tui.background import CancelToken, Done, Failed, start_daemon
+from ...tui.header import SafeHeader
 from ..base import InboxScreen
 from ..state import short_path
 
@@ -115,7 +116,7 @@ class DetailScreen(InboxScreen):
         self.thread = thread
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static(Text(resume.label(self.thread), style="bold"), id="detail-title")
         yield Static("", id="detail-head")
         yield Static("", id="tail-heading")

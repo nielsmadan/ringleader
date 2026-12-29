@@ -7,9 +7,10 @@ from typing import ClassVar
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
-from textual.widgets import Button, Footer, Header, Log, Static
+from textual.widgets import Button, Footer, Log, Static
 
 from ...tui.background import CancelToken, Done, Failed
+from ...tui.header import SafeHeader
 from ...tui.runner import CommandRun
 from ...usage.remote_render import InboxReport, inbox_reports, inbox_reports_text
 from ...usage.remote_types import InvalidPayload, Provider, Scope
@@ -78,7 +79,7 @@ class UsageScreen(InboxScreen):
         self._reports: dict[ReportKey, InboxReport] = {}
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         with Horizontal(id="usage-views"):
             for view in VIEWS:
                 yield Button(
