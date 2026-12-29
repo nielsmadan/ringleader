@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Iterator
@@ -25,7 +24,9 @@ from .checkpoint import (
     CheckpointRefusal,
     CheckpointRequest,
     CheckpointResult,
-    PrivateProjection,
+    Installation,
+    InstallationCheck,
+    Projection,
     hiding_content,
     publish_checkpoint,
 )
@@ -35,8 +36,7 @@ from .model import Checkpoint, Conversation, Identity, PreservationError
 from .operations import ContextCount, digest, encode
 from .pi import PROFILE, PiAdapter, read_rows
 from .snapshot import SourceSnapshot, pi_parents_from_rows
-from .verification import TIERS, VerificationRecord, load_verified
-from .verify.wrapper import with_wrapper_hint
+from .verification import VerificationRecord
 
 AGENT = "pi"
 MAX_BYTES = 128 * 1024 * 1024
@@ -59,7 +59,7 @@ class CustomKind:
 
 
 @dataclass(frozen=True)
-class PiProjection(PrivateProjection):
+class PiProjection(Projection):
     origins: dict[str, AssistantOrigin]
     customs: dict[str, CustomKind]
 
@@ -208,32 +208,9 @@ def installation_identity(executable: str) -> str:
     return digest(encode(tuple(digest(path.read_bytes()) for path in files)))
 
 
-@dataclass(frozen=True)
-class Installation:
-    executable: str
-    identity: str
-    seal: tuple[tuple[int, ...], ...]
-
-
-def _installed(executable: str | None = None) -> str | None:
-    found = executable or shutil.which("pi")
-    return str(Path(found).resolve()) if found else None
-
-
-def _seal(executable: str) -> tuple[tuple[int, ...], ...]:
-    return tuple(
-        (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        for path in installation_files(executable)
-        for info in (path.stat(),)
-    )
-
-
-def installation(named: str | None = None) -> Installation | None:
-    executable = _installed(named)
-    if executable is None:
-        return None
-    seal = _seal(executable)
-    return Installation(executable, installation_identity(executable), seal)
+INSTALLATION = InstallationCheck(
+    AGENT, AGENT, "Pi", files=installation_files, identity=installation_identity
+)
 
 
 def _displayed(row: dict[str, Any], shown: bool) -> dict[str, Any]:
@@ -315,33 +292,17 @@ class CheckpointWriter(PiAdapter):
         ]
         return read_rows(rows, stage.identity)
 
-    def _require_unchanged(self) -> None:
-        installed = self.installed
-        if (
-            _installed(self.named) != installed.executable
-            or _seal(installed.executable) != installed.seal
-        ):
-            raise CheckpointRefusal(
-                "writer_changed",
-                with_wrapper_hint("The Pi installation changed", AGENT, installed.executable),
-            )
-
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         try:
-            self._require_unchanged()
+            INSTALLATION.require_unchanged(self.installed, self.named)
             result = super().inspect_target(roots, runner)
-            self._require_unchanged()
+            INSTALLATION.require_unchanged(self.installed, self.named)
         except CheckpointRefusal:
             raise
         except (OSError, subprocess.SubprocessError, PreservationError):
-            raise CheckpointRefusal(
-                "unsupported_writer",
-                with_wrapper_hint(
-                    "Could not check the installed Pi", AGENT, self.installed.executable
-                ),
-            ) from None
+            raise INSTALLATION.check_failed(self.installed.executable) from None
         if not result.supported or result.runtime_version not in self.verified:
-            raise _unverified(self.installed.executable)
+            raise INSTALLATION.unverified(self.installed.executable)
         return replace(
             result,
             target_configuration=(
@@ -353,43 +314,10 @@ class CheckpointWriter(PiAdapter):
         )
 
 
-def _unverified(executable: str | None = None) -> CheckpointRefusal:
-    return CheckpointRefusal(
-        "unsupported_writer",
-        with_wrapper_hint(
-            "The installed Pi has no passing fork check. Run "
-            "rl doctor --verify-conversion pi --verified PATH, and again after every Pi update",
-            AGENT,
-            executable,
-        ),
-    )
-
-
 def _adapter(
     request: CheckpointRequest, projection: PiProjection, *, executable: str | None = None
 ) -> Adapter:
-    try:
-        installed = installation(executable)
-        records = tuple(
-            item
-            for item in load_verified(request.verified)
-            if installed is not None
-            and (item.agent, item.tier) == (AGENT, TIERS[AGENT])
-            and item.installation == installed.identity
-        )
-    except (OSError, PreservationError):
-        raise CheckpointRefusal(
-            "unsupported_writer",
-            with_wrapper_hint(
-                "Could not read the Pi installation or its verification",
-                AGENT,
-                executable or shutil.which("pi"),
-            ),
-        ) from None
-    if installed is None:
-        raise CheckpointRefusal("unsupported_writer", "Pi is not on PATH")
-    if not records:
-        raise _unverified(installed.executable)
+    installed, records = INSTALLATION.verified(request.verified, executable)
     writer = CheckpointWriter(installed, records, request, projection, executable)
     return Adapter(AGENT, writer, writer)
 

@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .. import codex_checkpoint, codex_state, native
+from .. import codex_state, native
 from ..capabilities import NativeRoots, NativeStage, TargetRequest
+from ..checkpoint import executable_identity
 from ..codex import PROFILE, CodexAdapter, cli_version, read_rollout
 from ..compare import compare
 from ..model import (
@@ -825,7 +826,7 @@ def probe(executable: str, base: Path) -> tuple[str, str]:
 
 def run(executable: str, workdir: Path) -> HarnessResult:
     workdir = require_outside_checkout(workdir)
-    installation = codex_checkpoint.executable_identity(executable)
+    installation = executable_identity(executable)
     version, schema = probe(executable, workdir / "probe")
     multi_agent_version, fresh_body = probe_fresh(executable, workdir / "fresh")
     target = candidate(executable, version, schema, multi_agent_version)
@@ -851,9 +852,7 @@ def run(executable: str, workdir: Path) -> HarnessResult:
         LookupError,
     ) as exc:
         warning = f"fork-checkpoint stays refused, its check did not pass: {exc}"
-    require_equal(
-        codex_checkpoint.executable_identity(executable), installation, "unchanged Codex executable"
-    )
+    require_equal(executable_identity(executable), installation, "unchanged Codex executable")
     return HarnessResult(
         version,
         f"PASS Codex {version}: native exec/patch/completed-output parser probes; "

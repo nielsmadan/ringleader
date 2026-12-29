@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from .. import codex_checkpoint
-from ..checkpoint import CheckpointRefusal, CheckpointRequest
+from ..checkpoint import CheckpointRefusal, CheckpointRequest, executable_identity
 from ..operations import digest
 from ..verification import (
     HARNESS_VERSION,
@@ -341,7 +341,7 @@ def verify_checkpoint_fork(executable: str, base: Path, version: str, schema: st
                 datetime.now(UTC).isoformat(timespec="seconds"),
                 schema,
                 harness_inputs(AGENT),
-                codex_checkpoint.executable_identity(executable),
+                executable_identity(executable),
             ),
         )
         lineage_reg = base / "lineage-registry.json"

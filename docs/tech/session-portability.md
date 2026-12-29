@@ -33,7 +33,7 @@ rl session fork-checkpoint \
 
 The fork carries a full working session: tool calls and results, images, custom messages,
 branch summaries and compactions. It reads and writes through the ordinary Pi adapter and
-`ConversionService`. `pi_checkpoint.py` adds the rules for the sealed copy, the destination
+`PrivateConversionService`. `pi_checkpoint.py` adds the rules for the sealed copy, the destination
 model and the installed Pi; `pi_history.py` puts rows that the ordinary reader refuses into the
 form in which Pi sends them to the model.
 
@@ -325,7 +325,7 @@ of 2.6 GiB of memory. Both grow with the size and the number of rows.
 `rl session fork-checkpoint --source-agent claude` takes the same flags, refusal shape,
 path rules and retry key as the [Pi handoff](#detached-pi-checkpoint-handoff). Like that one
 it carries a full working session, with tool calls and results, images and compactions, and
-reads and writes through the ordinary Claude adapter and `ConversionService`. `claude_checkpoint.py` adds only the rules for the sealed copy, the
+reads and writes through the ordinary Claude adapter and `PrivateConversionService`. `claude_checkpoint.py` adds only the rules for the sealed copy, the
 destination model and the installed executable.
 
 ```sh
@@ -395,9 +395,9 @@ Pass all of these on **every** launch and resume, not only the first:
 
 ### Private journal and recovery
 
-Session content can hold anything a tool printed, so checkpoint forks use
-`PrivateConversionService` (`private.py`), which any checkpoint writer can use by returning
-a `PrivateProjection`. Ordinary conversions keep their full copy in the journal as before.
+Session content can hold anything a tool printed, so all checkpoint forks publish through
+`PrivateConversionService` (`private.py`). Ordinary conversions keep using `ConversionService`
+with their full copy in the journal as before.
 
 - `journal.json` and `receipt.json` hold IDs, digests, sizes, paths and kinds. They are
   written before any content.

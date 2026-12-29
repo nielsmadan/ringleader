@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -27,7 +25,9 @@ from .checkpoint import (
     CheckpointRefusal,
     CheckpointRequest,
     CheckpointResult,
-    PrivateProjection,
+    Installation,
+    InstallationCheck,
+    Projection,
     hiding_content,
     publish_checkpoint,
 )
@@ -36,8 +36,7 @@ from .launch import ProbeRunner
 from .model import Conversation, Identity, Message, PreservationError
 from .operations import ContextCount
 from .snapshot import SourceSnapshot, claude_parents_from_rows
-from .verification import TIERS, VerificationRecord, load_verified
-from .verify.wrapper import with_wrapper_hint
+from .verification import VerificationRecord
 
 AGENT = "claude-code"
 PROVIDER = "anthropic"
@@ -151,7 +150,7 @@ def _hidden(conversation: Conversation) -> tuple[ContextCount, ...]:
     return tuple(ContextCount(*item) for item in sorted(Counter(hidden.values()).items()))
 
 
-def _project(request: CheckpointRequest, data: bytes, identity: Identity) -> PrivateProjection:
+def _project(request: CheckpointRequest, data: bytes, identity: Identity) -> Projection:
     if request.destination_provider != PROVIDER:
         raise CheckpointRefusal(
             "unsupported_destination", f"Claude Code sessions need the provider {PROVIDER}"
@@ -173,7 +172,7 @@ def _project(request: CheckpointRequest, data: bytes, identity: Identity) -> Pri
             raise _refuse_unfinished("a tool call in its last turn has no result")
         parents = claude_parents_from_rows(rows, identity.native_id, strict=False)
         omitted = {"system_prompt", *(category for row in rows for category in _omitted(row))}
-        return PrivateProjection(
+        return Projection(
             SourceSnapshot(conversation, (), PROFILE.name),
             tuple(sorted(omitted)),
             _hidden(conversation),
@@ -181,34 +180,7 @@ def _project(request: CheckpointRequest, data: bytes, identity: Identity) -> Pri
         )
 
 
-@dataclass(frozen=True)
-class Installation:
-    executable: str
-    identity: str
-    seal: tuple[int, ...]
-
-
-def executable_identity(executable: str) -> str:
-    with Path(executable).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def _seal(executable: str) -> tuple[int, ...]:
-    info = Path(executable).stat()
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-def _installed(executable: str | None = None) -> str | None:
-    found = executable or shutil.which("claude")
-    return str(Path(found).resolve()) if found else None
-
-
-def installation(named: str | None = None) -> Installation | None:
-    executable = _installed(named)
-    if executable is None:
-        return None
-    seal = _seal(executable)
-    return Installation(executable, executable_identity(executable), seal)
+INSTALLATION = InstallationCheck(AGENT, "claude", "Claude Code", update_name="Claude")
 
 
 def _with_model(data: bytes, model: str) -> bytes:
@@ -245,33 +217,15 @@ class CheckpointWriter(ClaudeAdapter):
             stage, files=(replace(transcript, data=_with_model(transcript.data, self.model)),)
         )
 
-    def _require_unchanged(self) -> None:
-        installed = self.installed
-        if (
-            _installed(self.named) != installed.executable
-            or _seal(installed.executable) != installed.seal
-        ):
-            raise CheckpointRefusal(
-                "writer_changed",
-                with_wrapper_hint(
-                    "The Claude Code installation changed", AGENT, installed.executable
-                ),
-            )
-
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         try:
-            self._require_unchanged()
+            INSTALLATION.require_unchanged(self.installed, self.named)
             result = super().inspect_target(roots, runner)
-            self._require_unchanged()
+            INSTALLATION.require_unchanged(self.installed, self.named)
         except (OSError, subprocess.SubprocessError):
-            raise CheckpointRefusal(
-                "unsupported_writer",
-                with_wrapper_hint(
-                    "Could not check the installed Claude Code", AGENT, self.installed.executable
-                ),
-            ) from None
+            raise INSTALLATION.check_failed(self.installed.executable) from None
         if not result.supported or result.runtime_version not in self._versions():
-            raise _unverified(self.installed.executable)
+            raise INSTALLATION.unverified(self.installed.executable)
         return replace(
             result,
             target_configuration=(
@@ -286,20 +240,8 @@ class CheckpointWriter(ClaudeAdapter):
         return frozenset(f"{version} (Claude Code)" for version in self.verified)
 
 
-def _unverified(executable: str | None = None) -> CheckpointRefusal:
-    return CheckpointRefusal(
-        "unsupported_writer",
-        with_wrapper_hint(
-            "The installed Claude Code has no passing fork check. Run "
-            "rl doctor --verify-conversion claude --verified PATH, and again after every Claude update",
-            AGENT,
-            executable,
-        ),
-    )
-
-
 def _adapter(
-    request: CheckpointRequest, _: PrivateProjection, *, executable: str | None = None
+    request: CheckpointRequest, _: Projection, *, executable: str | None = None
 ) -> Adapter:
     try:
         project_slug(request.destination_cwd)
@@ -307,28 +249,7 @@ def _adapter(
         raise CheckpointRefusal(
             "unsafe_path", "The destination directory's path is too long for Claude Code"
         ) from None
-    try:
-        installed = installation(executable)
-        records = tuple(
-            item
-            for item in load_verified(request.verified)
-            if installed is not None
-            and (item.agent, item.tier) == (AGENT, TIERS[AGENT])
-            and item.installation == installed.identity
-        )
-    except (OSError, PreservationError):
-        raise CheckpointRefusal(
-            "unsupported_writer",
-            with_wrapper_hint(
-                "Could not read the Claude Code installation or its verification",
-                AGENT,
-                executable or shutil.which("claude"),
-            ),
-        ) from None
-    if installed is None:
-        raise CheckpointRefusal("unsupported_writer", "Claude Code is not on PATH")
-    if not records:
-        raise _unverified(installed.executable)
+    installed, records = INSTALLATION.verified(request.verified, executable)
     writer = CheckpointWriter(installed, records, request, executable)
     return Adapter(AGENT, writer, writer)
 

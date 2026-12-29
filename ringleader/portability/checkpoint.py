@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -32,13 +34,14 @@ from .private import (
 )
 from .service import (
     ConversionRequest,
-    ConversionService,
     LineageMirror,
     OperationConflict,
     PreparedConversion,
     TargetChanged,
 )
 from .snapshot import SourceParents, SourceSnapshot, check_source_parents
+from .verification import TIERS, VerificationRecord, load_verified
+from .verify.wrapper import with_wrapper_hint
 
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
 LINEAGE_LOCK_TIMEOUT = 5.0
@@ -81,10 +84,6 @@ class CheckpointResult:
     destination_provider: str
     destination_model: str
     omitted_setup: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class PrivateCheckpointResult(CheckpointResult):
     hidden_context: tuple[ContextCount, ...]
 
 
@@ -101,12 +100,125 @@ class DiscardResult:
 class Projection:
     snapshot: SourceSnapshot
     omitted_setup: tuple[str, ...]
+    hidden_context: tuple[ContextCount, ...]
     source_parents: SourceParents = field(default_factory=SourceParents, kw_only=True)
 
 
 @dataclass(frozen=True)
-class PrivateProjection(Projection):
-    hidden_context: tuple[ContextCount, ...]
+class Installation:
+    executable: str
+    identity: str
+    seal: tuple[tuple[int, ...], ...]
+
+
+def executable_identity(executable: str) -> str:
+    with Path(executable).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _file_seal(path: Path) -> tuple[int, ...]:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _single_file(executable: str) -> tuple[Path, ...]:
+    return (Path(executable),)
+
+
+def _any_record(_: VerificationRecord) -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class InstallationCheck:
+    agent: str
+    command: str
+    name: str
+    update_name: str | None = None
+    files: Callable[[str], tuple[Path, ...]] = _single_file
+    identity: Callable[[str], str] = executable_identity
+    accept_record: Callable[[VerificationRecord], bool] = _any_record
+
+    def installed(self, executable: str | None = None) -> str | None:
+        found = executable or shutil.which(self.command)
+        return str(Path(found).resolve()) if found else None
+
+    def seal(self, executable: str) -> tuple[tuple[int, ...], ...]:
+        return tuple(_file_seal(path) for path in self.files(executable))
+
+    def installation(self, named: str | None = None) -> Installation | None:
+        executable = self.installed(named)
+        if executable is None:
+            return None
+        seal = self.seal(executable)
+        identity = self.identity(executable)
+        if self.seal(executable) != seal:
+            raise CheckpointRefusal(
+                "writer_changed",
+                with_wrapper_hint(f"The {self.name} installation changed", self.agent, executable),
+            )
+        return Installation(executable, identity, seal)
+
+    def unverified(self, executable: str | None = None) -> CheckpointRefusal:
+        updated = self.update_name or self.name
+        return CheckpointRefusal(
+            "unsupported_writer",
+            with_wrapper_hint(
+                f"The installed {self.name} has no passing fork check. Run "
+                f"rl doctor --verify-conversion {self.command} --verified PATH, "
+                f"and again after every {updated} update",
+                self.agent,
+                executable,
+            ),
+        )
+
+    def require_unchanged(self, installed: Installation, named: str | None = None) -> None:
+        if (
+            self.installed(named) != installed.executable
+            or self.seal(installed.executable) != installed.seal
+        ):
+            raise CheckpointRefusal(
+                "writer_changed",
+                with_wrapper_hint(
+                    f"The {self.name} installation changed", self.agent, installed.executable
+                ),
+            )
+
+    def check_failed(self, executable: str) -> CheckpointRefusal:
+        return CheckpointRefusal(
+            "unsupported_writer",
+            with_wrapper_hint(f"Could not check the installed {self.name}", self.agent, executable),
+        )
+
+    def verified(
+        self, verified_path: Path, executable: str | None = None
+    ) -> tuple[Installation, tuple[VerificationRecord, ...]]:
+        try:
+            installed = self.installation(executable)
+            records = tuple(
+                item
+                for item in load_verified(verified_path)
+                if installed is not None
+                and (item.agent, item.tier) == (self.agent, TIERS[self.agent])
+                and item.installation == installed.identity
+                and self.accept_record(item)
+            )
+        except CheckpointRefusal:
+            raise
+        except (OSError, PreservationError):
+            raise CheckpointRefusal(
+                "unsupported_writer",
+                with_wrapper_hint(
+                    f"Could not read the {self.name} installation or its verification",
+                    self.agent,
+                    executable or shutil.which(self.command),
+                ),
+            ) from None
+        if installed is None:
+            raise CheckpointRefusal("unsupported_writer", f"{self.name} is not on PATH")
+        if not records:
+            raise self.unverified(installed.executable)
+        return installed, records
 
 
 @dataclass(frozen=True)
@@ -294,7 +406,7 @@ def _without_content(
 
 def _receipt(
     request: CheckpointRequest,
-    projection: PrivateProjection,
+    projection: Projection,
     prepared: PreparedConversion,
 ) -> Receipt:
     stage = prepared.artifacts.stage
@@ -318,8 +430,8 @@ def _receipt(
     )
 
 
-def _private_result(status: str, receipt: Receipt) -> PrivateCheckpointResult:
-    return PrivateCheckpointResult(
+def _result(status: str, receipt: Receipt) -> CheckpointResult:
+    return CheckpointResult(
         status,
         receipt.operation_id,
         receipt.source.agent,
@@ -338,10 +450,10 @@ def _publish_private(
     service: PrivateConversionService,
     request: CheckpointRequest,
     conversion: ConversionRequest,
-    projection: PrivateProjection,
+    projection: Projection,
     guard: Callable[[], None],
     unsupported_history: str,
-) -> PrivateCheckpointResult:
+) -> CheckpointResult:
     title = f"Fork of {request.source_id}"
     with hiding_content("unsupported_history", unsupported_history):
         prepared = service.prepare(
@@ -372,7 +484,7 @@ def _publish_private(
             raise CheckpointRefusal("operation_conflict", str(exc)) from None
         except TargetChanged as exc:
             raise CheckpointRefusal("writer_changed", str(exc)) from None
-    return _private_result("already_created" if result.reused else "created", result.receipt)
+    return _result("already_created" if result.reused else "created", result.receipt)
 
 
 def discard_checkpoint(operations: Path, operation_id: str) -> DiscardResult | CheckpointResult:
@@ -401,7 +513,7 @@ def discard_checkpoint(operations: Path, operation_id: str) -> DiscardResult | C
             result.native_path,
             result.unverified_files,
         )
-    return _private_result("already_created", result)
+    return _result("already_created", result)
 
 
 def _check_fork_exclusions(
@@ -528,57 +640,17 @@ def _publish_checkpoint[P: Projection](
                 raise CheckpointRefusal("source_changed", "Checkpoint changed before publication")
 
         mirror = LineageMirror(shared_lineage, LINEAGE_LOCK_TIMEOUT)
-        if isinstance(projection, PrivateProjection):
-            return _publish_private(
-                PrivateConversionService(
-                    adapters,
-                    runner,
-                    registry_path=registry,
-                    operations_path=journal,
-                    lineage_mirror=mirror,
-                ),
-                request,
-                conversion,
-                projection,
-                guard,
-                harness.unsupported_history,
-            )
-        service = ConversionService(
-            adapters,
-            runner,
-            registry_path=registry,
-            operations_path=journal,
-            lineage_mirror=mirror,
-        )
-        try:
-            prepared = service.prepare(
-                conversion,
-                snapshot=projection.snapshot,
-                parents_checked=True,
-                source_parents=projection.source_parents,
-            )
-            result = service.publish(prepared, operation_id=request.operation_id, guard=guard)
-        except RegistryBusy:
-            raise CheckpointRefusal(
-                "registry_busy",
-                f"Default registry is busy after {LINEAGE_LOCK_TIMEOUT:g}s; "
-                "repeat the command with the same operation ID",
-            ) from None
-        except OperationConflict as exc:
-            raise CheckpointRefusal("operation_conflict", str(exc)) from exc
-        except TargetChanged as exc:
-            raise CheckpointRefusal("writer_changed", str(exc)) from exc
-        if result.lifecycle != "active":
-            raise CheckpointRefusal("operation_conflict", "Cannot verify the published child")
-        return CheckpointResult(
-            "already_created" if result.reused else "created",
-            request.operation_id,
-            harness.agent,
-            result.target.native_id,
-            str(home),
-            str(cwd),
-            str(home / result.source_ref),
-            request.destination_provider,
-            request.destination_model,
-            projection.omitted_setup,
+        return _publish_private(
+            PrivateConversionService(
+                adapters,
+                runner,
+                registry_path=registry,
+                operations_path=journal,
+                lineage_mirror=mirror,
+            ),
+            request,
+            conversion,
+            projection,
+            guard,
+            harness.unsupported_history,
         )
