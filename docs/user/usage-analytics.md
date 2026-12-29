@@ -264,9 +264,13 @@ deduplicated, non-overlapping integer token counts (`input`, `output`, `cache_re
 `root_session_id` and a per-harness `coverage` summary (containing no file or directory paths).
 
 - **Counting per agent:**
-  - **Claude:** streaming blocks sharing a `message.id` within one file collapse to the final line,
-    and copies across files are counted once in sorted file order. `input`, `cache_read`, and
-    `cache_write` are already disjoint; `5m`/`1h` cache-write subsets are not added again.
+  - **Claude:** streaming blocks sharing a `message.id` within one file collapse to the final line.
+    When the same `message.id` appears in multiple session files, rows marked as copied from
+    another session (`requestSessionId` or `forkedFrom.sessionId` naming a different session) yield
+    to an unmarked row so the message is credited to the session where it was first written; when
+    the original is missing or excluded, or when multiple files carry no copy marker, the tie
+    breaks stably by sorted file path order. `input`, `cache_read`, and `cache_write` are already
+    disjoint; `5m`/`1h` cache-write subsets are not added again.
   - **Codex:** counts incremental `codex_last_token_usage` only, subtracting `cached_input_tokens`
     from `input_tokens` so `input` and `cache_read` do not overlap (records with
     `cached_input_tokens > input_tokens` are skipped and mark `invalid_usage`). Paired

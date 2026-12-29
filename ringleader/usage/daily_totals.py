@@ -365,7 +365,10 @@ def _event_order(event: _Event) -> tuple[str, int]:
     return (event.source or "", event.record_line or 0)
 
 
-def _dedupe_claude(events: Sequence[_Event]) -> list[_Event]:
+def _dedupe_claude(
+    events: Sequence[_Event],
+    copied_rows: Collection[tuple[str, int]] = (),
+) -> list[_Event]:
     ordered = sorted(events, key=_event_order)
     by_file_event: dict[tuple[str, str], _Event] = {}
     unkeyed: list[_Event] = []
@@ -381,11 +384,18 @@ def _dedupe_claude(events: Sequence[_Event]) -> list[_Event]:
                 unkeyed.append(event)
         else:
             unkeyed.append(event)
-    chosen: dict[str, _Event] = {}
+    copied = frozenset(copied_rows)
+    chosen: dict[str, tuple[bool, _Event]] = {}
     for (_source, event_id), event in sorted(by_file_event.items()):
-        if event_id not in chosen:
-            chosen[event_id] = event
-    return [*chosen.values(), *unkeyed]
+        is_copy = (
+            event.source is not None
+            and event.record_line is not None
+            and (event.source, event.record_line) in copied
+        )
+        existing = chosen.get(event_id)
+        if existing is None or (existing[0] and not is_copy):
+            chosen[event_id] = (is_copy, event)
+    return [*(event for _is_copy, event in chosen.values()), *unkeyed]
 
 
 def _dedupe_codex(
@@ -444,12 +454,13 @@ def _dedupe_all(
     by_harness: Mapping[str, Sequence[_Event]],
     codex_obs: Mapping[tuple[str, int], _TokenSignature],
     rejected_codex_lines: frozenset[tuple[str, int]],
+    claude_copied_rows: Collection[tuple[str, int]] = (),
 ) -> tuple[list[_Event], int]:
     deduped: list[_Event] = []
     cumulative_only = 0
     for harness, events in by_harness.items():
         if harness == "claude":
-            deduped.extend(_dedupe_claude(events))
+            deduped.extend(_dedupe_claude(events, claude_copied_rows))
         elif harness == "codex":
             codex_kept, matched = _dedupe_codex(events, codex_obs)
             deduped.extend(codex_kept)
@@ -598,7 +609,7 @@ def _merge_source_coverage(
     return states
 
 
-def count_day(
+def count_day(  # noqa: PLR0913 -- every input is injected so counting stays pure
     facts: DayFacts,
     sources: Sequence[SourceCoverageInput],
     *,
@@ -606,6 +617,7 @@ def count_day(
     zone: tzinfo,
     folder_matcher: Callable[[str | None], bool | None] | None = None,
     extra_excluded: Mapping[str, Collection[ExcludedKey]] | None = None,
+    claude_copied_rows: Collection[tuple[str, int]] = (),
 ) -> DailyTotalsResult:
     states = _merge_source_coverage(sources, extra_excluded)
     harnesses = frozenset(states)
@@ -636,7 +648,12 @@ def count_day(
         else:
             by_harness[parsed.harness].append(parsed)
 
-    deduped, cumulative_only = _dedupe_all(by_harness, codex_obs, frozenset(rejected_codex_lines))
+    deduped, cumulative_only = _dedupe_all(
+        by_harness,
+        codex_obs,
+        frozenset(rejected_codex_lines),
+        claude_copied_rows=claude_copied_rows,
+    )
     if cumulative_only:
         states["codex"].record_counting_gap("cumulative_only", cumulative_only)
 
