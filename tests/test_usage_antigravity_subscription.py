@@ -439,7 +439,9 @@ def test_shell_wrapper_timeout_kills_group_and_stdout_helper_exits_cleanly(
         encoding="utf-8",
     )
     agy.chmod(0o755)
-    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 0.3)
+    # The deadline starts before the script launches: a few seconds, so the only
+    # way this fails is the timeout not ending the script and its child.
+    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 3.0)
     assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
     (err,) = json.loads(capsys.readouterr().out)["results"]
     assert err["diagnostic"]["code"] == "antigravity_timeout"
