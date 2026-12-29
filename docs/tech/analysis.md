@@ -99,11 +99,28 @@ session, a transcript that exists both live and archived, a subagent copied into
 index stores every copy. Every rollup collapses them at read time:
 
 ```sql
-ROW_NUMBER() OVER (PARTITION BY dedupe_key ORDER BY t.sort_key, r.line) ... WHERE rn = 1
+ROW_NUMBER() OVER (PARTITION BY dedupe_key ORDER BY r.is_copy, t.sort_key, r.line) ... WHERE rn = 1
 ```
 
-- `sort_key` is `str(path)`. It matches the order the Claude usage reader walks files in, so
-  `rl analyze` and `rl usage` agree on which copy wins.
+- `is_copy` comes from `usage.claude.is_copied_row()` during Claude extraction (`0` for Codex) and
+  marks copied fork rows on `requests`, `tool_calls`, and `user_messages` (`requestSessionId` or
+  `forkedFrom.sessionId` naming another session than the row's own). Because current Claude Code
+  marks only copied `assistant` rows with `requestSessionId`, any `user` message that is an
+  ancestor of a marked row along `parentUuid` / `logicalParentUuid` is also marked `is_copy = 1`;
+  a copied user row at the end of the history that no assistant row answered (such as an interrupt
+  or unanswered prompt) has no marked descendant, so path order still decides for it.
+  Unmarked rows win over marked copies, then `sort_key` (`str(path)`), matching `ClaudeUsageReader`
+  and `rl usage daily --totals` so `rl analyze` and `rl usage` agree on which copy wins.
+  Selector-filtered rollups look up only the `dedupe_key`s touched by selected transcripts and
+  partition them over the visible agent/archived pool before filtering to the selected project, so
+  filtering to a fork's project leaves out copied messages credited to another project (matching
+  `rl usage daily --totals --folder`). `session_detail` partitions over live transcripts of that
+  agent when viewing a live session (matching default live-only `rl analyze` and `rl usage
+  session`), or over both live and archived transcripts when viewing an archived session, before
+  filtering to the requested session. Because `message_labels` keys include `session_id`, a copied
+  message whose credit moves from an earlier-sorting fork back to its original leaves the old fork
+  label orphaned in `labels.sqlite` (never attaching to another message) and appears unlabelled
+  under the original until the next `--label` run.
 - The dedupe key is per table. Claude requests use `message id|request id`, calls use the
   `tool_use` id and messages use the record uuid. Codex keys include the rollout key and a line
   or sequence number, so two rollouts never collapse into each other.

@@ -229,9 +229,11 @@ fingerprint. Fingerprints use device, inode, size, nanosecond mtime and ctime, a
 companion files where applicable. A missing companion has its own signature value.
 
 - Claude keeps the last assistant row with usable token counts for each `(message.id, requestId)`
-  pair in a file. That row supplies the timestamp and all counts. Each report credits the first
-  file in sorted path order for each pair. A growing file is read again so a later row can
-  replace an earlier count.
+  pair in a file, along with whether that row is a fork copy (`is_copied_row`: `requestSessionId`
+  or `forkedFrom.sessionId` naming another session than the row's own). That row supplies the
+  timestamp and all counts. Across files, unmarked rows win over marked copies, and ties break by
+  sorted path order (`prefer_original`), matching `daily_totals.py` and `analysis/rollups.py`. A
+  growing file is read again so a later row can replace an earlier count.
 - Codex usage variants include `REPLAY_VERSION`. Latest captured windows use a separate
   namespace and store only the latest snapshot per window kind within each rollout.
   An I/O failure reading project metadata still yields uncached usage with an unknown
@@ -624,11 +626,15 @@ manual checks, see [provider usage](../reference/provider-usage.md).
   (`<proj>/subagent-artifacts/<uuid>_reviewer_transcript.jsonl`) are not read: each duplicates a
   nested run, so counting both double-counts the reviewer's tokens.
 - **`rl usage session <id>` must agree with `--by session`.** Claude records are deduped by
-  (message id, requestId), first file in sorted path order wins, and a resumed or forked session
-  copies its parent's lines with the same ids. So for Claude the command reads every transcript in
-  the target's own project directory (where resumes and forks land) up to the target, and keeps
-  only the target's records. A copy filed under a different project directory is not seen. The
-  other readers open only files whose name carries the id prefix.
+  `(message.id, requestId)` using the shared rule (`is_copied_row` / `prefer_original`): unmarked
+  rows win over marked copies (`requestSessionId` or `forkedFrom.sessionId` naming another
+  session), then sorted file path order. For Claude, the command first reads transcripts in the
+  target's own project directory up to the target; only if a target row still remains marked as a
+  copy after that pass does it scan the remaining visible files so an unmarked original sorting
+  later (or in another project directory) still wins. `rl usage local --archived` preserves copy
+  status across the live-and-archived merge so an archived unmarked original beats a live fork
+  copy. Excluded files are never opened. The other readers open only files whose name carries the
+  id prefix.
 - **`rl usage windows` reads Codex rollouts newest first.** It stops once both windows have their
   latest snapshot, or, while one kind is still missing, once the files are more than a week older
   than the newest snapshot found. A kind last seen over a week before the newest snapshot is

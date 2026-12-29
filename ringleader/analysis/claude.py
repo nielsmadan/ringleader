@@ -11,7 +11,7 @@ from .. import exclusions
 from ..portability import claude_chain
 from ..portability.model import PreservationError
 from ..usage.base import as_dict
-from ..usage.claude import claude_tokens, request_ids, session_of
+from ..usage.claude import claude_tokens, is_copied_row, request_ids, session_of
 from . import build, taxonomy
 from .facts import (
     COMMAND_CHARS,
@@ -75,6 +75,7 @@ class _Call:
     input_preview: str
     edit_old_hash: str | None
     edit_new_hash: str | None
+    is_copy: bool = False
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ class _Outcome:
 class _Scan:
     main: bool
     key: str
+    session_id: str
     graph: list[Row] = field(default_factory=list)
     requests: list[tuple[str | None, RequestFact]] = field(default_factory=list)
     request_keys: set[str] = field(default_factory=set)
@@ -107,6 +109,7 @@ class _Scan:
     compactions: list[CompactionFact] = field(default_factory=list)
     texts: list[tuple[str | None, str]] = field(default_factory=list)
     events: list[tuple[str | None, LastEvent]] = field(default_factory=list)
+    copied_uuids: set[str] = field(default_factory=set)
     api_errors: int = 0
     cwd: str | None = None
     git_branch: str | None = None
@@ -228,7 +231,9 @@ def _file_path(tool: str, raw: Row) -> str | None:
     return taxonomy.patch_path(_text(raw.get("input")))
 
 
-def _call(block: Row, uuid: str | None, line: int, timestamp: str, key: str) -> _Call:
+def _call(
+    block: Row, uuid: str | None, line: int, timestamp: str, key: str, *, is_copy: bool = False
+) -> _Call:
     tool = str(block.get("name") or "")
     raw = as_dict(block.get("input"))
     command = _text(raw.get("command"))
@@ -251,11 +256,18 @@ def _call(block: Row, uuid: str | None, line: int, timestamp: str, key: str) -> 
         input_preview=taxonomy.preview(shown, taxonomy.INPUT_PREVIEW_CHARS),
         edit_old_hash=_hash_or_none(raw.get("old_string")),
         edit_new_hash=_hash_or_none(raw.get("new_string")),
+        is_copy=is_copy,
     )
 
 
 def _request(
-    record: Row, line: int, timestamp: str, previous: RequestFact | None, key: str
+    record: Row,
+    line: int,
+    timestamp: str,
+    previous: RequestFact | None,
+    key: str,
+    *,
+    is_copy: bool = False,
 ) -> RequestFact | None:
     message = as_dict(record.get("message"))
     usage = as_dict(message.get("usage"))
@@ -274,6 +286,7 @@ def _request(
         previous=previous,
         skill=_text(record.get("attributionSkill")),
         plugin=_text(record.get("attributionPlugin")),
+        is_copy=is_copy,
     )
 
 
@@ -286,8 +299,11 @@ def _assistant(scan: _Scan, record: Row, line: int, timestamp: str) -> None:
         return
     if message.get("model") == "<synthetic>":
         return
+    copied = is_copied_row(record, scan.session_id)
+    if copied and uuid is not None:
+        scan.copied_uuids.add(uuid)
     previous = scan.requests[-1][1] if scan.requests else None
-    request = _request(record, line, timestamp, previous, scan.key)
+    request = _request(record, line, timestamp, previous, scan.key, is_copy=copied)
     if request is not None and request.dedupe_key not in scan.request_keys:
         scan.request_keys.add(request.dedupe_key)
         scan.requests.append((uuid, request))
@@ -297,7 +313,7 @@ def _assistant(scan: _Scan, record: Row, line: int, timestamp: str) -> None:
             scan.texts.append((uuid, text[-FINAL_TEXT_CHARS:]))
             scan.events.append((uuid, "assistant_text"))
     for block in _blocks(record, "tool_use"):
-        call = _call(block, uuid, line, timestamp, scan.key)
+        call = _call(block, uuid, line, timestamp, scan.key, is_copy=copied)
         scan.calls.append(call)
         scan.call_uuids.setdefault(call.call_id, uuid)
         scan.events.append((uuid, "tool_pending"))
@@ -341,6 +357,7 @@ def _message(scan: _Scan, record: Row, line: int, timestamp: str, text: str) -> 
         text=capped,
         is_interrupt=interrupt,
         slash_command=found.group(1) if found else None,
+        is_copy=is_copied_row(record, scan.session_id),
     )
     scan.messages.append((_text(record.get("uuid")), fact))
     scan.events.append((_text(record.get("uuid")), "interrupt" if interrupt else "user"))
@@ -397,8 +414,8 @@ def _track(scan: _Scan, record: Row, line: int) -> str:
     return timestamp
 
 
-def _scan(path: Path, main: bool, key: str) -> _Scan:
-    scan = _Scan(main=main, key=key)
+def _scan(path: Path, main: bool, key: str, session_id: str) -> _Scan:
+    scan = _Scan(main=main, key=key, session_id=session_id)
     handlers = {"assistant": _assistant, "user": _user, "system": _system}
     for line, record in _records(path):
         timestamp = _track(scan, record, line)
@@ -546,6 +563,7 @@ def _call_fact(seq: int, call: _Call, result: _Result | None, live: bool) -> Too
         on_main_branch=live,
         read_offset=call.read_offset,
         read_limit=call.read_limit,
+        is_copy=call.is_copy,
     )
 
 
@@ -560,15 +578,40 @@ def _rewind(point: Row, child: Row, abandoned: int, calls: tuple[ToolCallFact, .
     )
 
 
+def _copied_ancestors(graph: list[Row], seeds: set[str]) -> frozenset[str]:
+    if not seeds:
+        return frozenset()
+    parents: dict[str, tuple[str, ...]] = {}
+    for row in graph:
+        uid = _text(row.get("uuid"))
+        if uid is None:
+            continue
+        links = tuple(
+            p for key in ("parentUuid", "logicalParentUuid") if (p := _text(row.get(key)))
+        )
+        if links:
+            parents[uid] = links
+    visited: set[str] = set()
+    stack = list(seeds)
+    while stack:
+        current = stack.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        stack.extend(p for p in parents.get(current, ()) if p not in visited)
+    return frozenset(visited)
+
+
 def _last_live[T](items: list[tuple[str | None, T]], off: frozenset[str]) -> T | None:
     return next((value for uuid, value in reversed(items) if uuid not in off), None)
 
 
 def extract_claude(ref: TranscriptRef) -> TranscriptFacts:
     thread = _thread(ref.path)
-    scan = _scan(ref.path, thread.main, thread.thread_key)
+    scan = _scan(ref.path, thread.main, thread.thread_key, thread.session_id)
     branches = _branches(scan.graph)
     off = branches.off
+    copied_ancestors = _copied_ancestors(scan.graph, scan.copied_uuids)
     calls = tuple(
         _call_fact(seq, call, scan.results.get(call.call_id), call.uuid not in off)
         for seq, call in enumerate(scan.calls)
@@ -591,7 +634,10 @@ def extract_claude(ref: TranscriptRef) -> TranscriptFacts:
         api_errors=scan.api_errors,
         requests=tuple(replace(r, on_main_branch=u not in off) for u, r in scan.requests),
         tool_calls=calls,
-        user_messages=tuple(replace(m, on_main_branch=u not in off) for u, m in scan.messages),
+        user_messages=tuple(
+            replace(m, on_main_branch=u not in off, is_copy=m.is_copy or (u in copied_ancestors))
+            for u, m in scan.messages
+        ),
         compactions=tuple(scan.compactions),
         rewinds=tuple(_rewind(p, c, n, calls) for p, c, n in branches.rewinds)
         if thread.main

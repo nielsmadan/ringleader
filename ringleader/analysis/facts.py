@@ -87,6 +87,7 @@ class RequestFact:
     on_main_branch: bool
     skill: str | None
     plugin: str | None
+    is_copy: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class ToolCallFact:
     on_main_branch: bool
     read_offset: int | None = None
     read_limit: int | None = None
+    is_copy: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,7 @@ class UserMessageFact:
     rule_kind: MessageKind | None
     content_hash: str
     on_main_branch: bool
+    is_copy: bool = False
 
 
 @dataclass(frozen=True)

@@ -78,6 +78,7 @@ def call(seq: int, spec: dict[str, Any]) -> ToolCallFact:
         on_main_branch=spec.get("on_main_branch", True),
         read_offset=spec.get("read_offset"),
         read_limit=spec.get("read_limit"),
+        is_copy=spec.get("is_copy", False),
     )
 
 

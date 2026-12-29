@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from .base import UsageRecord
+from .claude import prefer_original
 from .export_core import DayFacts, UsageFact, timestamp_on_day
 from .pricing import estimate
 
@@ -385,17 +386,17 @@ def _dedupe_claude(
         else:
             unkeyed.append(event)
     copied = frozenset(copied_rows)
-    chosen: dict[str, tuple[bool, _Event]] = {}
-    for (_source, event_id), event in sorted(by_file_event.items()):
+    chosen: dict[str, tuple[bool, str, _Event]] = {}
+    for (source_key, event_id), event in sorted(by_file_event.items()):
         is_copy = (
             event.source is not None
             and event.record_line is not None
             and (event.source, event.record_line) in copied
         )
         existing = chosen.get(event_id)
-        if existing is None or (existing[0] and not is_copy):
-            chosen[event_id] = (is_copy, event)
-    return [*(event for _is_copy, event in chosen.values()), *unkeyed]
+        if existing is None or prefer_original(existing[0], existing[1], is_copy, source_key):
+            chosen[event_id] = (is_copy, source_key, event)
+    return [*(event for _is_copy, _source_key, event in chosen.values()), *unkeyed]
 
 
 def _dedupe_codex(

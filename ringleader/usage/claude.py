@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import date
@@ -52,6 +53,39 @@ def is_claude_model(model: str | None) -> bool:
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def norm_id(value: str) -> str:
+    return unicodedata.normalize("NFC", value).casefold()
+
+
+def _valid_origin_id(value: object) -> str | None:
+    if not isinstance(value, str) or not value or value != value.strip() or "\0" in value:
+        return None
+    return value
+
+
+def is_copied_row(record: Mapping[str, Any], fallback_session_id: str) -> bool:
+    row_sid = _valid_origin_id(record.get("sessionId")) or fallback_session_id
+    row_sid_norm = norm_id(row_sid)
+    req_sid = _valid_origin_id(record.get("requestSessionId"))
+    if req_sid is not None and norm_id(req_sid) != row_sid_norm:
+        return True
+    forked = record.get("forkedFrom")
+    if isinstance(forked, Mapping):
+        forked_sid = _valid_origin_id(forked.get("sessionId"))
+        if forked_sid is not None and norm_id(forked_sid) != row_sid_norm:
+            return True
+    return False
+
+
+def prefer_original(
+    existing_copied: bool,
+    existing_path: str,
+    candidate_copied: bool,
+    candidate_path: str,
+) -> bool:
+    return (candidate_copied, candidate_path) < (existing_copied, existing_path)
 
 
 def request_ids(record: Mapping[str, Any]) -> tuple[str | None, str | None]:
@@ -120,34 +154,58 @@ class ClaudeUsageReader:
             return
         all_files = self._files()
         files = sorted(files_since(all_files, since), key=str)
-        if session_prefix:
-            files = _credit_scope(files, session_prefix, self.projects_dir)
-        seen: set[tuple[str | None, str | None]] = set()
+        scope = _credit_scope(files, session_prefix, self.projects_dir) if session_prefix else files
+        if not scope:
+            return
+        chosen: dict[tuple[str | None, str | None], tuple[bool, str, _Credit]] = {}
+        prefix = session_prefix or ""
         with Checkpoint(self.name, self.projects_dir, all_files) as checkpoint:
-            credited = (r for f in files for r in self._cached_records(f, seen, checkpoint))
-            yield from (r for r in credited if r.session_id.startswith(session_prefix or ""))
+            for f in scope:
+                path_str = str(f)
+                for credit in self._cached_credits(f, checkpoint):
+                    existing = chosen.get(credit.request_ids)
+                    if existing is None or prefer_original(
+                        existing[0], existing[1], credit.record.copied, path_str
+                    ):
+                        chosen[credit.request_ids] = (credit.record.copied, path_str, credit)
+            if session_prefix and any(
+                copied and credit.record.session_id.startswith(prefix)
+                for copied, _path, credit in chosen.values()
+            ):
+                scanned = set(scope)
+                for f in files:
+                    if f in scanned:
+                        continue
+                    path_str = str(f)
+                    for credit in self._cached_credits(f, checkpoint):
+                        existing = chosen.get(credit.request_ids)
+                        if existing is not None and prefer_original(
+                            existing[0], existing[1], credit.record.copied, path_str
+                        ):
+                            chosen[credit.request_ids] = (credit.record.copied, path_str, credit)
+        yield from (
+            credit.record
+            for _copied, _path, credit in chosen.values()
+            if credit.record.session_id.startswith(prefix)
+        )
 
     def latest_day(self) -> str | None:
         if not self.available():
             return None
         files = self._files()
         with Checkpoint(self.name, self.projects_dir, files) as checkpoint:
-            return latest_day_of(files, lambda f: self._cached_records(f, set(), checkpoint))
+            return latest_day_of(
+                files, lambda f: (c.record for c in self._cached_credits(f, checkpoint))
+            )
 
-    def _cached_records(
-        self, f: Path, seen: set[tuple[str | None, str | None]], checkpoint: Checkpoint
-    ) -> Iterator[UsageRecord]:
+    def _cached_credits(self, f: Path, checkpoint: Checkpoint) -> Iterator[_Credit]:
         try:
-            credits = checkpoint.load(
+            yield from checkpoint.load(
                 f,
                 lambda: self._file_rows(f),
                 encode=asdict,
                 decode=lambda rows: (_decode_credit(row) for row in rows),
             )
-            for credit in credits:
-                if credit.request_ids not in seen:
-                    seen.add(credit.request_ids)
-                    yield credit.record
         except OSError:
             return
 
@@ -193,9 +251,10 @@ class ClaudeUsageReader:
         if not ts:
             return None
         tokens = claude_tokens({**counts, "cache_creation": usage.get("cache_creation")})
+        sid = session_of(f, self.projects_dir)
         return UsageRecord(
             source="claude",
-            session_id=session_of(f, self.projects_dir),
+            session_id=sid,
             project=o.get("cwd") or decode_project(project_dir(f, self.projects_dir)),
             timestamp=ts,
             provider="anthropic",
@@ -208,4 +267,5 @@ class ClaudeUsageReader:
             nested=_subagents_dir(f, self.projects_dir) is not None,
             reasoning=0,
             total=tokens.total,
+            copied=is_copied_row(o, sid),
         )

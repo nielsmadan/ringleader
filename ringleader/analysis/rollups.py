@@ -20,7 +20,7 @@ from . import store
 from .adapters import TOKENS_ONLY_SOURCES
 from .facts import MAIN_THREAD, CompactionFact
 from .health import HealthScore, Outcome, classify_outcome, health, known_signals
-from .scoping import Filter, days_clause, placeholders, scope_filter, selected
+from .scoping import Filter, days_clause, placeholders, scope_filter, selected, selector_filter
 from .signals import inferred_compactions, is_agent_failure, live_calls
 
 type Dimension = Literal[
@@ -211,26 +211,111 @@ def _source(table: str, flt: Filter, scope: Scope | None) -> tuple[str, str, str
     return head, "r", flt.where, (*day_params, *flt.params)
 
 
-def _deduped(
+def _selector_post_filter(
+    conn: sqlite3.Connection,
+    scope: Scope,
+    projects: Mapping[tuple[str, str], ProjectInfo] | None,
+) -> Filter | None:
+    return selector_filter(conn, scope, projects, columns=("t_agent", "t_session", "t_cwd"))
+
+
+def _deduped(  # noqa: PLR0913 -- shared SQL dedupe helper with optional outer filter
     conn: sqlite3.Connection,
     table: str,
     flt: Filter,
     scope: Scope | None = None,
     columns: str = "r.*",
     condition: str = "1",
+    *,
+    post: Filter | None = None,
 ) -> Iterator[sqlite3.Row]:
     head, source, where, params = _source(table, flt, scope)
     where += f" AND {condition}"
     if table == "requests":
         conn.create_function("rl_counted", 2, _counted, deterministic=True)
         where += " AND rl_counted(t.agent, r.model)"
+    outer = f"rn = 1 AND {post.where}" if post is not None else "rn = 1"
+    outer_params = post.params if post is not None else ()
     sql = (
         f"{head}SELECT * FROM (SELECT {columns}, t.agent AS t_agent, t.session_id AS t_session,"
         " t.cwd AS t_cwd, t.thread_id AS t_thread, ROW_NUMBER() OVER"
-        " (PARTITION BY r.dedupe_key ORDER BY t.sort_key, r.line) AS rn"
-        f" FROM {source} JOIN transcripts t USING (path) WHERE {where}) WHERE rn = 1"
+        " (PARTITION BY r.dedupe_key ORDER BY r.is_copy, t.sort_key, r.line) AS rn"
+        f" FROM {source} JOIN transcripts t USING (path) WHERE {where}) WHERE {outer}"
     )
-    return _stream(conn, sql, params)
+    return _stream(conn, sql, (*params, *outer_params))
+
+
+def _selected_deduped(
+    conn: sqlite3.Connection,
+    table: str,
+    scope: Scope,
+    projects: Mapping[tuple[str, str], ProjectInfo] | None,
+    columns: str = "r.*",
+    *,
+    extra_post: Filter | None = None,
+) -> Iterator[sqlite3.Row]:
+    pool = _source_filter(scope)
+    if not scope.selectors:
+        return _deduped(conn, table, pool, scope, columns, post=extra_post)
+    sel_flt = scope_filter(conn, scope, projects)
+    sel_where, sel_params = (
+        days_clause(scope, "r2.day", sel_flt)
+        if _windowed(scope)
+        else (sel_flt.where, sel_flt.params)
+    )
+    pool_where, pool_params = (
+        days_clause(scope, "r.day", pool) if _windowed(scope) else (pool.where, pool.params)
+    )
+    if table == "requests":
+        conn.create_function("rl_counted", 2, _counted, deterministic=True)
+        pool_where += " AND rl_counted(t.agent, r.model)"
+    post = _selector_post_filter(conn, scope, projects)
+    assert post is not None
+    outer_where = f"rn = 1 AND {post.where}"
+    outer_params: tuple[Any, ...] = post.params
+    if extra_post is not None:
+        outer_where = f"{outer_where} AND {extra_post.where}"
+        outer_params = (*outer_params, *extra_post.params)
+    indexed = f" INDEXED BY {table}_dedupe" if not store.is_cold(conn) else ""
+    sql = (
+        "WITH keys(dedupe_key) AS ("
+        f"SELECT DISTINCT r2.dedupe_key FROM {table} r2 JOIN transcripts t USING (path)"
+        f" WHERE {sel_where}"
+        f") SELECT * FROM (SELECT {columns}, t.agent AS t_agent, t.session_id AS t_session,"
+        " t.cwd AS t_cwd, t.thread_id AS t_thread, ROW_NUMBER() OVER"
+        " (PARTITION BY r.dedupe_key ORDER BY r.is_copy, t.sort_key, r.line) AS rn"
+        f" FROM keys CROSS JOIN {table} r{indexed} ON r.dedupe_key = keys.dedupe_key"
+        f" JOIN transcripts t USING (path) WHERE {pool_where}) WHERE {outer_where}"
+    )
+    return _stream(conn, sql, (*sel_params, *pool_params, *outer_params))
+
+
+def _session_deduped(
+    conn: sqlite3.Connection,
+    table: str,
+    agent: str,
+    session_id: str,
+    *,
+    live_only: bool,
+) -> list[sqlite3.Row]:
+    archived = " AND t.archived = 0" if live_only else ""
+    counted = ""
+    if table == "requests":
+        conn.create_function("rl_counted", 2, _counted, deterministic=True)
+        counted = " AND rl_counted(t.agent, r.model)"
+    indexed = f" INDEXED BY {table}_dedupe" if not store.is_cold(conn) else ""
+    sql = (
+        "WITH keys(dedupe_key) AS ("
+        f"SELECT DISTINCT r2.dedupe_key FROM {table} r2 JOIN transcripts t2 USING (path)"
+        " WHERE t2.agent = ? AND t2.session_id = ?"
+        ") SELECT * FROM (SELECT r.*, t.agent AS t_agent, t.session_id AS t_session,"
+        " t.cwd AS t_cwd, t.thread_id AS t_thread, ROW_NUMBER() OVER"
+        " (PARTITION BY r.dedupe_key ORDER BY r.is_copy, t.sort_key, r.line) AS rn"
+        f" FROM keys CROSS JOIN {table} r{indexed} ON r.dedupe_key = keys.dedupe_key"
+        f" JOIN transcripts t USING (path) WHERE t.agent = ?{archived}{counted})"
+        " WHERE rn = 1 AND t_session = ?"
+    )
+    return _fetch(conn, sql, (agent, session_id, agent, session_id))
 
 
 def error_calls(
@@ -239,13 +324,13 @@ def error_calls(
     projects: Mapping[tuple[str, str], ProjectInfo] | None,
 ) -> list[sqlite3.Row]:
     return list(
-        _deduped(
+        _selected_deduped(
             conn,
             "tool_calls",
-            scope_filter(conn, scope, projects),
             scope,
-            "r.signature, r.error_text, r.ts",
-            "r.status = 'error' AND r.signature IS NOT NULL",
+            projects,
+            "r.status, r.signature, r.error_text, r.ts",
+            extra_post=Filter("status = 'error' AND signature IS NOT NULL", ()),
         )
     )
 
@@ -618,11 +703,15 @@ def _scan(
     flt = scope_filter(conn, scope, projects)
     windows = _windows_for(conn, flt, scope)[0] if with_tokens else {}
     compactions = _compaction_events(conn, flt, scope) if with_tokens else {}
-    requests = _deduped(conn, "requests", flt, scope, _REQUEST_COLUMNS) if with_tokens else ()
+    requests = (
+        _selected_deduped(conn, "requests", scope, projects, _REQUEST_COLUMNS)
+        if with_tokens
+        else ()
+    )
     return _Scan(
         flt=flt,
         requests=requests,
-        calls=_deduped(conn, "tool_calls", flt, scope, _CALL_COLUMNS),
+        calls=_selected_deduped(conn, "tool_calls", scope, projects, _CALL_COLUMNS),
         windows=windows,
         compactions=compactions,
     )
@@ -905,16 +994,18 @@ def _summarize(
 
 
 def _session_tokens(
-    conn: sqlite3.Connection, flt: Filter, scope: Scope
+    conn: sqlite3.Connection,
+    scope: Scope,
+    projects: Mapping[tuple[str, str], ProjectInfo] | None,
 ) -> dict[tuple[str, str], _Tokens]:
     out: dict[tuple[str, str], _Tokens] = defaultdict(_Tokens)
-    for r in _deduped(conn, "requests", flt, scope, _REQUEST_COLUMNS):
+    for r in _selected_deduped(conn, "requests", scope, projects, _REQUEST_COLUMNS):
         out[(r["t_agent"], r["t_session"])].add_request(r)
     return out
 
 
 _MEMBER_COLUMNS = (
-    "t.path, t.sort_key, t.agent, t.session_id, t.thread_id, t.subagent_type,"
+    "t.path, t.sort_key, t.agent, t.session_id, t.thread_id, t.archived, t.subagent_type,"
     " t.subagent_description, t.cwd, t.git_branch, t.first_ts, t.last_ts, t.last_event,"
     " COALESCE(s.calls, 0) AS s_calls, COALESCE(s.errors, 0) AS s_errors,"
     " COALESCE(s.episode_tokens, 0) AS s_episode_tokens"
@@ -949,7 +1040,7 @@ def worst_sessions(
         if (key := (r["agent"], r["session_id"])) in active:
             members[key].append(r)
     signals = _signals_by_path(_signal_rows(conn, Filter("1", ())))
-    ctx = _SessionContext(projects, now, running, signals, _session_tokens(conn, flt, scope))
+    ctx = _SessionContext(projects, now, running, signals, _session_tokens(conn, scope, projects))
     summaries = [s for key, group in members.items() if (s := _summarize(key, group, ctx))]
     ranked = sorted(
         summaries,
@@ -1319,8 +1410,9 @@ def session_detail(  # noqa: PLR0913, PLR0917 -- the shared interface fixes this
     if not members:
         raise KeyError(session_id)
     main = _main_thread(members) or members[0]
-    requests = list(_deduped(conn, "requests", flt))
-    calls = list(_deduped(conn, "tool_calls", flt))
+    live_only = all(not t["archived"] for t in members)
+    requests = _session_deduped(conn, "requests", agent, session_id, live_only=live_only)
+    calls = _session_deduped(conn, "tool_calls", agent, session_id, live_only=live_only)
     signals = _signals_by_path(_signal_rows(conn, flt))
     found = _session_health((agent, session_id), main, members, signals, now, running)
     tokens = _Tokens()
@@ -1361,6 +1453,9 @@ def session_detail(  # noqa: PLR0913, PLR0917 -- the shared interface fixes this
         episodes=_episodes(
             conn, agent, session_id, {p: t["thread_id"] for p, t in by_path.items()}, labels
         ),
-        user_messages=_messages(list(_deduped(conn, "user_messages", flt)), labels),
+        user_messages=_messages(
+            _session_deduped(conn, "user_messages", agent, session_id, live_only=live_only),
+            labels,
+        ),
         issues=tuple(issues),
     )

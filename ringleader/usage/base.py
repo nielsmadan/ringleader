@@ -30,6 +30,8 @@ class UsageRecord:
     # stable per-reader identity; dedupe keys on it instead of the timestamp
     record_id: str | None = None
     home: str | None = None
+    # internal dedupe flag for copied fork rows; omitted from JSON exports
+    copied: bool = False
 
 
 @dataclass(frozen=True)

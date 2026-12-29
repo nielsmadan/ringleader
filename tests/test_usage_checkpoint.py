@@ -726,7 +726,7 @@ def test_checkpoint_schema_version_pin():
     for decoder in (decode_record, _decode_credit, _decode_window, _decode_threads):
         shape.append(inspect.getsource(decoder))
     digest = hashlib.sha256("\n".join(shape).encode()).hexdigest()[:16]
-    assert (VERSION, digest) == (4, "60e718bddd1f73c7"), (
+    assert (VERSION, digest) == (5, "1d5ee995c93161fb"), (
         "Bump checkpoint VERSION when its persisted shape changes"
     )
 

@@ -17,11 +17,17 @@ def machine_id() -> str:
     return socket.gethostname() or "unknown"
 
 
+def _export_record(record: UsageRecord) -> dict[str, Any]:
+    raw = asdict(record)
+    raw.pop("copied", None)
+    return raw
+
+
 def dump(records: Iterable[UsageRecord], machine: str) -> dict[str, Any]:
     return {
         "version": EXPORT_VERSION,
         "machine": machine,
-        "records": [asdict(r) for r in records],
+        "records": [_export_record(r) for r in records],
     }
 
 
@@ -56,7 +62,7 @@ def load_exports(dir_: str | Path) -> list[UsageRecord]:
 
 def dedupe(records: Iterable[UsageRecord]) -> list[UsageRecord]:
     me = machine_id()
-    seen: set[tuple[Any, ...]] = set()
+    seen: dict[tuple[Any, ...], tuple[bool, int]] = {}
     out: list[UsageRecord] = []
     for r in records:
         home = r.home or DEFAULT_HOME
@@ -66,8 +72,11 @@ def dedupe(records: Iterable[UsageRecord]) -> list[UsageRecord]:
             if r.record_id
             else (r.machine or me, r.source, home, r.session_id, r.timestamp)
         )
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(r)
+        existing = seen.get(key)
+        if existing is None:
+            seen[key] = (r.copied, len(out))
+            out.append(r)
+        elif existing[0] and not r.copied:
+            seen[key] = (False, existing[1])
+            out[existing[1]] = r
     return out

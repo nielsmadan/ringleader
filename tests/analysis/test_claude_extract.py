@@ -706,3 +706,58 @@ def test_benign_exit_reads_the_whole_command_past_the_cap(tmp_path):
         ),
     )
     assert _call(facts, "t1").status == "ok"
+
+
+def test_copied_claude_rows_mark_requests_calls_and_messages(tmp_path):
+    records = chain(
+        {**user("copied prompt"), "sessionId": SID, "forkedFrom": {"sessionId": "orig-session"}},
+        {
+            **assistant(tool_use("t1", command="ls"), mid="m1", rid="r1"),
+            "sessionId": SID,
+            "requestSessionId": "orig-session",
+        },
+        result("t1", "ok"),
+        {**user("own prompt"), "sessionId": SID},
+        {
+            **assistant(tool_use("t2", command="pwd"), mid="m2", rid="r2"),
+            "sessionId": SID,
+            "requestSessionId": SID,
+        },
+        result("t2", "ok"),
+    )
+    facts = _main(tmp_path, records)
+    assert [(r.dedupe_key, r.is_copy) for r in facts.requests] == [
+        ("m1|r1", True),
+        ("m2|r2", False),
+    ]
+    assert [(c.call_id, c.is_copy) for c in facts.tool_calls] == [
+        ("t1", True),
+        ("t2", False),
+    ]
+    assert [(m.text, m.is_copy) for m in facts.user_messages] == [
+        ("copied prompt", True),
+        ("own prompt", False),
+    ]
+
+
+def test_current_form_fork_marks_unmarked_ancestor_user_messages_as_copied(tmp_path):
+    records = chain(
+        {**user("copied prompt without marker"), "sessionId": SID},
+        {
+            **assistant(tool_use("t1", command="ls"), mid="m1", rid="r1"),
+            "sessionId": SID,
+            "requestSessionId": "orig-session",
+        },
+        result("t1", "ok"),
+        {**user("own prompt after fork"), "sessionId": SID},
+        {
+            **assistant(tool_use("t2", command="pwd"), mid="m2", rid="r2"),
+            "sessionId": SID,
+        },
+        result("t2", "ok"),
+    )
+    facts = _main(tmp_path, records)
+    assert [(m.text, m.is_copy) for m in facts.user_messages] == [
+        ("copied prompt without marker", True),
+        ("own prompt after fork", False),
+    ]
