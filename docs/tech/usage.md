@@ -296,10 +296,10 @@ wrong number.
 `usage.cache_creation.ephemeral_1h_input_tokens`) at 2x the input price and the remaining cache
 writes at the table's cache-write price (1.25x). `model_family()` covers Claude (`opus`, `sonnet`,
 `haiku`, `fable` and `mythos`), OpenAI GPT-6 variants (`gpt-6-astra`, `gpt-6.2/6.3-astra`,
-`gpt-6/6.1/6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`), Google Gemini 4 (`gemini-4-argon`,
-`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`), and Meta Muse Wonder (`muse-wonder*`),
-stripping provider prefixes and `:thinking` suffixes. Exports written before `cache_write_1h`
-existed load with it at 0.
+`gpt-6/6.1/6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`), Google Gemini (`gemini-4-argon`,
+`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium`), and Meta Muse Wonder
+(`muse-wonder*`), stripping provider prefixes and `:thinking` suffixes. Exports written before
+`cache_write_1h` existed load with it at 0.
 
 `ROUTED_PROVIDERS` is the short-circuit before the table is consulted at all: a provider that
 routes requests and bills its own units cannot be priced from the model vendor's list price.
