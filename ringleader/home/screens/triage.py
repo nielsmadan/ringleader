@@ -5,11 +5,12 @@ from typing import Any, ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.widgets import Footer, Header, OptionList, Static
+from textual.widgets import Footer, OptionList, Static
 
 from ... import overview, registry, resume
 from ...agents import source_of
 from ...decisions import Decision
+from ...tui.header import SafeHeader
 from ...tui.keys import nav_bindings
 from ...tui.modals import ConfirmModal, SnoozeModal
 from ...tui.rows import highlighted_key, set_rows
@@ -135,7 +136,7 @@ class TriageScreen(InboxScreen):
         self._basis: RenderBasis | None = None
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("", id="subtitle")
         yield Static(Text(hint((*self.keymap.triage, _HANDOFF), self.keymap.undo)), id="hint")
         yield OptionList(id="rows", compact=True)

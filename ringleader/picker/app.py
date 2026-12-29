@@ -20,7 +20,7 @@ from textual.events import Key
 from textual.message import Message
 from textual.screen import Screen
 from textual.timer import Timer
-from textual.widgets import Footer, Header, Input, Label, OptionList, Static
+from textual.widgets import Footer, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .. import (
@@ -42,6 +42,7 @@ from ..presence import SETUP_COMMAND, PresenceClient
 from ..resume import Haystack, Placement, Scope, SessionAction, agent_name, launchable_agents
 from ..sources.base import WorkspaceRelocatingSource
 from ..tui.crashlog import CrashLoggingApp
+from ..tui.header import SafeHeader
 from ..tui.keys import nav_bindings
 from ..tui.modals import (
     AgentChoice,
@@ -573,7 +574,7 @@ class PickerScreen(Screen[Choice | None]):
         self._scanned = False
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield _FilterInput(placeholder="filter…", id="filter")
         with Horizontal(id="refresh-banner", classes="refreshing"):
             yield _RefreshSpinner(id="refresh-spinner")

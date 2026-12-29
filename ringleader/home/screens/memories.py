@@ -13,7 +13,7 @@ from textual.document._document import Document, EditResult, Location
 from textual.document._document_navigator import DocumentNavigator
 from textual.document._wrapped_document import WrappedDocument
 from textual.screen import ModalScreen
-from textual.widgets import Footer, Header, Log, OptionList, Static, TextArea
+from textual.widgets import Footer, Log, OptionList, Static, TextArea
 
 from ... import memory_scan, resume
 from ...commands.mem_output import terminal_text
@@ -26,6 +26,7 @@ from ...memory_operations import RecoveryListing
 from ...memory_types import MemoryRecord
 from ...models import Model
 from ...tui.background import CancelToken, Done, Failed
+from ...tui.header import SafeHeader
 from ...tui.keys import nav_bindings
 from ...tui.modals import AgentPickModal, ConfirmModal
 from ...tui.rows import highlighted_key, set_rows
@@ -47,7 +48,7 @@ class SourceScreen(InboxScreen):
         self.lines = source_lines(reg)
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("Memory sources and stores")
         yield Log(auto_scroll=False)
         yield Footer()
@@ -88,7 +89,7 @@ class MemoriesScreen(InboxScreen):
         self._note = ""
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("", id="memory-title")
         yield Static("", id="memory-status")
         yield OptionList(compact=True, id="memory-rows")
@@ -490,7 +491,7 @@ class MemoryDetailScreen(InboxScreen):
         self._generation: CancelToken | None = None
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static(
             Text(
                 terminal_text(
@@ -729,7 +730,7 @@ class RecoveryScreen(InboxScreen):
         self.listing = RecoveryListing((), frozenset(), ())
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static("Memory recovery" + (" · read-only" if self.inbox.read_only else ""))
         yield Static("", id="recovery-status")
         yield OptionList(id="recovery-rows")

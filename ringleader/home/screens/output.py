@@ -7,10 +7,11 @@ from typing import ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.widgets import Footer, Header, Log, Static
+from textual.widgets import Footer, Log, Static
 
 from ...tui import runner
 from ...tui.background import CancelToken, Done, Failed
+from ...tui.header import SafeHeader
 from ..base import InboxScreen
 
 MIN_COLUMNS = 40
@@ -86,7 +87,7 @@ class OutputScreen(InboxScreen):
         return self._runs
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield SafeHeader()
         yield Static(Text(self.heading), id="output-title")
         yield Static("", id="output-status")
         yield Log(id="output-log", auto_scroll=False)

@@ -976,3 +976,39 @@ def test_the_app_takes_its_keys_from_the_configured_preset(tmp_path):
     path = _write(tmp_path / "registry.json", _thread("s1", days=5))
     assert InboxApp(path, presence=frozenset, now=lambda: NOW_DT).keymap is CIRCUS
     assert keymap_for("vim") is VIM
+
+
+async def test_closing_detail_immediately_after_push_does_not_fail_header_mount(tmp_path):
+    path = _write(tmp_path / "registry.json", _thread("s1", days=5))
+    app = _app(path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _open_triage(app, pilot)
+        orig_push = app.push_screen
+
+        def pop_at_once(screen, *args, **kwargs):
+            result = orig_push(screen, *args, **kwargs)
+            if isinstance(screen, DetailScreen):
+                app.pop_screen()
+            return result
+
+        app.push_screen = pop_at_once
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, TriageScreen))
+
+
+async def test_exiting_immediately_after_pushing_detail_does_not_fail_header_mount(tmp_path):
+    thread = _thread("s1", days=5)
+    path = _write(tmp_path / "registry.json", thread)
+    app = _app(path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _open_triage(app, pilot)
+        app.push_screen(DetailScreen(thread))
+
+
+async def test_safe_header_shows_and_updates_when_app_title_changes(tmp_path):
+    path = _write(tmp_path / "registry.json", _thread("s1", days=5))
+    app = _app(path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(pilot, lambda: app.idle)
+        app.title = "ringleader-updated-title"
+        await until(pilot, lambda: "ringleader-updated-title" in screen_text(app))
