@@ -6,6 +6,22 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.11.0 - 2026-12-29
+
+### Features
+
+- Add --title option to fork-checkpoint (#95)
+
+### Fixes
+
+- Let rl data exclusions --forget finish on a large search index (#87)
+- Let the presence install plan name a declared active executable (#89)
+- Let the fake codex in the account tests end by itself (#90)
+- Let the keychain deadline test stand independent of Python start speed (#91)
+- Credit copied Claude daily totals to their origin session (#92)
+- Update hooklinesinker to 1.9.1
+- Update slimetrail to 0.6.0
+
 ## 0.10.0 - 2026-12-28
 
 ### Features
