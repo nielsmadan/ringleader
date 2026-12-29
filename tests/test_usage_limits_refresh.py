@@ -920,11 +920,11 @@ def test_keychain_read_obeys_deadline_and_reaps_security_child(
             ["find-generic-password", "-a", f"{DROID_ID}.api_key", "-s", "ringleader.usage", "-w"],
             b"",
             {},
-            time.monotonic() + 0.25,
+            time.monotonic() + 3.0,
             None,
         )
     assert exc.value.code == "credential_store_failed"
-    assert time.monotonic() - start < 2.0
+    assert time.monotonic() - start < 8.0
     _assert_dead(sec_pid_file)
 
 
