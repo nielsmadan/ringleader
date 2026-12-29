@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 from collections.abc import Callable
@@ -16,12 +17,15 @@ from typing import Any, cast
 
 import pytest
 from ringleader.cli import main
+from ringleader.paths import checkpoint_registry, default_registry
 from ringleader.portability import checkpoint, codex_checkpoint, codex_history
 from ringleader.portability.capabilities import (
     AdapterRegistry,
+    NativeRoots,
     NativeStage,
     RunRequest,
     RunResult,
+    SourceRequest,
 )
 from ringleader.portability.codex import CodexAdapter
 from ringleader.portability.codex_state import inspect_database
@@ -29,7 +33,7 @@ from ringleader.portability.model import Identity, PreservationError
 from ringleader.portability.native import jsonl, records
 from ringleader.portability.operations import OperationStore, digest
 from ringleader.portability.private import PrivateConversionService
-from ringleader.portability.service import ConversionService
+from ringleader.portability.service import ConversionRequest, ConversionService, LineageMirror
 from ringleader.portability.verification import (
     HARNESS_VERSION,
     TIERS,
@@ -122,7 +126,7 @@ class World:
                     "verified_at": ISO,
                     "schema_identity": self.schema,
                     "inputs": harness_inputs("codex"),
-                    "installation": codex_checkpoint.executable_identity(str(self.executable)),
+                    "installation": checkpoint.executable_identity(str(self.executable)),
                     **changes,
                 }
             ),
@@ -196,7 +200,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     )
     world.seal(FIXTURE.read_bytes())
     world.record()
-    monkeypatch.setattr(codex_checkpoint.shutil, "which", lambda _: str(executable))
+    monkeypatch.setattr(shutil, "which", lambda _: str(executable))
 
     def probe(_: codex_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
         assert request.argv == (str(executable), "--version")
@@ -528,7 +532,15 @@ def test_a_linked_database_is_not_written_through(world: World, refuse: Callable
 
 @pytest.mark.parametrize(
     "proof",
-    ["version", "failed-probe", "other-binary", "no-record", "no-installation", "stale-harness"],
+    [
+        "version",
+        "failed-probe",
+        "other-binary",
+        "no-record",
+        "no-installation",
+        "no-schema",
+        "stale-harness",
+    ],
 )
 def test_writer_requires_verified_executable_version_and_harness(
     world: World, monkeypatch: pytest.MonkeyPatch, refuse: Callable[..., str], proof: str
@@ -551,6 +563,8 @@ def test_writer_requires_verified_executable_version_and_harness(
         world.verified.unlink()
     elif proof == "no-installation":
         world.record(installation=None)
+    elif proof == "no-schema":
+        world.record(schema_identity=None)
     else:
         world.record(inputs="stale")
     refuse("unsupported_writer")
@@ -576,7 +590,7 @@ def test_another_codex_on_the_path_during_verification_is_refused(
     other.write_bytes(world.executable.read_bytes())
 
     def probe(*_: object) -> RunResult:
-        monkeypatch.setattr(codex_checkpoint.shutil, "which", lambda _: str(other))
+        monkeypatch.setattr(shutil, "which", lambda _: str(other))
         return RunResult(0, b"codex-cli 0.179.0\n", b"")
 
     monkeypatch.setattr(codex_checkpoint.ProbeRunner, "run", probe)
@@ -947,7 +961,7 @@ def test_a_file_replaced_after_the_checks_is_not_registered(
 
 
 def _writer(world: World) -> codex_checkpoint.CheckpointWriter:
-    installed = codex_checkpoint.installation(str(world.executable))
+    installed = codex_checkpoint.INSTALLATION.installation(str(world.executable))
     assert installed is not None
     request = world.request()
     projection = codex_checkpoint._project(
@@ -1091,14 +1105,40 @@ def test_concurrent_retries_finish_one_interrupted_fork(
     world.assert_one_fork(world.target())
 
 
-def _fork_the_former_way(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The writer before the private journal: an ordinary operation that keeps its copy."""
-
-    def project(*args: Any) -> Any:
-        return SimpleNamespace(**vars(codex_checkpoint._project(*args)))
-
-    harness = replace(codex_checkpoint.HARNESS, project=project)
-    monkeypatch.setattr(codex_checkpoint, "HARNESS", harness)
+def _fork_the_former_way(world: World) -> None:
+    """Write the non-private journal an earlier rl version left on disk."""
+    request = world.request()
+    identity = Identity(codex_checkpoint.AGENT, request.source_id)
+    projection = codex_checkpoint._project(request, world.source.read_bytes(), identity)
+    home = request.destination_home
+    cwd = request.destination_cwd
+    state = home / ".ringleader-checkpoints"
+    roots = NativeRoots(home, home, cwd, state / "config", state / "cache")
+    adapters = AdapterRegistry()
+    adapters.register(codex_checkpoint._adapter(request, projection))
+    source_roots = NativeRoots(
+        request.source_home, request.source_home, cwd, request.source_home, request.source_home
+    )
+    conversion = ConversionRequest(
+        SourceRequest(identity, source_roots, str(world.source)),
+        codex_checkpoint.AGENT,
+        roots,
+        fork=True,
+    )
+    service = ConversionService(
+        adapters,
+        codex_checkpoint.ProbeRunner(),
+        registry_path=checkpoint_registry(home),
+        operations_path=request.operations,
+        lineage_mirror=LineageMirror(default_registry(), checkpoint.LINEAGE_LOCK_TIMEOUT),
+    )
+    prepared = service.prepare(
+        conversion,
+        snapshot=projection.snapshot,
+        parents_checked=True,
+        source_parents=projection.source_parents,
+    )
+    service.publish(prepared, operation_id=request.operation_id)
 
 
 FORMER = {
@@ -1122,8 +1162,9 @@ def test_an_operation_of_the_former_writer_is_refused_with_its_stand(
     label: str,
 ) -> None:
     with monkeypatch.context() as patch:
-        _fork_the_former_way(patch)
-        _interrupt(world, patch, label)
+        _crash_at(patch, label, KeyboardInterrupt)
+        with pytest.raises(KeyboardInterrupt):
+            _fork_the_former_way(world)
     before = (world.seen(), {path: path.read_bytes() for path in world.leaks()})
     stand = FORMER[label].format(session=world.target())
     message = refuse("operation_conflict")

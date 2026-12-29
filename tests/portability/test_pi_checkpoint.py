@@ -4,23 +4,31 @@ import base64
 import json
 import os
 import re
+import shutil
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from ringleader.cli import main
+from ringleader.paths import checkpoint_registry, default_registry
 from ringleader.portability import checkpoint, operations, pi_checkpoint, private
-from ringleader.portability.capabilities import RunRequest, RunResult
+from ringleader.portability.capabilities import (
+    AdapterRegistry,
+    NativeRoots,
+    RunRequest,
+    RunResult,
+    SourceRequest,
+)
 from ringleader.portability.diagnostics import unfinished_rows
+from ringleader.portability.model import Identity
 from ringleader.portability.native import jsonl, records
 from ringleader.portability.operations import Operation, OperationStore, digest
 from ringleader.portability.pi import SUMMARY_PREFIX
 from ringleader.portability.private import PrivateConversionService
-from ringleader.portability.service import ConversionService
+from ringleader.portability.service import ConversionRequest, ConversionService, LineageMirror
 from ringleader.portability.verification import (
     HARNESS_VERSION,
     TIERS,
@@ -157,7 +165,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     ):
         (package / name).write_text(f"synthetic {name}")
     result.seal(FIXTURE.read_bytes())
-    monkeypatch.setattr(pi_checkpoint.shutil, "which", lambda _: str(result.executable))
+    monkeypatch.setattr(shutil, "which", lambda _: str(result.executable))
     monkeypatch.setattr(pi_checkpoint.ProbeRunner, "run", _version(result))
     _verify(result)
     return result
@@ -1070,7 +1078,7 @@ def test_reports_a_missing_or_incomplete_pi(
 ) -> None:
     (world.bundle.parents[1] / "core/session-manager.js").unlink()
     assert "Could not read the Pi installation" in refuse("unsupported_writer")
-    monkeypatch.setattr(pi_checkpoint.shutil, "which", lambda _: None)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
     assert refuse("unsupported_writer") == "Pi is not on PATH"
 
 
@@ -1315,13 +1323,40 @@ def test_concurrent_retries_publish_one_child(world: World) -> None:
     assert world.leaks() == [child]
 
 
-def _fork_the_former_way(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The writer before the private journal: an ordinary operation that keeps its copy."""
-
-    def project(*args: Any) -> Any:
-        return SimpleNamespace(**vars(pi_checkpoint._project(*args)))
-
-    monkeypatch.setattr(pi_checkpoint, "HARNESS", replace(pi_checkpoint.HARNESS, project=project))
+def _fork_the_former_way(world: World) -> None:
+    """Write the non-private journal an earlier rl version left on disk."""
+    request = world.request()
+    identity = Identity(pi_checkpoint.AGENT, request.source_id)
+    projection = pi_checkpoint._project(request, world.source.read_bytes(), identity)
+    home = request.destination_home
+    cwd = request.destination_cwd
+    state = home / ".ringleader-checkpoints"
+    roots = NativeRoots(home, home, cwd, state / "config", state / "cache")
+    adapters = AdapterRegistry()
+    adapters.register(pi_checkpoint._adapter(request, projection))
+    source_roots = NativeRoots(
+        request.source_home, request.source_home, cwd, request.source_home, request.source_home
+    )
+    conversion = ConversionRequest(
+        SourceRequest(identity, source_roots, str(world.source)),
+        pi_checkpoint.AGENT,
+        roots,
+        fork=True,
+    )
+    service = ConversionService(
+        adapters,
+        pi_checkpoint.ProbeRunner(),
+        registry_path=checkpoint_registry(home),
+        operations_path=request.operations,
+        lineage_mirror=LineageMirror(default_registry(), checkpoint.LINEAGE_LOCK_TIMEOUT),
+    )
+    prepared = service.prepare(
+        conversion,
+        snapshot=projection.snapshot,
+        parents_checked=True,
+        source_parents=projection.source_parents,
+    )
+    service.publish(prepared, operation_id=request.operation_id)
 
 
 @pytest.mark.parametrize(
@@ -1347,10 +1382,9 @@ def test_an_operation_of_the_former_writer_is_refused_with_its_stand(
     stand: str,
 ) -> None:
     with monkeypatch.context() as patch:
-        _fork_the_former_way(patch)
         _crash_at(patch, label, KeyboardInterrupt)
         with pytest.raises(KeyboardInterrupt):
-            main(_argv("fork-checkpoint", world.flags()))
+            _fork_the_former_way(world)
     assert not (world.journal / OPERATION / "receipt.json").exists()
     children = world.children()
     session = OperationStore(world.journal).load(OPERATION).target.native_id
@@ -1373,10 +1407,9 @@ def test_an_unreadable_operation_of_the_former_writer_may_have_a_session(
     world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with monkeypatch.context() as patch:
-        _fork_the_former_way(patch)
         _crash_at(patch, "after:create", KeyboardInterrupt)
         with pytest.raises(KeyboardInterrupt):
-            main(_argv("fork-checkpoint", world.flags()))
+            _fork_the_former_way(world)
     (world.journal / OPERATION / "journal.json").write_text("{SRC_")
     message = refuse("operation_conflict")
     assert "its session may already exist" in message

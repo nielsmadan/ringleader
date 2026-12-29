@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from .. import native
 from ..capabilities import NativeRoots, NativeStage, TargetRequest
+from ..checkpoint import executable_identity
 from ..claude import PROFILE, ClaudeAdapter, cli_version, read
-from ..claude_checkpoint import executable_identity
 from ..compare import compare
 from ..model import Conversation, Identity, PreservationError
 from ..versions import parse_version

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -126,7 +127,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     result.executable.write_bytes(b"synthetic claude executable")
     result.executable.chmod(0o755)
     result.seal(FIXTURE.read_bytes())
-    monkeypatch.setattr(claude_checkpoint.shutil, "which", lambda _: str(result.executable))
+    monkeypatch.setattr(shutil, "which", lambda _: str(result.executable))
 
     def probe(_: claude_checkpoint.ProbeRunner, request: RunRequest) -> RunResult:
         assert request.argv == (str(result.executable), "--version")
@@ -418,7 +419,7 @@ def test_an_unnamed_system_record_outside_the_conversation_is_skipped(
 def test_reports_a_missing_claude(
     world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claude_checkpoint.shutil, "which", lambda _: None)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
     assert refuse("unsupported_writer")["error"]["message"] == "Claude Code is not on PATH"
 
 
@@ -491,6 +492,24 @@ def test_requires_a_passing_check_of_this_installation(
     _verify(world, **record)
     result = refuse("unsupported_writer")
     assert "rl doctor --verify-conversion claude" in result["error"]["message"]
+    assert "every Claude update" in result["error"]["message"]
+
+
+def test_refuses_an_installation_that_changes_during_identity_check(
+    world: World, refuse: Call, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def mutating_identity(executable: str) -> str:
+        value = checkpoint.executable_identity(executable)
+        world.executable.write_bytes(b"updated claude executable!!")
+        return value
+
+    monkeypatch.setattr(
+        claude_checkpoint,
+        "INSTALLATION",
+        checkpoint.replace(claude_checkpoint.INSTALLATION, identity=mutating_identity),
+    )
+    refuse("writer_changed")
+    assert list(world.destination.iterdir()) == []
 
 
 def test_refuses_an_installation_that_changes_during_the_fork(

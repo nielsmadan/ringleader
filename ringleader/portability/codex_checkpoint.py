@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import shutil
 import sqlite3
 import subprocess
 from collections.abc import Iterable, Iterator
@@ -30,7 +28,9 @@ from .checkpoint import (
     CheckpointRefusal,
     CheckpointRequest,
     CheckpointResult,
-    PrivateProjection,
+    Installation,
+    InstallationCheck,
+    Projection,
     hiding_content,
     publish_checkpoint,
 )
@@ -47,8 +47,7 @@ from .model import (
 )
 from .operations import ContextCount, Receipt
 from .snapshot import SourceSnapshot, codex_parents_from_rows
-from .verification import TIERS, VerificationRecord, load_verified
-from .verify.wrapper import with_wrapper_hint
+from .verification import VerificationRecord
 
 AGENT = "codex"
 MAX_BYTES = 128 * 1024 * 1024
@@ -56,7 +55,7 @@ UNSUPPORTED = "Expected a complete paginated Codex session that this version can
 
 
 @dataclass(frozen=True)
-class CodexProjection(PrivateProjection):
+class CodexProjection(Projection):
     history: codex_history.History
 
 
@@ -129,34 +128,11 @@ def _refusing() -> Iterator[None]:
         raise CheckpointRefusal("unsupported_history", str(exc)) from None
 
 
-@dataclass(frozen=True)
-class Installation:
-    executable: str
-    identity: str
-    seal: tuple[int, ...]
+def _has_schema(record: VerificationRecord) -> bool:
+    return bool(record.schema_identity)
 
 
-def executable_identity(executable: str) -> str:
-    with Path(executable).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def _seal(executable: str) -> tuple[int, ...]:
-    info = Path(executable).stat()
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-def _installed(executable: str | None = None) -> str | None:
-    found = executable or shutil.which(AGENT)
-    return str(Path(found).resolve()) if found else None
-
-
-def installation(named: str | None = None) -> Installation | None:
-    executable = _installed(named)
-    if executable is None:
-        return None
-    seal = _seal(executable)
-    return Installation(executable, executable_identity(executable), seal)
+INSTALLATION = InstallationCheck(AGENT, AGENT, "Codex", accept_record=_has_schema)
 
 
 class ThreadRow(NamedTuple):
@@ -194,24 +170,13 @@ class CheckpointWriter(CodexAdapter):
         self.model = request.destination_model
         self.projection = projection
 
-    def _require_unchanged(self) -> None:
-        installed = self.installed
-        if (
-            _installed(self.named) != installed.executable
-            or _seal(installed.executable) != installed.seal
-        ):
-            raise CheckpointRefusal(
-                "writer_changed",
-                with_wrapper_hint("The Codex installation changed", AGENT, installed.executable),
-            )
-
     def inspect_target(self, roots: NativeRoots, runner: Runner) -> Compatibility:
         try:
-            self._require_unchanged()
+            INSTALLATION.require_unchanged(self.installed, self.named)
             result = native.probe_version(self.executable, AGENT, runner)
             output = result.stdout.decode(errors="replace").strip()
             if result.returncode != 0 or cli_version(output) not in self.versions:
-                raise _unverified(self.installed.executable)
+                raise INSTALLATION.unverified(self.installed.executable)
             try:
                 schema = codex_state.inspect_database(roots, self.schemas)
             except (PreservationError, OSError, sqlite3.Error) as exc:
@@ -219,14 +184,9 @@ class CheckpointWriter(CodexAdapter):
                     "unsupported_destination",
                     f"Initialize the destination CODEX_HOME with the installed Codex first: {exc}",
                 ) from exc
-            self._require_unchanged()
+            INSTALLATION.require_unchanged(self.installed, self.named)
         except (OSError, subprocess.SubprocessError):
-            raise CheckpointRefusal(
-                "unsupported_writer",
-                with_wrapper_hint(
-                    "Could not check the installed Codex", AGENT, self.installed.executable
-                ),
-            ) from None
+            raise INSTALLATION.check_failed(self.installed.executable) from None
         return Compatibility(
             True,
             PROFILE,
@@ -378,44 +338,10 @@ class CheckpointWriter(CodexAdapter):
             raise PreservationError(f"Codex registration failed: {exc}") from exc
 
 
-def _unverified(executable: str | None = None) -> CheckpointRefusal:
-    return CheckpointRefusal(
-        "unsupported_writer",
-        with_wrapper_hint(
-            "The installed Codex has no passing fork check. Run "
-            "rl doctor --verify-conversion codex --verified PATH, and again after every Codex update",
-            AGENT,
-            executable,
-        ),
-    )
-
-
 def _adapter(
     request: CheckpointRequest, projection: CodexProjection, *, executable: str | None = None
 ) -> Adapter:
-    try:
-        installed = installation(executable)
-        records = tuple(
-            item
-            for item in load_verified(request.verified)
-            if installed is not None
-            and (item.agent, item.tier) == (AGENT, TIERS[AGENT])
-            and item.installation == installed.identity
-            and item.schema_identity
-        )
-    except (OSError, PreservationError):
-        raise CheckpointRefusal(
-            "unsupported_writer",
-            with_wrapper_hint(
-                "Could not read the Codex installation or its verification",
-                AGENT,
-                executable or shutil.which(AGENT),
-            ),
-        ) from None
-    if installed is None:
-        raise CheckpointRefusal("unsupported_writer", "Codex is not on PATH")
-    if not records:
-        raise _unverified(installed.executable)
+    installed, records = INSTALLATION.verified(request.verified, executable)
     writer = CheckpointWriter(installed, records, request, projection, executable)
     return Adapter(AGENT, writer, writer, registration=writer, index=writer)
 
