@@ -283,12 +283,96 @@ def test_changed_requests_conflict_with_the_operation_id(
     refuse("operation_conflict", destination_home=str(other))
     refuse("operation_conflict", destination_cwd=str(other))
     refuse("operation_conflict", destination_model="claude-opus-5-6")
+    refuse("operation_conflict", title="Different title")
     rows = _rows()
     rows[-1]["message"]["content"][0]["text"] = "SRC_CHANGED"
     world.seal(jsonl(rows))
     refuse("operation_conflict")
     assert len(world.children()) == 1
     assert list(other.iterdir()) == []
+
+
+def test_custom_title_is_written_and_bound_to_the_operation(
+    world: World, fork: Call, refuse: Call
+) -> None:
+    title = "Release prep — Café"
+    created = fork(title=title)
+    [child] = world.children()
+    assert set(created) == {
+        "status",
+        "operation_id",
+        "harness",
+        "session_id",
+        "destination_home",
+        "cwd",
+        "native_path",
+        "destination_provider",
+        "destination_model",
+        "omitted_setup",
+        "hidden_context",
+    }
+    rows = records(child.read_bytes())
+    assert [row["customTitle"] for row in rows if row.get("type") == "custom-title"] == [
+        title,
+        title,
+    ]
+    escaped_title = json.dumps(title)[1:-1].encode()
+    for name in ("journal.json", "receipt.json"):
+        raw = (world.journal / OPERATION / name).read_bytes()
+        assert title.encode() not in raw
+        assert escaped_title not in raw
+        assert b"Release prep" not in raw
+    assert fork(title=title) == {**created, "status": "already_created"}
+    refuse("operation_conflict", title="Another title")
+    refuse("operation_conflict")
+    assert world.children() == [child]
+
+
+def test_explicit_default_title_matches_no_title_operation(world: World, fork: Call) -> None:
+    created = fork()
+    assert fork(title=f"Fork of {SOURCE_ID}") == {**created, "status": "already_created"}
+    assert len(world.children()) == 1
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "",
+        " leading",
+        "trailing ",
+        "   ",
+        "line\nbreak",
+        "line\rbreak",
+        "tab\there",
+        "ctrl\x00char",
+        "esc\x1bseq",
+        "del\x7fchar",
+        "sep\u2028char",
+        "a" * 201,
+    ],
+)
+def test_refuses_invalid_titles_before_opening_paths(
+    world: World, refuse: Call, title: str
+) -> None:
+    missing = world.root / "missing"
+    refuse(
+        "invalid_request",
+        exit_code=2,
+        source_home=str(missing / "src"),
+        destination_home=str(missing / "dst"),
+        operations=str(missing / "ops"),
+        title=title,
+    )
+    assert not missing.exists()
+    assert list(world.destination.iterdir()) == []
+    assert not world.journal.exists()
+
+
+def test_accepts_max_length_title(world: World, fork: Call) -> None:
+    title = "a" * 200
+    created = fork(title=title)
+    rows = records(Path(created["native_path"]).read_bytes())
+    assert rows[-1]["customTitle"] == title
 
 
 def _cut_newline(rows: Rows) -> bytes:

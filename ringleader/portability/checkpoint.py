@@ -44,6 +44,7 @@ from .verification import TIERS, VerificationRecord, load_verified
 from .verify.wrapper import with_wrapper_hint
 
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
+MAX_TITLE_CHARS = 200
 LINEAGE_LOCK_TIMEOUT = 5.0
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -54,6 +55,17 @@ class CheckpointRefusal(PreservationError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def _validate_title(title: str | None) -> None:
+    if title is None:
+        return
+    if not (0 < len(title) <= MAX_TITLE_CHARS and title.strip() == title and title.isprintable()):
+        raise CheckpointRefusal(
+            "invalid_request",
+            f"Expected a single-line printable title of 1 to {MAX_TITLE_CHARS} characters "
+            "without leading or trailing spaces",
+        )
 
 
 @dataclass(frozen=True)
@@ -70,6 +82,10 @@ class CheckpointRequest:
     operation_id: str
     verified: Path
     operations: Path
+    title: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_title(self.title)
 
 
 @dataclass(frozen=True)
@@ -454,7 +470,7 @@ def _publish_private(
     guard: Callable[[], None],
     unsupported_history: str,
 ) -> CheckpointResult:
-    title = f"Fork of {request.source_id}"
+    title = request.title if request.title is not None else f"Fork of {request.source_id}"
     with hiding_content("unsupported_history", unsupported_history):
         prepared = service.prepare(
             replace(conversion, title=title),
