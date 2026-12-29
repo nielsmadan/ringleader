@@ -1,3 +1,4 @@
+import contextlib
 import fcntl
 import io
 import json
@@ -5,6 +6,7 @@ import os
 import pty
 import re
 import select
+import signal
 import subprocess
 import sys
 import termios
@@ -437,12 +439,28 @@ def test_store_selection(tmp_path):
     assert isinstance(open_store({}, platform="darwin"), KeychainStore)
 
 
+@pytest.fixture(autouse=True)
+def _end_fake_codex_after_test(tmp_path):
+    # A fake started by a failed or timed-out test is reaped here, not left running.
+    yield
+    registry = tmp_path / "fake-codex-pids"
+    if not registry.exists():
+        return
+    for text in registry.read_text().split():
+        with contextlib.suppress(ProcessLookupError, PermissionError, ValueError):
+            os.kill(int(text), signal.SIGKILL)
+
+
 def _write_fake_codex(tmp_path: Path) -> Path:
     fake = tmp_path / "bin" / "codex"
     fake.parent.mkdir(exist_ok=True)
+    registry = tmp_path / "fake-codex-pids"
     fake.write_text(
         f"#!{sys.executable}\n"
         "import fcntl, json, os, pathlib, signal, sys, time\n"
+        "signal.alarm(int(os.environ.get('FAKE_CODEX_MAX_SECONDS') or 60))\n"
+        f"with open({str(registry)!r}, 'a', encoding='utf-8') as _registry:\n"
+        "    _registry.write(str(os.getpid()) + '\\n')\n"
         "argv = sys.argv[1:]\n"
         "log_path = os.environ.get('FAKE_CODEX_LOG')\n"
         "lock_path = os.environ.get('FAKE_CODEX_LOCK')\n"
@@ -598,7 +616,11 @@ def _run_pty(
         return proc.wait(), b"".join(chunks).decode("utf-8", errors="replace")
     finally:
         if proc.poll() is None:
-            proc.kill()
+            # proc is its own session leader, so the fake codex it spawned shares the group.
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                proc.kill()
             proc.wait()
         os.close(master)
 
