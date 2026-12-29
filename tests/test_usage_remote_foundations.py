@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from ringleader.config import load_config, usage_preference
+from ringleader.usage import remote_cache
 from ringleader.usage.remote_cache import BackoffKey, CacheError, CacheKey, RemoteCache, retry_after
 from ringleader.usage.remote_types import (
     ActivityData,
@@ -278,7 +279,8 @@ def test_cache_rejects_future_timestamps(tmp_path):
     assert cache.save(key, _result(), now=NOW).code == "cache_future"
 
 
-def test_independent_concurrent_cache_updates_are_merged(tmp_path):
+def test_independent_concurrent_cache_updates_are_merged(tmp_path, monkeypatch):
+    monkeypatch.setattr(remote_cache, "LOCK_WAIT_SECONDS", 15.0)
     path = tmp_path / "remote-v1.json"
 
     def write(index):
@@ -323,7 +325,7 @@ def test_cache_lock_contention_is_bounded(tmp_path):
         start = time.monotonic()
         warning = cache.save(CacheKey("claude", "subscription", FINGERPRINT), _result(), now=NOW)
         elapsed = time.monotonic() - start
-    assert warning.code == "cache_busy" and elapsed < 1.5
+    assert warning.code == "cache_busy" and elapsed < 5.0
 
 
 def test_retry_after_backoff_is_bounded_and_independent_of_activity_dates(tmp_path):

@@ -75,7 +75,9 @@ def inbox(world, *, model=None, now=lambda: NOW, **kwargs):
 
 async def navigate(app, pilot, key, screen):
     await pilot.press(key)
-    await until(pilot, lambda: isinstance(app.screen, screen) and app.idle)
+    await until(
+        pilot, lambda: isinstance(app.screen, screen) and app.screen.is_mounted and app.idle
+    )
 
 
 async def open_note(app, pilot, world):
@@ -88,7 +90,10 @@ async def open_note(app, pilot, world):
 async def approve(app, pilot):
     await navigate(app, pilot, "ctrl+s", ConfirmModal)
     await pilot.press("y")
-    await until(pilot, lambda: isinstance(app.screen, MemoriesScreen) and app.idle)
+    await until(
+        pilot,
+        lambda: isinstance(app.screen, MemoriesScreen) and app.screen.is_mounted and app.idle,
+    )
 
 
 async def test_edit_approve_remove_then_assign_and_publish(native, tmp_path):
@@ -615,7 +620,7 @@ async def test_cancelled_inflight_draft_cannot_replace_new_draft(native):
         await pilot.press("h", "h")
         await until(pilot, lambda: len(model.prompts) == 1)
         await pilot.press("c", "h")
-        await until(pilot, lambda: isinstance(app.screen, DraftModal))
+        await until(pilot, lambda: isinstance(app.screen, DraftModal) and app.screen.is_mounted)
         release.set()
         await until(pilot, lambda: app.idle)
         assert app.screen.query_one(TextArea).text == "current draft"
@@ -1006,7 +1011,12 @@ async def test_reopened_recovery_screen_shares_the_running_history_read(native, 
             old = app.screen
             await pilot.press("escape", "r", "ctrl+r")
             await until(
-                pilot, lambda: isinstance(app.screen, RecoveryScreen) and app.screen is not old
+                pilot,
+                lambda: (
+                    isinstance(app.screen, RecoveryScreen)
+                    and app.screen is not old
+                    and app.screen.is_mounted
+                ),
             )
         finally:
             release.set()
@@ -1241,7 +1251,7 @@ async def test_changed_retained_drafts_require_fresh_discard_confirmation(native
         await pilot.press("y")
         await until(pilot, lambda: bool(app.pending_memories))
         await pilot.press("q")
-        await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        await until(pilot, lambda: isinstance(app.screen, ConfirmModal) and app.screen.is_mounted)
         assert "discard 1 retained memory draft" in await drawn_text(pilot, app)
         app.writer.flush_grace()
         await until(pilot, lambda: len(app.unsaved_memory_drafts) == 2)

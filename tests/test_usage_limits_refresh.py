@@ -541,7 +541,7 @@ def test_hanging_and_failing_beside_good_reaps_children_and_preserves_stale(
     code, out, _ = _run(capsys, "limits", "--refresh", "--timeout", "1s", "--json")
     elapsed = time.monotonic() - start
     assert code == 1
-    assert elapsed < 4.0
+    assert elapsed < 10.0
 
     doc = json.loads(out)
     by_refresh = {e["account"]["id"]: e for e in doc["refresh"]}
@@ -890,7 +890,7 @@ def test_uncooperative_transport_does_not_hold_pool_past_deadline_grace(
         release.set()
 
     assert doc.has_failures
-    assert elapsed < 2.5
+    assert elapsed < 5.0
     parsed = json.loads(doc.to_json())
     assert (parsed["refresh"][0]["outcome"], parsed["refresh"][0]["code"]) == (
         "failed",

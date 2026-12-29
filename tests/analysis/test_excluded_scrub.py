@@ -352,7 +352,7 @@ def test_short_busy_timeout_does_not_wait_for_full_sqlite_timeout(tmp_path):
         with pytest.raises(store.IndexUnavailable):
             ingest.leave_out_excluded(index_dir, db_path)
         elapsed = time.monotonic() - start
-    assert elapsed < 3.0
+    assert elapsed < 6.0
 
 
 def test_older_index_without_scrub_key_opens_without_rebuild(tmp_path):

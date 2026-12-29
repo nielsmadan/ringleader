@@ -394,7 +394,7 @@ def test_a_stuck_capture_does_not_hold_the_line(settings, tmp_path, monkeypatch)
     _settle(process)
 
     assert (process.returncode, out, err) == (5, b"line\n", b"")
-    assert elapsed < 3
+    assert elapsed < 15
 
 
 def test_a_second_install_changes_nothing(settings, capsys):

@@ -1,11 +1,13 @@
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from ringleader.cli import main
@@ -48,7 +50,9 @@ if os.environ.get("FAKE_AGY_CHECK_ENV") == "1":
 if mode == "sleep":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     pid_file = Path(os.environ["FAKE_AGY_PID_FILE"])
-    pid_file.write_text(str(os.getpid()))
+    tmp_file = pid_file.with_name(f"{pid_file.name}.tmp")
+    tmp_file.write_text(str(os.getpid()))
+    os.replace(tmp_file, pid_file)
     time.sleep(60)
 elif mode == "not_signed_in":
     sys.stderr.write(
@@ -176,6 +180,32 @@ def _make_antigravity_home(path: Path) -> Path:
     return path
 
 
+def _assert_process_gone(pid: int, *, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() >= deadline:
+            pytest.fail(f"process {pid} still alive after {timeout}s")
+        time.sleep(0.02)
+
+
+def _monotonic_after_file(ready_file: Path, *, startup_guard: float = 15.0):
+    real_monotonic = time.monotonic
+    fallback_start = real_monotonic()
+    started_at: list[float] = []
+
+    def clock() -> float:
+        now = real_monotonic()
+        if not started_at and (ready_file.exists() or now - fallback_start >= startup_guard):
+            started_at.append(now)
+        return now - started_at[0] if started_at else 0.0
+
+    return SimpleNamespace(monotonic=clock)
+
+
 def test_subscription_source_antigravity_text_and_json(fake_agy, capsys, monkeypatch):
     _make_antigravity_home(Path.home())
     save_config(Config(usage_antigravity_auth="agent"))
@@ -259,6 +289,7 @@ def test_not_signed_in_old_version_broken_json_and_untrusted(fake_agy, capsys):
 def test_timeout_kills_child_and_leaves_no_process(fake_agy, monkeypatch, capsys):
     _make_antigravity_home(Path.home())
     save_config(Config(usage_antigravity_auth="agent"))
+    monkeypatch.setattr(antigravity_subscription, "time", _monotonic_after_file(fake_agy.pid))
     monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 0.25)
     fake_agy.mode.write_text("sleep")
 
@@ -266,8 +297,7 @@ def test_timeout_kills_child_and_leaves_no_process(fake_agy, monkeypatch, capsys
     (res,) = json.loads(capsys.readouterr().out)["results"]
     assert (res["status"], res["diagnostic"]["code"]) == ("error", "antigravity_timeout")
     pid = int(fake_agy.pid.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    _assert_process_gone(pid)
 
 
 def test_limits_and_cached_stay_offline_and_pick_newer_figure(fake_agy, capsys):
@@ -434,23 +464,25 @@ def test_shell_wrapper_timeout_kills_group_and_stdout_helper_exits_cleanly(
 
     # 1. Timeout kills both the shell wrapper and its background child
     child_pid_file = tmp_path / "child.pid"
+    child_pid_tmp = tmp_path / "child.pid.tmp"
     agy.write_text(
-        f"#!/bin/sh\nsleep 60 &\necho $! > {child_pid_file}\nsleep 60\n",
+        f"#!/bin/sh\nsleep 60 &\necho $! > {shlex.quote(str(child_pid_tmp))} && "
+        f"mv {shlex.quote(str(child_pid_tmp))} {shlex.quote(str(child_pid_file))}\nsleep 60\n",
         encoding="utf-8",
     )
     agy.chmod(0o755)
-    # The deadline starts before the script launches: a few seconds, so the only
-    # way this fails is the timeout not ending the script and its child.
-    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 3.0)
+    monkeypatch.setattr(antigravity_subscription, "time", _monotonic_after_file(child_pid_file))
+    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 0.25)
     assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 1
     (err,) = json.loads(capsys.readouterr().out)["results"]
     assert err["diagnostic"]["code"] == "antigravity_timeout"
     child_pid = int(child_pid_file.read_text().strip())
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    _assert_process_gone(child_pid)
 
     # 2. Direct child exits 0 while a helper holds stdout open: succeeds without timeout and kills helper
+    monkeypatch.setattr(antigravity_subscription, "time", time)
     helper_pid_file = tmp_path / "helper.pid"
+    helper_pid_tmp = tmp_path / "helper.pid.tmp"
     payload = json.dumps(
         {
             "status": "SUCCESS",
@@ -471,19 +503,19 @@ def test_shell_wrapper_timeout_kills_group_and_stdout_helper_exits_cleanly(
     agy.write_text(
         "#!/bin/sh\n"
         "(sleep 60) &\n"
-        f"echo $! > {helper_pid_file}\n"
+        f"echo $! > {shlex.quote(str(helper_pid_tmp))} && "
+        f"mv {shlex.quote(str(helper_pid_tmp))} {shlex.quote(str(helper_pid_file))}\n"
         f"printf '%s\\n' '{payload}'\n"
         "exit 0\n",
         encoding="utf-8",
     )
     agy.chmod(0o755)
-    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 2.0)
+    monkeypatch.setattr(antigravity_subscription, "AGY_SECONDS", 15.0)
     assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
     (ok_res,) = json.loads(capsys.readouterr().out)["results"]
     assert (ok_res["status"], ok_res["data"]["windows"][0]["used_percent"]) == ("ok", 20.0)
     helper_pid = int(helper_pid_file.read_text().strip())
-    with pytest.raises(ProcessLookupError):
-        os.kill(helper_pid, 0)
+    _assert_process_gone(helper_pid)
 
 
 def test_two_homes_sharing_xdg_data_home_do_not_cross_contaminate(
@@ -557,6 +589,18 @@ def test_stop_sigkills_grandchild_ignoring_sigterm_when_direct_child_exits(
     agy = bin_dir / "agy"
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     grand_pid_file = tmp_path / "grand.pid"
+    grand_script = tmp_path / "grand.py"
+    grand_script.write_text(
+        "import os, signal, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pid_file = Path({str(grand_pid_file)!r})\n"
+        "tmp_file = pid_file.with_name(f'{pid_file.name}.tmp')\n"
+        "tmp_file.write_text(str(os.getpid()))\n"
+        "os.replace(tmp_file, pid_file)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
     payload = json.dumps(
         {
             "status": "SUCCESS",
@@ -576,8 +620,9 @@ def test_stop_sigkills_grandchild_ignoring_sigterm_when_direct_child_exits(
     )
     agy.write_text(
         "#!/bin/sh\n"
-        f"{sys.executable} -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)' &\n"
-        f"echo $! > {grand_pid_file}\n"
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(grand_script))} &\n"
+        "grand=$!\n"
+        f'while [ ! -f {shlex.quote(str(grand_pid_file))} ]; do kill -0 "$grand" 2>/dev/null || exit 1; sleep 0.02; done\n'
         f"printf '%s\\n' '{payload}'\n"
         "exit 0\n",
         encoding="utf-8",
@@ -586,8 +631,7 @@ def test_stop_sigkills_grandchild_ignoring_sigterm_when_direct_child_exits(
     assert main(["usage", "subscription", "--source", "antigravity", "--json"]) == 0
     capsys.readouterr()
     grand_pid = int(grand_pid_file.read_text().strip())
-    with pytest.raises(ProcessLookupError):
-        os.kill(grand_pid, 0)
+    _assert_process_gone(grand_pid)
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
@@ -610,8 +654,12 @@ def test_signal_to_rl_or_group_terminates_hanging_agy(tmp_path, sig, json_flag, 
     agy.write_text(
         f"#!{sys.executable}\n"
         "import os, signal, time\n"
+        "from pathlib import Path\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        f"open({str(agy_pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"pid_file = Path({str(agy_pid_file)!r})\n"
+        "tmp_file = pid_file.with_name(f'{pid_file.name}.tmp')\n"
+        "tmp_file.write_text(str(os.getpid()))\n"
+        "os.replace(tmp_file, pid_file)\n"
         "time.sleep(60)\n",
         encoding="utf-8",
     )
@@ -637,8 +685,8 @@ def test_signal_to_rl_or_group_terminates_hanging_agy(tmp_path, sig, json_flag, 
         start_new_session=True,
     ) as proc:
         try:
-            deadline = time.monotonic() + 10.0
-            while not agy_pid_file.exists() or not agy_pid_file.read_text().strip():
+            deadline = time.monotonic() + 15.0
+            while not agy_pid_file.exists():
                 assert time.monotonic() < deadline
                 assert proc.poll() is None
                 time.sleep(0.05)
@@ -647,10 +695,9 @@ def test_signal_to_rl_or_group_terminates_hanging_agy(tmp_path, sig, json_flag, 
                 os.killpg(proc.pid, sig)
             else:
                 os.kill(proc.pid, sig)
-            returncode = proc.wait(timeout=10)
+            returncode = proc.wait(timeout=15)
             assert returncode == -sig
-            with pytest.raises(ProcessLookupError):
-                os.kill(agy_pid, 0)
+            _assert_process_gone(agy_pid)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -678,9 +725,13 @@ def test_double_signal_does_not_interrupt_cleanup(tmp_path, signals):
     agy.write_text(
         f"#!{sys.executable}\n"
         "import os, signal, time\n"
+        "from pathlib import Path\n"
         "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        f"open({str(agy_pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"pid_file = Path({str(agy_pid_file)!r})\n"
+        "tmp_file = pid_file.with_name(f'{pid_file.name}.tmp')\n"
+        "tmp_file.write_text(str(os.getpid()))\n"
+        "os.replace(tmp_file, pid_file)\n"
         "time.sleep(60)\n",
         encoding="utf-8",
     )
@@ -705,8 +756,8 @@ def test_double_signal_does_not_interrupt_cleanup(tmp_path, signals):
         start_new_session=True,
     ) as proc:
         try:
-            deadline = time.monotonic() + 10.0
-            while not agy_pid_file.exists() or not agy_pid_file.read_text().strip():
+            deadline = time.monotonic() + 15.0
+            while not agy_pid_file.exists():
                 assert time.monotonic() < deadline
                 assert proc.poll() is None
                 time.sleep(0.05)
@@ -715,9 +766,8 @@ def test_double_signal_does_not_interrupt_cleanup(tmp_path, signals):
             os.kill(proc.pid, first)
             time.sleep(0.02)
             os.kill(proc.pid, second)
-            proc.wait(timeout=10)
-            with pytest.raises(ProcessLookupError):
-                os.kill(agy_pid, 0)
+            proc.wait(timeout=15)
+            _assert_process_gone(agy_pid)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -733,7 +783,7 @@ def test_old_signal_handler_that_returns_raises_antigravity_error(fake_agy, monk
     previous = signal.signal(signal.SIGTERM, lambda s, _f: seen.append(s))
 
     def send_sigterm():
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 15.0
         while not fake_agy.pid.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         os.kill(os.getpid(), signal.SIGTERM)
@@ -746,7 +796,7 @@ def test_old_signal_handler_that_returns_raises_antigravity_error(fake_agy, monk
         assert exc_info.value.diagnostic.code == "antigravity_error"
         assert seen == [signal.SIGTERM]
     finally:
-        sender.join(timeout=5)
+        sender.join(timeout=15)
         signal.signal(signal.SIGTERM, previous)
 
 
@@ -771,7 +821,6 @@ def test_signal_during_popen_stops_child_and_raises_signal(fake_agy, monkeypatch
         assert exc_info.value.diagnostic.code == "antigravity_error"
         assert seen == [signal.SIGTERM]
         assert len(spawned) == 1
-        with pytest.raises(ProcessLookupError):
-            os.kill(spawned[0], 0)
+        _assert_process_gone(spawned[0])
     finally:
         signal.signal(signal.SIGTERM, previous)

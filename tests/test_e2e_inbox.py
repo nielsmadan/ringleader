@@ -203,7 +203,25 @@ _ARCHIVE_HOOK_SITECUSTOMIZE = """
 import os
 import time
 from pathlib import Path
-from ringleader import lifecycle
+from ringleader import lifecycle, stateio
+
+
+def _write_marker_and_hold(marker: str, value: str) -> None:
+    tmp = Path(f"{marker}.tmp")
+    tmp.write_text(value, encoding="utf-8")
+    os.replace(tmp, marker)
+    if os.environ.get("RL_HOOK_WAIT_SIGNAL"):
+        deadline = time.monotonic() + float(os.environ.get("RL_HOOK_TIMEOUT", "15.0"))
+        while stateio._STATE.pending_signal is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        signalled = os.environ.get("RL_HOOK_SIGNALLED")
+        if signalled and stateio._STATE.pending_signal is not None:
+            sig_tmp = Path(f"{signalled}.tmp")
+            sig_tmp.write_text(str(stateio._STATE.pending_signal), encoding="utf-8")
+            os.replace(sig_tmp, signalled)
+    else:
+        time.sleep(float(os.environ.get("RL_HOOK_SLEEP", "0.3")))
+
 
 _real_archive_thread = lifecycle.archive_thread
 
@@ -211,8 +229,7 @@ def _hooked_archive_thread(*args, **kwargs):
     result = _real_archive_thread(*args, **kwargs)
     marker = os.environ.get("RL_HOOK_MOVED")
     if marker:
-        Path(marker).write_text(result.path, encoding="utf-8")
-        time.sleep(float(os.environ.get("RL_HOOK_SLEEP", "0.3")))
+        _write_marker_and_hold(marker, result.path)
     return result
 
 lifecycle.archive_thread = _hooked_archive_thread
@@ -223,8 +240,7 @@ def _hooked_restore(*args, **kwargs):
     result = _real_restore(*args, **kwargs)
     marker = os.environ.get("RL_HOOK_MOVED")
     if marker:
-        Path(marker).write_text(str(result[0]), encoding="utf-8")
-        time.sleep(float(os.environ.get("RL_HOOK_SLEEP", "0.3")))
+        _write_marker_and_hold(marker, str(result[0]))
     return result
 
 lifecycle.restore = _hooked_restore
@@ -249,9 +265,12 @@ def test_inbox_signal_between_move_and_commit_still_records_archive(tmp_path, si
     hook_dir.mkdir()
     (hook_dir / "sitecustomize.py").write_text(_ARCHIVE_HOOK_SITECUSTOMIZE, encoding="utf-8")
     moved_marker = tmp_path / "moved.marker"
+    signalled_marker = tmp_path / "signalled.marker"
 
     env["PYTHONPATH"] = f"{hook_dir}:{env.get('PYTHONPATH', '')}".rstrip(":")
     env["RL_HOOK_MOVED"] = str(moved_marker)
+    env["RL_HOOK_WAIT_SIGNAL"] = "1"
+    env["RL_HOOK_SIGNALLED"] = str(signalled_marker)
 
     child = pexpect.spawn(
         sys.executable,
@@ -264,12 +283,12 @@ def test_inbox_signal_between_move_and_commit_still_records_archive(tmp_path, si
     try:
         terminal.pump(lambda: "Next steps" in terminal.display(), 15.0, "Next steps")
         child.send(b"2")
-        terminal.pump(lambda: "tab next view" in terminal.display(), 10.0, "ProjectsScreen")
+        terminal.pump(lambda: "tab next view" in terminal.display(), 15.0, "ProjectsScreen")
         child.send(b"\r")
-        terminal.pump(lambda: "archive" in terminal.display(), 10.0, "TriageScreen")
+        terminal.pump(lambda: "archive" in terminal.display(), 15.0, "TriageScreen")
         child.send(b"a")
 
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + 15.0
         while not moved_marker.exists():
             if time.monotonic() > deadline:
                 raise AssertionError(f"moved marker not created; screen:\n{terminal.display()}")
@@ -277,13 +296,14 @@ def test_inbox_signal_between_move_and_commit_still_records_archive(tmp_path, si
 
         archived_path = Path(moved_marker.read_text(encoding="utf-8"))
         os.kill(child.pid, sig)
-        terminal.pump(lambda: terminal.eof, 10.0, "exit")
+        terminal.pump(lambda: terminal.eof, 15.0, "exit")
         child.close()
     finally:
         if child.isalive():
             child.terminate(force=True)
 
     assert child.signalstatus == sig
+    assert signalled_marker.exists()
     assert archived_path.exists()
     reg = registry.load_registry(fixture.registry_path)
     sid = archived_path.stem
@@ -377,7 +397,13 @@ def test_cli_signal_between_move_and_commit_keeps_registry_in_sync(tmp_path, cmd
 
     argv = _cli_argv(cmd, thread, sid)
 
-    proc_env = {**env, "RL_HOOK_MOVED": str(moved)}
+    signalled = tmp_path / "signalled.marker"
+    proc_env = {
+        **env,
+        "RL_HOOK_MOVED": str(moved),
+        "RL_HOOK_WAIT_SIGNAL": "1",
+        "RL_HOOK_SIGNALLED": str(signalled),
+    }
     if cmd == "complete":
         proc_env["RL_HOOK_COMPLETE"] = "1"
 
@@ -394,7 +420,6 @@ def test_cli_signal_between_move_and_commit_keeps_registry_in_sync(tmp_path, cmd
         while not moved.exists() and proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.01)
         assert moved.exists(), f"{cmd} did not reach move: {proc.communicate(timeout=5)[0]}"
-        time.sleep(0.05)
         proc.send_signal(sig)
         proc.communicate(timeout=15)
     finally:
@@ -403,6 +428,7 @@ def test_cli_signal_between_move_and_commit_keeps_registry_in_sync(tmp_path, cmd
             proc.wait()
 
     moved_path = Path(moved.read_text(encoding="utf-8"))
+    assert signalled.exists()
     assert moved_path.exists()
     reg = registry.load_registry(fixture.registry_path)
     in_threads = any(t.get("sessionId") == sid for t in reg.get("threads", []))
@@ -429,9 +455,9 @@ def _close_terminal_once(tmp: Path, seed: int) -> None:
     try:
         terminal.pump(lambda: "Next steps" in terminal.display(), 20.0, "Next steps")
         child.send(b"2")
-        terminal.pump(lambda: "tab next view" in terminal.display(), 10.0, "ProjectsScreen")
+        terminal.pump(lambda: "tab next view" in terminal.display(), 15.0, "ProjectsScreen")
         child.send(b"\r")
-        terminal.pump(lambda: "archive" in terminal.display(), 10.0, "TriageScreen")
+        terminal.pump(lambda: "archive" in terminal.display(), 15.0, "TriageScreen")
         for _ in range(rng.randint(0, 4)):
             child.send(b"a")
             time.sleep(rng.random() * 0.08)
@@ -439,7 +465,7 @@ def _close_terminal_once(tmp: Path, seed: int) -> None:
         devnull = os.open("/dev/null", os.O_RDWR)
         os.dup2(devnull, child.child_fd)
         os.close(devnull)
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 15.0
         status = None
         while time.monotonic() < deadline:
             pid, st = os.waitpid(child.pid, os.WNOHANG)
@@ -481,7 +507,13 @@ def test_cli_terminal_close_between_move_and_commit_keeps_registry_in_sync(tmp_p
         fixture.registry_path.write_text(json.dumps(raw), encoding="utf-8")
 
     argv = _cli_argv(cmd, thread, sid)
-    proc_env = {**env, "RL_HOOK_MOVED": str(moved)}
+    signalled = tmp_path / "signalled.marker"
+    proc_env = {
+        **env,
+        "RL_HOOK_MOVED": str(moved),
+        "RL_HOOK_WAIT_SIGNAL": "1",
+        "RL_HOOK_SIGNALLED": str(signalled),
+    }
     if cmd == "complete":
         proc_env["RL_HOOK_COMPLETE"] = "1"
 
@@ -500,7 +532,7 @@ def test_cli_terminal_close_between_move_and_commit_keeps_registry_in_sync(tmp_p
         devnull = os.open("/dev/null", os.O_RDWR)
         os.dup2(devnull, child.child_fd)
         os.close(devnull)
-        end = time.monotonic() + 5.0
+        end = time.monotonic() + 15.0
         status = None
         while time.monotonic() < end:
             pid, st = os.waitpid(child.pid, os.WNOHANG)
@@ -515,6 +547,7 @@ def test_cli_terminal_close_between_move_and_commit_keeps_registry_in_sync(tmp_p
             child.terminate(force=True)
 
     moved_path = Path(moved.read_text(encoding="utf-8"))
+    assert signalled.exists()
     assert moved_path.exists()
     reg = registry.load_registry(fixture.registry_path)
     assert not any(t.get("sessionId") == sid for t in reg.get("threads", []))

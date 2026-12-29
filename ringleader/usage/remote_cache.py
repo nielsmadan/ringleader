@@ -45,6 +45,7 @@ _BACKOFF_ENDPOINTS = frozenset(
 )
 _KEY_FIELDS = frozenset({"provider", "scope", "fingerprint", "since", "until", "days"})
 ACCOUNT_VERSION = 2
+LOCK_WAIT_SECONDS = 1.0
 
 
 class CacheError(Exception):
@@ -189,7 +190,7 @@ def _lock(
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        end = time.monotonic() + 1.0
+        end = time.monotonic() + LOCK_WAIT_SECONDS
         if deadline is not None:
             end = min(end, deadline)
         while True:

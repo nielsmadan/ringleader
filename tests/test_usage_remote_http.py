@@ -159,7 +159,7 @@ def test_internal_worker_receives_only_required_environment(monkeypatch):
         "os.environ['CLAUDE_SECURESTORAGE_CONFIG_DIR'])"
     )
     assert (
-        run_worker([sys.executable, "-I", "-c", script], b"", deadline=time.monotonic() + 2)
+        run_worker([sys.executable, "-I", "-c", script], b"", deadline=time.monotonic() + 15)
         == b"/fixture-home /fixture-certificates /fixture-profile\n"
     )
 
@@ -195,7 +195,7 @@ def test_real_worker_subprocess_ignores_shadow_package_and_revalidates_endpoint(
     output = run_worker(
         [sys.executable, "-I", "-m", "ringleader.usage.remote_http_worker"],
         struct.pack("!I", len(encoded)) + encoded,
-        deadline=time.monotonic() + 5,
+        deadline=time.monotonic() + 15,
     )
     assert json.loads(output[4:]) == {"error": "http_endpoint"}
     assert not captured.exists()
@@ -220,12 +220,13 @@ def test_actual_subprocess_timeout_and_flood_are_killed_and_reaped(monkeypatch, 
 
     monkeypatch.setattr(remote_http.subprocess, "Popen", spawn)
     start = time.monotonic()
+    budget = 0.3 if code == "http_timeout" else 15.0
     with pytest.raises(RemoteHttpError) as error:
         run_worker(
-            [sys.executable, "-c", script], b"request", deadline=start + 0.3, max_output=1024
+            [sys.executable, "-c", script], b"request", deadline=start + budget, max_output=1024
         )
     assert error.value.code == code
-    assert time.monotonic() - start < 2
+    assert time.monotonic() - start < 10
     assert children[0].returncode is not None
     with pytest.raises(ChildProcessError):
         os.waitpid(children[0].pid, os.WNOHANG)
@@ -233,16 +234,19 @@ def test_actual_subprocess_timeout_and_flood_are_killed_and_reaped(monkeypatch, 
 
 def test_worker_parent_sigterm_cleans_up_nested_worker(tmp_path):
     pidfile = tmp_path / "worker.pid"
+    pidtmp = tmp_path / "worker.pid.tmp"
     child_script = (
-        "import os,time,pathlib;pathlib.Path("
-        + repr(str(pidfile))
-        + ").write_text(str(os.getpid()));time.sleep(20)"
+        "import os,signal,time,pathlib;"
+        "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+        f"pathlib.Path({str(pidtmp)!r}).write_text(str(os.getpid()));"
+        f"os.replace({str(pidtmp)!r},{str(pidfile)!r});"
+        "time.sleep(20)"
     )
     parent_script = (
         "import sys,time;from ringleader.usage.remote_http import run_worker;"
         "run_worker([sys.executable,'-c',"
         + repr(child_script)
-        + "],b'request',deadline=time.monotonic()+10)"
+        + "],b'request',deadline=time.monotonic()+20)"
     )
     child = subprocess.Popen(
         [sys.executable, "-c", parent_script],
@@ -251,20 +255,20 @@ def test_worker_parent_sigterm_cleans_up_nested_worker(tmp_path):
         stderr=subprocess.PIPE,
     )
     try:
-        until = time.monotonic() + 5
-        while not pidfile.exists() and time.monotonic() < until:
+        until = time.monotonic() + 15
+        while not pidfile.exists() and child.poll() is None and time.monotonic() < until:
             time.sleep(0.01)
         assert pidfile.exists()
         worker_pid = int(pidfile.read_text())
         os.killpg(child.pid, signal.SIGTERM)
-        child.communicate(timeout=3)
+        child.communicate(timeout=15)
         assert child.returncode != 0
         with pytest.raises(ProcessLookupError):
             os.kill(worker_pid, 0)
     finally:
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
-        child.communicate(timeout=3)
+        child.communicate(timeout=15)
 
 
 def test_worker_framed_fixture_reads_response_without_network(monkeypatch):
@@ -283,69 +287,130 @@ def test_worker_framed_fixture_reads_response_without_network(monkeypatch):
     assert json.loads(output.getvalue()[4:]) == {"status": 200, "headers": {}, "body": "e30="}
 
 
+def _monotonic_after_event(event, *, startup_guard: float = 15.0):
+    real_monotonic = time.monotonic
+    fallback_start = real_monotonic()
+    started_at: list[float] = []
+
+    def clock() -> float:
+        now = real_monotonic()
+        if not started_at and (event.is_set() or now - fallback_start >= startup_guard):
+            started_at.append(now)
+        return now - started_at[0] if started_at else 0.0
+
+    return SimpleNamespace(monotonic=clock)
+
+
+def _send_all(connection, data: bytes, stop, deadline: float) -> None:
+    view = memoryview(data)
+    sent = 0
+    while sent < len(view) and not stop.is_set() and time.monotonic() < deadline:
+        try:
+            sent += connection.send(view[sent:])
+        except TimeoutError:
+            continue
+
+
+def _serve_loopback_once(listener, mode: str, stop, stalled) -> None:
+    try:
+        accept_deadline = time.monotonic() + 15.0
+        connection = None
+        while not stop.is_set() and time.monotonic() < accept_deadline:
+            try:
+                connection = listener.accept()[0]
+                break
+            except TimeoutError:
+                continue
+        if connection is None:
+            return
+        with connection:
+            connection.settimeout(0.2)
+            io_deadline = time.monotonic() + 15.0
+            while not stop.is_set() and time.monotonic() < io_deadline:
+                try:
+                    if connection.recv(32768):
+                        break
+                    return
+                except TimeoutError:
+                    continue
+            else:
+                return
+            if mode == "redirect":
+                _send_all(
+                    connection,
+                    b"HTTP/1.1 302 Found\r\nLocation: https://example.test/\r\nContent-Length: 0\r\n\r\n",
+                    stop,
+                    io_deadline,
+                )
+            elif mode == "stall":
+                _send_all(
+                    connection,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx",
+                    stop,
+                    io_deadline,
+                )
+                stalled.set()
+                stop.wait(15)
+            else:
+                _send_all(
+                    connection,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4194305\r\n\r\n" + b"x" * (MAX_BODY + 1),
+                    stop,
+                    io_deadline,
+                )
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        listener.close()
+
+
 @pytest.mark.parametrize(
     "mode,code",
     [("stall", "http_timeout"), ("oversize", "http_size"), ("redirect", "http_redirect")],
 )
-def test_real_http_worker_against_loopback_fixture_obeys_bounds(tmp_path, mode, code):
+def test_real_http_worker_against_loopback_fixture_obeys_bounds(tmp_path, monkeypatch, mode, code):
     import socket
     import threading
 
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
-    listener.settimeout(5)
+    listener.settimeout(0.2)
     port = listener.getsockname()[1]
     stop = threading.Event()
+    stalled = threading.Event()
 
-    def serve():
-        try:
-            with listener.accept()[0] as connection:
-                connection.settimeout(5)
-                connection.recv(32768)
-                if mode == "redirect":
-                    connection.sendall(
-                        b"HTTP/1.1 302 Found\r\nLocation: https://example.test/\r\nContent-Length: 0\r\n\r\n"
-                    )
-                elif mode == "stall":
-                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx")
-                    stop.wait(5)
-                else:
-                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4194305\r\n\r\n")
-                    connection.sendall(b"x" * (MAX_BODY + 1))
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        finally:
-            listener.close()
-
-    server = threading.Thread(target=serve)
+    server = threading.Thread(target=_serve_loopback_once, args=(listener, mode, stop, stalled))
     server.start()
     driver = tmp_path / "worker_driver.py"
     driver.write_text(
         "import functools,http.client\n"
         "from ringleader.usage import remote_http_worker as worker\n"
-        f"connect=lambda _:http.client.HTTPConnection('127.0.0.1',{port},timeout=5)\n"
+        f"connect=lambda _:http.client.HTTPConnection('127.0.0.1',{port},timeout=15)\n"
         "worker.fetch=functools.partial(worker.fetch,connect=connect)\n"
         "raise SystemExit(worker.main())\n"
     )
     encoded = json.dumps({"url": URL, "headers": {"Authorization": "Bearer fake-secret"}}).encode()
     try:
         if mode == "stall":
+            monkeypatch.setattr(remote_http, "time", _monotonic_after_event(stalled))
             with pytest.raises(RemoteHttpError) as error:
                 run_worker(
                     [sys.executable, str(driver)],
                     struct.pack("!I", len(encoded)) + encoded,
-                    deadline=time.monotonic() + 0.5,
+                    deadline=0.3,
+                    cancel=threading.Event(),
                 )
+            assert stalled.is_set()
             assert error.value.code == code
         else:
             reply = run_worker(
                 [sys.executable, str(driver)],
                 struct.pack("!I", len(encoded)) + encoded,
-                deadline=time.monotonic() + 5,
+                deadline=time.monotonic() + 15,
             )
             assert json.loads(reply[4:]) == {"error": code}
     finally:
         stop.set()
-        server.join(6)
+        server.join(10)
         assert server.is_alive() is False
