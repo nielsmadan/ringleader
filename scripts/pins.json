@@ -1,12 +1,12 @@
 {
   "hooklinesinker": {
     "repository": "nielsmadan/hooklinesinker",
-    "version": "1.9.0",
-    "commit": "45c71f9e0d948d7577273211ea58c117d138f3c7",
+    "version": "1.9.1",
+    "commit": "831bc7caf9ca02f64d73dc2d184ec96004c14e9f",
     "assets": {
-      "hooklinesinker-macos-universal": "sha256:50cbe46f1e8b738017a2b2f4d298251bf72697688bcfecc67dd5276765fffea4",
-      "hooklinesinker-linux-aarch64": "sha256:3be09af9913b3100be894b57ab5b7de6a208480f976aa6cf7f0fd733dc27852b",
-      "hooklinesinker-linux-x86_64": "sha256:ce5989e11041da6570ad2e9461ab099a194339b0787d4ae17e2af2cb238a34e7"
+      "hooklinesinker-macos-universal": "sha256:e08524291e61f70aa22cb3388bb16f96af81c785045f351d2acc0df2b453d9e7",
+      "hooklinesinker-linux-aarch64": "sha256:abcee2fa2d18e001ab0fbeab3951572c72932db49d0db8c449429ad837ea5375",
+      "hooklinesinker-linux-x86_64": "sha256:f2931361ae6c23cbc450729ffe5032127d323bc4fa67a3cc10eea55ba7c2cf72"
     },
     "after_update": [
       [
