@@ -607,7 +607,14 @@ def _index_text():
     return found
 
 
-def test_forget_removes_stored_text_without_opening_the_session(store, tmp_path, capsys):
+def test_forget_removes_stored_text_without_opening_the_session(
+    store, tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setattr(
+        slimetrail,
+        "check_forget",
+        lambda **_kw: slimetrail.SearchIndexCheck("clear", 0),
+    )
     rl(capsys, "session", "refresh")
     rl(capsys, "analyze", "--json")
     hidden = canary("claude-code", "hidden")
@@ -633,42 +640,280 @@ def test_forget_removes_stored_text_without_opening_the_session(store, tmp_path,
     assert hidden.encode() not in _index_text()
     _code, after = rl_json(capsys, "data", "exclusions")
     assert (after["registryText"], after["indexTranscripts"]) == ([], 0)
-    assert after["searchIndex"] == {"status": "not_checked"}
+    assert after["searchIndex"] == {"status": "clear", "sessions": 0}
 
 
-def test_exclusions_readonly_reports_search_index_not_checked(tmp_path, capsys, monkeypatch):
-    def _no_slimetrail(*_args, **_kwargs):
-        raise AssertionError("slimetrail must not be started by read-only exclusions check")
+def test_exclusions_readonly_checks_search_index(tmp_path, capsys, monkeypatch):
+    def _no_forget(*_args, **_kwargs):
+        raise AssertionError("slimetrail forget must not be called by read-only exclusions check")
 
-    monkeypatch.setattr(slimetrail, "forget", _no_slimetrail)
-    monkeypatch.setattr(slimetrail, "search", _no_slimetrail)
+    monkeypatch.setattr(slimetrail, "forget", _no_forget)
+    monkeypatch.setattr(slimetrail, "search", _no_forget)
 
     code, empty_doc = rl_json(capsys, "data", "exclusions")
     assert code == 0
-    assert empty_doc["searchIndex"] == {"status": "not_checked"}
+    assert empty_doc["searchIndex"] == {
+        "status": "not_checked",
+        "sessions": None,
+        "reason": "no_exclusions",
+    }
+
+    empty_list = world.exclude(tmp_path, sessions=[])
+    assert empty_list.exists()
+    code_empty_list, empty_list_doc = rl_json(capsys, "data", "exclusions")
+    assert code_empty_list == 0
+    assert empty_list_doc["searchIndex"] == {
+        "status": "not_checked",
+        "sessions": None,
+        "reason": "no_exclusions",
+    }
+    code_empty_text, out_empty_text, err_empty_text = rl(capsys, "data", "exclusions")
+    assert code_empty_text == 0
+    assert err_empty_text == ""
+    assert "search index: not checked (nothing to check)" in out_empty_text
 
     index_dir = slimetrail.index_dir()
     index_dir.mkdir(parents=True, exist_ok=True)
-    world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
+    hidden_id = session_id("codex", "hidden")
+    world.exclude(tmp_path, sessions=[("codex", hidden_id)])
 
+    monkeypatch.setattr(
+        slimetrail,
+        "check_forget",
+        lambda **_kw: slimetrail.SearchIndexCheck("clear", 0),
+    )
     code, doc = rl_json(capsys, "data", "exclusions")
     assert code == 0
-    assert doc["searchIndex"] == {"status": "not_checked"}
+    assert doc["searchIndex"] == {"status": "clear", "sessions": 0}
     assert str(index_dir) not in str(doc)
-
+    assert hidden_id not in str(doc)
     code_text, out_text, err_text = rl(capsys, "data", "exclusions")
     assert code_text == 0
     assert err_text == ""
-    assert (
-        "search index: not checked (run `rl data exclusions --forget` to scrub it if present)"
-        in out_text
-    )
+    assert "search index: clear" in out_text
     assert str(index_dir) not in out_text
+    assert hidden_id not in out_text
+
+    monkeypatch.setattr(
+        slimetrail,
+        "check_forget",
+        lambda **_kw: slimetrail.SearchIndexCheck("holds", 1),
+    )
+    code_one, doc_one = rl_json(capsys, "data", "exclusions")
+    assert code_one == 0
+    assert doc_one["searchIndex"] == {"status": "holds", "sessions": 1}
+    code_one_text, out_one_text, _ = rl(capsys, "data", "exclusions")
+    assert code_one_text == 0
+    assert (
+        "search index: holds 1 listed session (run `rl data exclusions --forget` to scrub it)"
+        in out_one_text
+    )
+
+    monkeypatch.setattr(
+        slimetrail,
+        "check_forget",
+        lambda **_kw: slimetrail.SearchIndexCheck("holds", 3),
+    )
+    code_many_text, out_many_text, _ = rl(capsys, "data", "exclusions")
+    assert code_many_text == 0
+    assert (
+        "search index: holds 3 listed sessions (run `rl data exclusions --forget` to scrub it)"
+        in out_many_text
+    )
 
     index_dir.rmdir()
     code_forget, forget_doc = rl_json(capsys, "data", "exclusions", "--forget")
     assert code_forget == 0
     assert "searchIndex" not in forget_doc
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected_text"),
+    [
+        (
+            "not_cleared",
+            (
+                "no listed session was found, but earlier text is not confirmed gone; "
+                "run `rl data exclusions --forget` to settle it"
+            ),
+        ),
+        (
+            "other_index_versions",
+            (
+                "index files from another slimetrail version are present; "
+                "run `rl data exclusions --forget` to scrub it"
+            ),
+        ),
+        ("index_busy", "index is busy; try again in a moment"),
+        ("index_unavailable", "index is unavailable"),
+        ("slimetrail_unavailable", "needs slimetrail 0.7.0 or newer"),
+        (
+            "unsupported_slimetrail",
+            "installed slimetrail is too old; needs slimetrail 0.7.0 or newer",
+        ),
+        ("timeout", "timed out waiting for slimetrail; try again"),
+        ("unreadable_output", "could not read slimetrail output"),
+    ],
+)
+def test_exclusions_readonly_not_checked_reasons(
+    reason, expected_text, tmp_path, capsys, monkeypatch
+):
+    world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
+    monkeypatch.setattr(
+        slimetrail,
+        "check_forget",
+        lambda **_kw: slimetrail.SearchIndexCheck("not_checked", None, reason),
+    )
+
+    code, doc = rl_json(capsys, "data", "exclusions")
+    assert code == 0
+    assert doc["searchIndex"] == {"status": "not_checked", "sessions": None, "reason": reason}
+
+    code_text, out_text, err_text = rl(capsys, "data", "exclusions")
+    assert code_text == 0
+    assert err_text == ""
+    assert f"search index: not checked ({expected_text})" in out_text
+
+
+def test_slimetrail_check_forget_older_missing_timeout_and_bad_output(tmp_path, monkeypatch):
+    import subprocess
+
+    from ringleader.presence import RunResult
+
+    excluded = exclusions.Exclusions((("codex", session_id("codex", "hidden")),), ())
+    fake_bin = tmp_path / "slimetrail"
+
+    # Older slimetrail (0.6.0): never invokes `forget` at all
+    called: list[list[str]] = []
+
+    def old_runner(argv: list[str]) -> RunResult:
+        called.append(argv)
+        if argv[1:] == ["--version"]:
+            return RunResult(0, "slimetrail 0.6.0\n", "")
+        raise AssertionError(f"unexpected call: {argv}")
+
+    assert slimetrail.check_forget(binary=fake_bin, runner=old_runner, excluded=excluded) == (
+        slimetrail.SearchIndexCheck("not_checked", None, "unsupported_slimetrail")
+    )
+    assert called == [[str(fake_bin), "--version"]]
+    assert not paths.slimetrail_exclusions_path().exists()
+
+    # Missing slimetrail
+    monkeypatch.setattr(
+        slimetrail,
+        "resolve_binary",
+        lambda *_a, **_kw: (_ for _ in ()).throw(slimetrail.SlimetrailNotStaged("not staged")),
+    )
+    assert slimetrail.check_forget(excluded=excluded) == slimetrail.SearchIndexCheck(
+        "not_checked", None, "slimetrail_unavailable"
+    )
+
+    # Timeout
+    def timeout_runner(argv: list[str]) -> RunResult:
+        if argv[1:] == ["--version"]:
+            return RunResult(0, "slimetrail 0.7.0\n", "")
+        assert "--check" in argv
+        raise subprocess.TimeoutExpired(argv, 30)
+
+    assert slimetrail.check_forget(binary=fake_bin, runner=timeout_runner, excluded=excluded) == (
+        slimetrail.SearchIndexCheck("not_checked", None, "timeout")
+    )
+
+    # Exit 2 refusing --check (never falls back to plain forget)
+    exit2_calls: list[list[str]] = []
+
+    def exit2_runner(argv: list[str]) -> RunResult:
+        exit2_calls.append(argv)
+        if argv[1:] == ["--version"]:
+            return RunResult(0, "slimetrail 0.7.0\n", "")
+        assert "--check" in argv
+        return RunResult(2, "", "error: unexpected argument '--check' found\n")
+
+    assert slimetrail.check_forget(binary=fake_bin, runner=exit2_runner, excluded=excluded) == (
+        slimetrail.SearchIndexCheck("not_checked", None, "unsupported_slimetrail")
+    )
+    assert len(exit2_calls) == 2
+
+    # Unreadable output, unknown status, unknown reason, bad shapes
+    for result in (
+        RunResult(0, "{bad json", ""),
+        RunResult(
+            0,
+            json.dumps(
+                {
+                    "version": 2,
+                    "incomplete": False,
+                    "diagnostics": [],
+                    "data": {"status": "clear", "sessions": 0},
+                }
+            ),
+            "",
+        ),
+        RunResult(
+            0,
+            json.dumps(
+                {
+                    "version": 1,
+                    "incomplete": True,
+                    "diagnostics": [],
+                    "data": {"status": "clear", "sessions": 0},
+                }
+            ),
+            "",
+        ),
+        RunResult(
+            0,
+            json.dumps(
+                {
+                    "version": 1,
+                    "incomplete": False,
+                    "diagnostics": [],
+                    "data": {"status": "maybe", "sessions": 0},
+                }
+            ),
+            "",
+        ),
+        RunResult(
+            0,
+            json.dumps(
+                {
+                    "version": 1,
+                    "incomplete": False,
+                    "diagnostics": [],
+                    "data": {"status": "not_checked", "sessions": None, "reason": "brand_new"},
+                }
+            ),
+            "",
+        ),
+        RunResult(
+            0,
+            json.dumps(
+                {
+                    "version": 1,
+                    "incomplete": False,
+                    "diagnostics": [],
+                    "data": {"status": "clear", "sessions": 1},
+                }
+            ),
+            "",
+        ),
+        RunResult(
+            0,
+            json.dumps(
+                {
+                    "version": 1,
+                    "incomplete": False,
+                    "diagnostics": [],
+                    "data": {"status": "holds", "sessions": 0},
+                }
+            ),
+            "",
+        ),
+        RunResult(1, "", "boom"),
+    ):
+        assert slimetrail.parse_forget_check(result) == slimetrail.SearchIndexCheck(
+            "not_checked", None, "unreadable_output"
+        )
 
 
 def test_an_archived_session_that_is_excluded_is_never_purged(tmp_path, capsys):

@@ -40,6 +40,7 @@ class Stored:
     failed_indexes: tuple[IndexScrubFailure, ...] = ()
     scrubbed_search_index: str | None = None
     removed_search_sessions: int | None = None
+    search_index: slimetrail.SearchIndexCheck | None = None
 
 
 def _copies(row: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -87,10 +88,14 @@ def _count_excluded(path: Path, excluded: exclusions.Exclusions) -> tuple[int, s
         return 0, str(error)
 
 
+def check_search_index(excluded: exclusions.Exclusions) -> slimetrail.SearchIndexCheck:
+    return slimetrail.check_forget(excluded=excluded)
+
+
 def find(registry_path: str) -> Stored:
     excluded = exclusions.current()
     if not excluded:
-        return Stored((), 0)
+        return Stored((), 0, search_index=check_search_index(excluded))
     rows = _rows(registry.load_registry(registry_path), excluded)
     found = 0
     failed: list[IndexScrubFailure] = []
@@ -104,6 +109,7 @@ def find(registry_path: str) -> Stored:
         registry_ids=tuple(dict.fromkeys(map(registry.qualified_id, rows))),
         index_transcripts=found,
         failed_indexes=tuple(failed),
+        search_index=check_search_index(excluded),
     )
 
 

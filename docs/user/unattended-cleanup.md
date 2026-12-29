@@ -214,11 +214,11 @@ before it reads anything, with `--no-refresh` too, and slimetrail 0.5.0 clears n
 sessions from its search index on the next search.
 
 ```sh
-rl data exclusions             # what is stored in registry and analysis index; search index is not checked; opens no session
+rl data exclusions             # what is stored in registry, analysis index, and search index; opens no session
 rl data exclusions --forget    # remove it from registry, analysis index, and search index
 ```
 
-The read-only check does not inspect slimetrail's search index; run `rl data exclusions --forget` to scrub it if present.
+The read-only check asks slimetrail 0.7.0 or newer (`slimetrail forget --check`) whether its search index still holds text of listed sessions without writing anything, and reports `clear`, how many listed sessions it holds, or `not checked` with the reason (for example with an older or missing slimetrail). Run `rl data exclusions --forget` to scrub it.
 
 A later scan does not bring the text back while the exclusion stands. Run `rl data exclusions --forget`
 once after adding an exclusion so any text already copied into the registry, analysis index
