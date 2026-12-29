@@ -853,6 +853,142 @@ class _DailyRequest:
     totals: bool = False
 
 
+def _valid_origin_id(value: object) -> str | None:
+    if not isinstance(value, str) or not value or value != value.strip() or "\0" in value:
+        return None
+    return value
+
+
+def _classify_claude_copy_row(
+    raw: bytes,
+    *,
+    expected_event_id: str,
+    fallback_session_id: str,
+) -> bool | None:
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("type") != "assistant":
+        return None
+    message = parsed.get("message")
+    if not isinstance(message, Mapping) or message.get("id") != expected_event_id:
+        return None
+    row_sid = _valid_origin_id(parsed.get("sessionId")) or fallback_session_id
+    row_sid_norm = _norm_id(row_sid)
+    req_sid = _valid_origin_id(parsed.get("requestSessionId"))
+    if req_sid is not None and _norm_id(req_sid) != row_sid_norm:
+        return True
+    forked = parsed.get("forkedFrom")
+    if isinstance(forked, Mapping):
+        forked_sid = _valid_origin_id(forked.get("sessionId"))
+        if forked_sid is not None and _norm_id(forked_sid) != row_sid_norm:
+            return True
+    return False
+
+
+def _open_regular_readonly(path: Path) -> int:
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _scan_claude_copied_rows(
+    path: Path,
+    targets: Mapping[int, tuple[str, str]],
+) -> tuple[set[tuple[str, int, str]], set[str]]:
+    copied: set[tuple[str, int, str]] = set()
+    if not targets:
+        return copied, set()
+    all_events = {event_id for event_id, _sid in targets.values()}
+    unverifiable: set[str] = set()
+    seen_lines: set[int] = set()
+    max_line = max(targets)
+    path_str = str(path)
+    try:
+        fd = _open_regular_readonly(path)
+        with os.fdopen(fd, "rb") as stream:
+            for lineno, raw in enumerate(stream, 1):
+                if target := targets.get(lineno):
+                    seen_lines.add(lineno)
+                    expected_event_id, fallback_session_id = target
+                    verdict = _classify_claude_copy_row(
+                        raw,
+                        expected_event_id=expected_event_id,
+                        fallback_session_id=fallback_session_id,
+                    )
+                    if verdict is None:
+                        unverifiable.add(expected_event_id)
+                    elif verdict:
+                        copied.add((path_str, lineno, expected_event_id))
+                if lineno >= max_line:
+                    break
+    except OSError:
+        return set(), all_events
+    for lineno, (event_id, _sid) in targets.items():
+        if lineno not in seen_lines:
+            unverifiable.add(event_id)
+    return copied, unverifiable
+
+
+def _collect_claude_copied_rows(
+    increments: Sequence[UsageFact],
+    *,
+    skip_paths: frozenset[Path] = frozenset(),
+    claude_exclusions: exclusion_list.Exclusions | None = None,
+) -> frozenset[tuple[str, int]]:
+    sources_by_event: dict[str, set[Path]] = {}
+    for fact in increments:
+        if (
+            fact.harness == "claude"
+            and fact.kind == "incremental"
+            and fact.native_field == "claude_message_usage"
+            and fact.native_event_id
+            and fact.source is not None
+        ):
+            sources_by_event.setdefault(fact.native_event_id, set()).add(fact.source)
+    colliding_events = {event_id for event_id, paths in sources_by_event.items() if len(paths) > 1}
+    if not colliding_events:
+        return frozenset()
+    targets_by_path: dict[Path, dict[int, tuple[str, str]]] = {}
+    unverifiable_events: set[str] = set()
+    for fact in increments:
+        if (
+            fact.harness == "claude"
+            and fact.kind == "incremental"
+            and fact.native_field == "claude_message_usage"
+            and fact.native_event_id in colliding_events
+            and fact.source is not None
+        ):
+            if type(fact.record_line) is int and fact.record_line >= 1:
+                targets_by_path.setdefault(fact.source, {})[fact.record_line] = (
+                    fact.native_event_id,
+                    fact.parent_session_id or fact.session_id,
+                )
+            else:
+                unverifiable_events.add(fact.native_event_id)
+    copied: set[tuple[str, int, str]] = set()
+    for path in sorted(targets_by_path):
+        targets = targets_by_path[path]
+        if path in skip_paths or (claude_exclusions is not None and claude_exclusions.covers(path)):
+            unverifiable_events.update(event_id for event_id, _sid in targets.values())
+            continue
+        file_copied, file_unverifiable = _scan_claude_copied_rows(path, targets)
+        copied.update(file_copied)
+        unverifiable_events.update(file_unverifiable)
+    return frozenset(
+        (path_str, lineno)
+        for path_str, lineno, event_id in copied
+        if event_id not in unverifiable_events
+    )
+
+
 def _document(request: _DailyRequest) -> tuple[dict[str, object], bool]:
     configured = exclusion_list.current()
     extra = tuple((ex.harness.value, ex.session_id) for ex in request.exclusions)
@@ -925,6 +1061,11 @@ def _document(request: _DailyRequest) -> tuple[dict[str, object], bool]:
         "excluded_ids": [asdict(exclusion) for exclusion in request.exclusions],
     }
     if request.totals:
+        claude_copied_rows = _collect_claude_copied_rows(
+            selected.increments,
+            skip_paths=filtered.mixed_excluded_sources,
+            claude_exclusions=_agent_exclusions(effective, Agent.CLAUDE),
+        )
         counted = count_day(
             selected,
             [coverage_input for _item, _c, _k, _d, coverage_input in prepared],
@@ -932,6 +1073,7 @@ def _document(request: _DailyRequest) -> tuple[dict[str, object], bool]:
             zone=request.zone,
             folder_matcher=None if request.scope is None else request.scope.matches,
             extra_excluded=extra_excluded,
+            claude_copied_rows=claude_copied_rows,
         )
         return (
             {

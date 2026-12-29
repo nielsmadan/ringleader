@@ -158,10 +158,17 @@ Counting and non-overlap rules applied by `count_day()`:
   Codex increment lines are tracked so their valid paired cumulative observation does not also
   emit `cumulative_only`.
 - **Claude:** `claude_message_usage` events are sorted by `(source, record_line)`. Within a file,
-  streaming rows sharing a `native_event_id` (`message.id`) collapse to the last line; across files
-  in sorted path order, the first file wins for each `native_event_id`. Unkeyed rows deduplicate by
-  `(source, record_line)`. `input`, `cache_read`, and `cache_write` are already disjoint; `5m`/`1h`
-  cache-write subsets are not added again.
+  streaming rows sharing a `native_event_id` (`message.id`) collapse to the last line. Across
+  files, when a `native_event_id` appears in two or more kept files, `daily_cli.py` inspects only
+  those targeted lines in the already-kept regular files (never following symlinks and never
+  reopening excluded or mixed-excluded files) and marks a row as a copy when `requestSessionId` or
+  `forkedFrom.sessionId` names another session than the row's own (if any candidate file is
+  skipped, disappears, or changes at that second look, that `native_event_id` falls back to path
+  order without crashing or adding a gap). For each `native_event_id`, unmarked rows take
+  precedence over marked copies, and ties — including when the original is missing or excluded so
+  every copy is marked, or when no copy marker is present — break stably by sorted file path order.
+  Unkeyed rows deduplicate by `(source, record_line)`. `input`, `cache_read`, and `cache_write` are
+  already disjoint; `5m`/`1h` cache-write subsets are not added again.
 - **Codex:** `codex_last_token_usage` events subtract `cache_read_input_tokens` from `input_tokens`
   so `input` and `cache_read` do not overlap (`reasoning_output_tokens` is not added again). Events
   paired on `(source, record_line)` with a validated all-zero `codex_total_token_usage` observation

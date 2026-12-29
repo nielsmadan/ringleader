@@ -1482,3 +1482,123 @@ def test_one_unreadable_antigravity_conversation_database_is_a_single_gap(tmp_pa
     )
     assert (code, doc["complete"], doc["day_complete"], doc["undated_gaps"]) == (1, False, True, 1)
     assert [r["session_id"] for r in doc["unallocated"]] == [AGY_HIDDEN]
+
+
+def test_excluded_claude_original_is_never_opened_when_copies_collide(
+    tmp_path, capsys, monkeypatch
+):
+    root = tmp_path.resolve() / "claude"
+    orig_id = "55555555-5555-4555-8555-555555555555"
+    copy_a = "11111111-1111-4111-8111-111111111111"
+    copy_b = "99999999-9999-4999-8999-999999999999"
+
+    orig_file = _jsonl(
+        root / "proj" / f"{orig_id}.jsonl",
+        _claude_row(orig_id, 100, "msg-shared"),
+    )
+    copy_a_file = _jsonl(
+        root / "proj" / f"{copy_a}.jsonl",
+        {**_claude_row(copy_a, 100, "msg-shared"), "requestSessionId": orig_id},
+    )
+    copy_b_file = _jsonl(
+        root / "proj" / f"{copy_b}.jsonl",
+        {**_claude_row(copy_b, 100, "msg-shared"), "requestSessionId": orig_id},
+    )
+
+    scanned_paths: list[Path] = []
+    real_scan = daily_cli._scan_claude_copied_rows
+
+    def spy_scan(
+        path: Path, targets: dict[int, tuple[str, str]]
+    ) -> tuple[set[tuple[str, int, str]], set[str]]:
+        scanned_paths.append(path)
+        return real_scan(path, targets)
+
+    monkeypatch.setattr(daily_cli, "_scan_claude_copied_rows", spy_scan)
+    world.exclude(tmp_path, sessions=[("claude-code", orig_id)])
+    orig_file.chmod(0o000)
+    try:
+        code, doc, out, err = _daily(
+            capsys,
+            "--source",
+            "claude",
+            "exclusive",
+            str(root),
+            *DAY_ARGS,
+            "--totals",
+        )
+        assert (code, err) == (0, "")
+        assert (doc["complete"], doc["day_complete"], doc["excluded_sessions"]) == (True, True, 1)
+        assert scanned_paths == [copy_a_file, copy_b_file]
+        assert [(r["session_id"], r["input"], r["requests"]) for r in doc["totals"]] == [
+            (copy_a, 100, 1)
+        ]
+        assert orig_id not in out
+        assert orig_id not in err
+        assert str(orig_file) not in out
+        assert str(orig_file) not in err
+    finally:
+        orig_file.chmod(0o600)
+
+
+def test_mixed_excluded_claude_file_is_not_reopened_on_second_look(tmp_path, capsys, monkeypatch):
+    from dataclasses import replace
+
+    from slugline import Agent, SessionKey
+
+    root = tmp_path.resolve() / "claude"
+    orig_id = "55555555-5555-4555-8555-555555555555"
+    mixed_id = "11111111-1111-4111-8111-111111111111"
+    hidden_id = "22222222-2222-4222-8222-222222222222"
+
+    orig_file = _jsonl(
+        root / "proj" / f"{orig_id}.jsonl",
+        _claude_row(orig_id, 100, "msg-shared"),
+    )
+    mixed_file = _jsonl(
+        root / "proj" / f"{mixed_id}.jsonl",
+        {**_claude_row(mixed_id, 100, "msg-shared"), "requestSessionId": orig_id},
+    )
+
+    real_read = daily_cli.read_usage
+
+    def with_mixed_hidden(batch, *, exclude_file=None):
+        result = real_read(batch, exclude_file=exclude_file)
+        mixed_fact = next(f for f in result.facts if f.source == mixed_file)
+        hidden_fact = replace(
+            mixed_fact,
+            session=SessionKey(Agent.CLAUDE, hidden_id),
+            native_event_id="msg-hidden",
+        )
+        return UsageRead((*result.facts, hidden_fact), result.coverage, result.complete)
+
+    scanned_paths: list[Path] = []
+    real_scan = daily_cli._scan_claude_copied_rows
+
+    def spy_scan(
+        path: Path, targets: dict[int, tuple[str, str]]
+    ) -> tuple[set[tuple[str, int, str]], set[str]]:
+        scanned_paths.append(path)
+        return real_scan(path, targets)
+
+    monkeypatch.setattr(daily_cli, "read_usage", with_mixed_hidden)
+    monkeypatch.setattr(daily_cli, "_scan_claude_copied_rows", spy_scan)
+    world.exclude(tmp_path, sessions=[("claude-code", hidden_id)])
+    code, doc, out, err = _daily(
+        capsys,
+        "--source",
+        "claude",
+        "exclusive",
+        str(root),
+        *DAY_ARGS,
+        "--totals",
+    )
+    assert code == 0
+    assert (doc["complete"], doc["day_complete"], doc["excluded_sessions"]) == (True, True, 1)
+    assert scanned_paths == [orig_file]
+    assert mixed_file not in scanned_paths
+    assert [(r["session_id"], r["input"], r["requests"]) for r in doc["totals"]] == [
+        (mixed_id, 100, 1)
+    ]
+    assert hidden_id not in out
+    assert hidden_id not in err

@@ -2795,3 +2795,504 @@ def test_cli_totals_cost_all_harnesses_key_order_and_local_parity(
     assert local_by_source["codex"]["cost"] == round(by_harness["codex"]["cost"], 2)
     assert local_by_source["pi"]["cost"] == round(by_harness["pi"]["cost"], 2)
     assert local_by_source["pi"]["cost_partial"] is True
+
+
+def _claude_msg(
+    sid: str,
+    msg_id: str,
+    *,
+    inp: int = 100,
+    out: int = 20,
+    cwd: str = CWD,
+    extra: dict[str, object] | None = None,
+) -> dict[str, object]:
+    row: dict[str, object] = {
+        "type": "assistant",
+        "sessionId": sid,
+        "cwd": cwd,
+        "timestamp": "2026-07-02T10:00:00Z",
+        "message": {
+            "id": msg_id,
+            "model": "claude-opus-5-6",
+            "usage": {
+                "input_tokens": inp,
+                "output_tokens": out,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+            },
+        },
+    }
+    if extra:
+        row.update(extra)
+    return row
+
+
+def _day_model_sums(
+    doc: dict[str, Any],
+) -> dict[tuple[str, str | None], tuple[int, int, int, int, int]]:
+    sums: dict[tuple[str, str | None], list[int]] = {}
+    for row in doc["totals"]:
+        key = (row["harness"], row["model"])
+        acc = sums.setdefault(key, [0, 0, 0, 0, 0])
+        acc[0] += row["input"]
+        acc[1] += row["output"]
+        acc[2] += row["cache_read"]
+        acc[3] += row["cache_write"]
+        acc[4] += row["requests"]
+    return {k: (v[0], v[1], v[2], v[3], v[4]) for k, v in sums.items()}
+
+
+def test_count_day_claude_copied_rows_pure_precedence() -> None:
+    day = date(2026, 7, 2)
+    ts = _ms("2026-07-02T12:00:00+02:00")
+    copy_before = Path("/synthetic/claude/01-copy.jsonl")
+    orig = Path("/synthetic/claude/02-orig.jsonl")
+    copy_after = Path("/synthetic/claude/03-copy.jsonl")
+
+    facts = DayFacts(
+        increments=(
+            UsageFact(
+                "claude",
+                "copy-before",
+                "incremental",
+                {"input_tokens": 100, "output_tokens": 5},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                source=copy_before,
+                record_line=2,
+                native_field="claude_message_usage",
+                native_event_id="msg_shared",
+            ),
+            UsageFact(
+                "claude",
+                "copy-before",
+                "incremental",
+                {"input_tokens": 100, "output_tokens": 25},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                source=copy_before,
+                record_line=3,
+                native_field="claude_message_usage",
+                native_event_id="msg_shared",
+            ),
+            UsageFact(
+                "claude",
+                "orig",
+                "incremental",
+                {"input_tokens": 100, "output_tokens": 5},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                source=orig,
+                record_line=4,
+                native_field="claude_message_usage",
+                native_event_id="msg_shared",
+            ),
+            UsageFact(
+                "claude",
+                "orig",
+                "incremental",
+                {"input_tokens": 100, "output_tokens": 25},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                source=orig,
+                record_line=5,
+                native_field="claude_message_usage",
+                native_event_id="msg_shared",
+            ),
+            UsageFact(
+                "claude",
+                "copy-before",
+                "incremental",
+                {"input_tokens": 40, "output_tokens": 10},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                source=copy_before,
+                record_line=6,
+                native_field="claude_message_usage",
+                native_event_id="msg_all_copied",
+            ),
+            UsageFact(
+                "claude",
+                "copy-after",
+                "incremental",
+                {"input_tokens": 40, "output_tokens": 10},
+                timestamp_ms=ts,
+                model="claude-opus-5-6",
+                source=copy_after,
+                record_line=2,
+                native_field="claude_message_usage",
+                native_event_id="msg_all_copied",
+            ),
+        ),
+        observations=(),
+        unallocated=(),
+    )
+
+    result = count_day(
+        facts,
+        [SourceCoverageInput(harness="claude")],
+        day=day,
+        zone=BERLIN,
+        claude_copied_rows={
+            (str(copy_before), 3),
+            (str(copy_before), 6),
+            (str(copy_after), 2),
+        },
+    )
+    assert [(t.session_id, t.input, t.output, t.requests) for t in result.totals] == [
+        ("copy-before", 40, 10, 1),
+        ("orig", 100, 25, 1),
+    ]
+
+
+@pytest.mark.parametrize(
+    "copy_marker",
+    [
+        lambda orig_id: {"requestSessionId": orig_id},
+        lambda orig_id: {"requestSessionId": orig_id.upper()},
+        lambda orig_id: {"forkedFrom": {"sessionId": orig_id.upper(), "messageUuid": "u1"}},
+    ],
+    ids=["requestSessionId", "requestSessionId-case-insensitive", "forkedFrom-case-insensitive"],
+)
+def test_claude_copied_message_credits_original_before_and_after_in_path_order(
+    tmp_path: Path, copy_marker: Any
+) -> None:
+    projects = tmp_path.resolve() / "claude"
+    orig_id = "55555555-aaaa-4555-8555-555555555555"
+    copy_before_id = "11111111-bbbb-4111-8111-111111111111"
+    copy_after_id = "99999999-cccc-4999-8999-999999999999"
+
+    _jsonl(
+        projects / "proj" / f"{orig_id}.jsonl",
+        _claude_msg(orig_id, "msg_orig", inp=100, out=5),
+        _claude_msg(orig_id, "msg_orig", inp=100, out=25),
+        _claude_msg(
+            orig_id,
+            "msg_self_marker",
+            inp=50,
+            out=10,
+            extra=copy_marker(orig_id),
+        ),
+    )
+    _jsonl(
+        projects / "proj" / f"{copy_before_id}.jsonl",
+        _claude_msg(copy_before_id, "msg_orig", inp=100, out=5, extra=copy_marker(orig_id)),
+        _claude_msg(copy_before_id, "msg_orig", inp=100, out=25, extra=copy_marker(orig_id)),
+        _claude_msg(copy_before_id, "msg_self_marker", inp=50, out=10, extra=copy_marker(orig_id)),
+        _claude_msg(copy_before_id, "msg_copy_before", inp=200, out=30),
+    )
+    _jsonl(
+        projects / "proj" / f"{copy_after_id}.jsonl",
+        _claude_msg(copy_after_id, "msg_orig", inp=100, out=25, extra=copy_marker(orig_id)),
+        _claude_msg(copy_after_id, "msg_copy_after", inp=300, out=40),
+    )
+
+    doc = _json(_run("--source", "claude", "exclusive", str(projects), *DAY_ARGS, "--totals"))
+    assert (doc["complete"], doc["day_complete"]) == (True, True)
+    by_session = {
+        row["session_id"]: (row["input"], row["output"], row["requests"]) for row in doc["totals"]
+    }
+    assert by_session == {
+        copy_before_id: (200, 30, 1),
+        orig_id: (150, 35, 2),
+        copy_after_id: (300, 40, 1),
+    }
+    assert _day_model_sums(doc) == {("claude", "claude-opus-5-6"): (650, 105, 0, 0, 4)}
+
+
+def test_claude_copy_of_copy_credits_each_message_to_origin_session(tmp_path: Path) -> None:
+    projects = tmp_path.resolve() / "claude"
+    orig_id = "55555555-5555-4555-8555-555555555555"
+    fork1_id = "99999999-9999-4999-8999-999999999999"
+    fork2_id = "00000000-0000-4000-8000-000000000001"
+
+    _jsonl(
+        projects / "proj" / f"{orig_id}.jsonl",
+        _claude_msg(orig_id, "msg_orig", inp=111, out=21),
+    )
+    _jsonl(
+        projects / "proj" / f"{fork1_id}.jsonl",
+        _claude_msg(fork1_id, "msg_orig", inp=111, out=21, extra={"requestSessionId": orig_id}),
+        _claude_msg(fork1_id, "msg_fork1", inp=222, out=22),
+    )
+    _jsonl(
+        projects / "proj" / f"{fork2_id}.jsonl",
+        _claude_msg(fork2_id, "msg_orig", inp=111, out=21, extra={"requestSessionId": orig_id}),
+        _claude_msg(fork2_id, "msg_fork1", inp=222, out=22, extra={"requestSessionId": fork1_id}),
+        _claude_msg(fork2_id, "msg_fork2", inp=333, out=23),
+    )
+
+    doc = _json(_run("--source", "claude", "exclusive", str(projects), *DAY_ARGS, "--totals"))
+    assert (doc["complete"], doc["day_complete"]) == (True, True)
+    by_session = {
+        row["session_id"]: (row["input"], row["output"], row["requests"]) for row in doc["totals"]
+    }
+    assert by_session == {
+        fork2_id: (333, 23, 1),
+        orig_id: (111, 21, 1),
+        fork1_id: (222, 22, 1),
+    }
+    assert _day_model_sums(doc) == {("claude", "claude-opus-5-6"): (666, 66, 0, 0, 3)}
+
+
+def test_claude_missing_original_keeps_single_copy_and_uses_path_order_for_multiple_copies(
+    tmp_path: Path,
+) -> None:
+    projects = tmp_path.resolve() / "claude"
+    missing_orig = "55555555-5555-4555-8555-555555555555"
+    copy_a = "22222222-2222-4222-8222-222222222222"
+    copy_b = "88888888-8888-4888-8888-888888888888"
+
+    _jsonl(
+        projects / "proj" / f"{copy_b}.jsonl",
+        _claude_msg(copy_b, "msg_orig", inp=111, out=21, extra={"requestSessionId": missing_orig}),
+    )
+    single_doc = _json(
+        _run("--source", "claude", "exclusive", str(projects), *DAY_ARGS, "--totals")
+    )
+    assert [
+        (r["session_id"], r["input"], r["output"], r["requests"]) for r in single_doc["totals"]
+    ] == [(copy_b, 111, 21, 1)]
+
+    _jsonl(
+        projects / "proj" / f"{copy_a}.jsonl",
+        _claude_msg(copy_a, "msg_orig", inp=111, out=21, extra={"requestSessionId": missing_orig}),
+    )
+    both_doc = _json(_run("--source", "claude", "exclusive", str(projects), *DAY_ARGS, "--totals"))
+    assert [
+        (r["session_id"], r["input"], r["output"], r["requests"]) for r in both_doc["totals"]
+    ] == [(copy_a, 111, 21, 1)]
+    assert _day_model_sums(both_doc) == _day_model_sums(single_doc)
+
+
+def test_claude_ringleader_fork_gets_fresh_message_id_and_leaves_original_credit_intact(
+    tmp_path: Path,
+) -> None:
+    from ringleader.portability.capabilities import NativeRoots, TargetRequest
+    from ringleader.portability.claude import PROFILE, ClaudeAdapter, read
+    from ringleader.portability.model import Identity
+
+    root = tmp_path.resolve()
+    projects = root / "claude" / "projects"
+    orig_id = "55555555-5555-4555-8555-555555555555"
+    fork_id = "11111111-1111-4111-8111-111111111111"
+    work_dir = root / "work"
+    work_dir.mkdir()
+
+    orig_path = _jsonl(
+        projects / "proj" / f"{orig_id}.jsonl",
+        {
+            "type": "user",
+            "uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "parentUuid": None,
+            "sessionId": orig_id,
+            "cwd": str(work_dir),
+            "timestamp": "2026-07-02T10:00:00Z",
+            "message": {"role": "user", "content": "hello"},
+        },
+        {
+            "type": "assistant",
+            "uuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "parentUuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "sessionId": orig_id,
+            "cwd": str(work_dir),
+            "timestamp": "2026-07-02T10:00:01Z",
+            "message": {
+                "id": "msg_orig_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-5-6",
+                "content": [{"type": "text", "text": "answer"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 120, "output_tokens": 30},
+            },
+        },
+    )
+    conversation = read(orig_path.read_bytes(), Identity("claude-code", orig_id))
+    stage = ClaudeAdapter().stage(
+        conversation,
+        TargetRequest(
+            identity=Identity("claude-code", fork_id),
+            roots=NativeRoots(
+                root / "claude", root / "claude", work_dir, root / "cfg", root / "cache"
+            ),
+            profile=PROFILE,
+            title="Fork of orig",
+        ),
+    )
+    (staged_file,) = stage.files
+    fork_path = root / "claude" / staged_file.relative_path
+    fork_path.parent.mkdir(parents=True, exist_ok=True)
+    fork_path.write_bytes(staged_file.data)
+
+    fork_assistant_rows = [
+        row
+        for line in fork_path.read_text(encoding="utf-8").splitlines()
+        if (row := json.loads(line)).get("type") == "assistant"
+    ]
+    assert len(fork_assistant_rows) == 1
+    assert fork_assistant_rows[0]["message"]["id"] != "msg_orig_1"
+    assert fork_assistant_rows[0]["message"]["usage"] == {"input_tokens": 0, "output_tokens": 0}
+
+    doc = _json(_run("--source", "claude", "exclusive", str(projects), *DAY_ARGS, "--totals"))
+    assert (doc["complete"], doc["day_complete"]) == (True, True)
+    by_session = {row["session_id"]: row for row in doc["totals"]}
+    assert (
+        by_session[orig_id]["input"],
+        by_session[orig_id]["output"],
+        by_session[orig_id]["requests"],
+    ) == (120, 30, 1)
+    assert (
+        by_session[fork_id]["input"],
+        by_session[fork_id]["output"],
+    ) == (0, 0)
+
+
+def test_claude_folder_filter_after_origin_dedup_credits_original_folder_without_double_count(
+    tmp_path: Path,
+) -> None:
+    projects = tmp_path.resolve() / "claude"
+    orig_id = "55555555-5555-4555-8555-555555555555"
+    copy_id = "11111111-1111-4111-8111-111111111111"
+    orig_dir = "/synthetic/repo-orig"
+    copy_dir = "/synthetic/repo-copy"
+
+    _jsonl(
+        projects / "proj-orig" / f"{orig_id}.jsonl",
+        _claude_msg(orig_id, "msg_orig", inp=150, out=30, cwd=orig_dir),
+    )
+    _jsonl(
+        projects / "proj-copy" / f"{copy_id}.jsonl",
+        _claude_msg(
+            copy_id,
+            "msg_orig",
+            inp=150,
+            out=30,
+            cwd=copy_dir,
+            extra={"requestSessionId": orig_id},
+        ),
+        _claude_msg(copy_id, "msg_copy_own", inp=70, out=15, cwd=copy_dir),
+    )
+
+    all_doc = _json(_run("--source", "claude", "exclusive", str(projects), *DAY_ARGS, "--totals"))
+    orig_doc = _json(
+        _run(
+            "--source",
+            "claude",
+            "exclusive",
+            str(projects),
+            "--folder",
+            orig_dir,
+            *DAY_ARGS,
+            "--totals",
+        )
+    )
+    copy_doc = _json(
+        _run(
+            "--source",
+            "claude",
+            "exclusive",
+            str(projects),
+            "--folder",
+            copy_dir,
+            *DAY_ARGS,
+            "--totals",
+        )
+    )
+
+    assert [
+        (r["session_id"], r["input"], r["output"], r["requests"]) for r in orig_doc["totals"]
+    ] == [(orig_id, 150, 30, 1)]
+    assert [
+        (r["session_id"], r["input"], r["output"], r["requests"]) for r in copy_doc["totals"]
+    ] == [(copy_id, 70, 15, 1)]
+    assert (
+        orig_doc["totals"][0]["input"] + copy_doc["totals"][0]["input"],
+        orig_doc["totals"][0]["output"] + copy_doc["totals"][0]["output"],
+        orig_doc["totals"][0]["requests"] + copy_doc["totals"][0]["requests"],
+    ) == (
+        sum(r["input"] for r in all_doc["totals"]),
+        sum(r["output"] for r in all_doc["totals"]),
+        sum(r["requests"] for r in all_doc["totals"]),
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["deleted", "deleted_later_copy", "symlink", "changed_message_id", "truncated", "malformed"],
+)
+def test_claude_second_look_missing_or_changed_file_falls_back_to_path_order_without_gap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mutation: str,
+) -> None:
+    projects = tmp_path.resolve() / "claude"
+    orig_id = "55555555-5555-4555-8555-555555555555"
+    copy_id = "11111111-1111-4111-8111-111111111111"
+    later_copy_id = "22222222-2222-4222-8222-222222222222"
+
+    _jsonl(
+        projects / "proj" / f"{orig_id}.jsonl",
+        _claude_msg(orig_id, "msg_orig", inp=100, out=25),
+    )
+    copy_path = _jsonl(
+        projects / "proj" / f"{copy_id}.jsonl",
+        _claude_msg(copy_id, "msg_orig", inp=100, out=25, extra={"requestSessionId": orig_id}),
+    )
+    later_copy_path = (
+        _jsonl(
+            projects / "proj" / f"{later_copy_id}.jsonl",
+            _claude_msg(
+                later_copy_id, "msg_orig", inp=100, out=25, extra={"requestSessionId": orig_id}
+            ),
+        )
+        if mutation == "deleted_later_copy"
+        else None
+    )
+
+    real_read_usage = daily_cli.read_usage
+
+    def read_then_mutate(*args: Any, **kwargs: Any) -> Any:
+        result = real_read_usage(*args, **kwargs)
+        if mutation == "deleted":
+            copy_path.unlink()
+        elif mutation == "deleted_later_copy" and later_copy_path is not None:
+            later_copy_path.unlink()
+        elif mutation == "symlink":
+            symlink_target = tmp_path / "copy-target.jsonl"
+            copy_path.rename(symlink_target)
+            copy_path.symlink_to(symlink_target)
+        elif mutation == "changed_message_id":
+            _jsonl(
+                copy_path,
+                _claude_msg(
+                    copy_id, "msg_different", inp=100, out=25, extra={"requestSessionId": orig_id}
+                ),
+            )
+        elif mutation == "truncated":
+            copy_path.write_text("", encoding="utf-8")
+        elif mutation == "malformed":
+            copy_path.write_text("{not-json\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(daily_cli, "read_usage", read_then_mutate)
+    code, out, err = rl(
+        capsys,
+        "usage",
+        "daily",
+        "--source",
+        "claude",
+        "exclusive",
+        str(projects),
+        *DAY_ARGS,
+        "--totals",
+    )
+    assert (code, err) == (0, "")
+    doc = json.loads(out)
+    assert (doc["complete"], doc["day_complete"]) == (True, True)
+    assert doc["coverage"][0]["gaps"] == {}
+    assert [(r["session_id"], r["input"], r["output"], r["requests"]) for r in doc["totals"]] == [
+        (copy_id, 100, 25, 1)
+    ]
