@@ -159,6 +159,8 @@ def test_estimate_prices_a_one_hour_write_no_larger_than_the_whole_write():
         ("gemini-4-argon", "gemini-4-argon"),
         ("gemini-4-carbon", "gemini-4-argon"),
         ("gemini-4-hydrogen", "gemini-4-hydrogen"),
+        ("google/gemini-helium", "gemini-helium"),
+        ("gemini-helium-xhigh", "gemini-helium"),
         ("muse-wonder-1-0-max", "muse-wonder"),
         ("meta/muse-wonder", "muse-wonder"),
         ("gpt-6", None),
