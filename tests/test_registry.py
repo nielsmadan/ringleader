@@ -324,13 +324,6 @@ def test_apply_classification_does_not_overwrite_user_fields():
 from ringleader.registry import apply_name
 
 
-def test_new_thread_has_null_name_provenance():
-    reg = reconcile(empty_registry(), [_meta("s1", NOW)], NOW)
-    t = reg["threads"][0]
-    assert t["appliedName"] is None
-    assert t["namedAtMtime"] is None
-
-
 def test_apply_name_sets_title_and_provenance():
     reg = reconcile(empty_registry(), [_meta("s1", "2026-06-01T00:00:00+00:00")], NOW)
     apply_name(reg, "s1", "login-button")

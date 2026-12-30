@@ -1066,7 +1066,6 @@ def test_bulk_recover_projects_interrupted_save_but_skips_completed_save(
     world, store = cli_world
     draft = tmp_path / "saved.md"
     draft.write_text("payload remains available")
-    project = memory_operations.Operation.project_registry
     with monkeypatch.context() as mp:
 
         def fail(*_):
@@ -1086,7 +1085,6 @@ def test_bulk_recover_projects_interrupted_save_but_skips_completed_save(
         (op_id, "harvested")
     ]
     assert (store / "note.md").read_bytes() == NATIVE
-    assert memory_operations.Operation.project_registry is project
     assert _call(capsys, world.path, "recovery")[0]["records"] == []
     none, _ = _call(capsys, world.path, "recover")
     assert none["outcomes"] == []

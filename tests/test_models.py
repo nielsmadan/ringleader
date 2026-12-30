@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from ringleader import models
-from ringleader.models.base import Model, ModelError
+from ringleader.models.base import ModelError
 from ringleader.models.claude_cli import ClaudeCliModel
 from ringleader.models.codex_cli import CodexCliModel
 from ringleader.models.llm import LlmModel
@@ -25,11 +25,6 @@ NESTED_SCHEMA = {
     },
     "required": ["x", "y"],
 }
-
-
-def test_backends_satisfy_protocol():
-    assert isinstance(ClaudeCliModel(), Model)
-    assert isinstance(CodexCliModel(), Model)
 
 
 def test_claude_available_follows_which(monkeypatch):

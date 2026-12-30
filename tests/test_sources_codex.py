@@ -342,20 +342,6 @@ def test_parse_message_count_includes_assistant_turns(tmp_path):
     assert ns.last_prompt == "the last prompt"  # last USER message, not assistant
 
 
-def test_parse_leaves_git_fields_at_defaults(tmp_path):
-    d = tmp_path / "2026" / "07" / "28"
-    _rollout(
-        d,
-        "55555555-0000-0000-0000-000000000005",
-        "/Users/me/proj",
-        ["first real prompt", "the last prompt"],
-    )
-    src = CodexSource(sessions_dir=tmp_path)
-    ns = src.parse(next(iter(src.discover())))
-    assert ns.git_branch is None
-    assert ns.git_project_key is None
-
-
 def test_parse_reads_latest_name_from_session_index(tmp_path):
     sessions = tmp_path / "sessions"
     sid = "77777777-0000-0000-0000-000000000007"

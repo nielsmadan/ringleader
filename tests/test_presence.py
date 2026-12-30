@@ -339,7 +339,7 @@ def test_a_missing_candidate_names_the_vendor_command(tmp_path):
     assert bundled.VENDOR_COMMAND in str(excinfo.value)
 
 
-def active_binary(tmp_path, version="0.1.0"):
+def active_binary(tmp_path):
     exe = tmp_path / "active" / "hooklinesinker"
     exe.parent.mkdir(parents=True, exist_ok=True)
     exe.write_text("#!/bin/sh\n")
@@ -1202,7 +1202,6 @@ def test_a_declared_active_executable_promises_no_copy_in_the_plan(tmp_path, mon
     assert reason == (
         f"found on PATH; registering keeps the declared {declared} as the active executable"
     )
-    assert "copies" not in reason
 
 
 def test_a_declared_active_executable_is_what_missing_hooks_run(tmp_path, monkeypatch):

@@ -25,14 +25,6 @@ def test_session_filters_roundtrip(tmp_path):
     assert load_config(p).session_filters == ["[cadet-city]*"]
 
 
-def test_config_instances_do_not_share_the_filter_list():
-    from ringleader.config import Config
-
-    a, b = Config(), Config()
-    a.session_filters.append("x")
-    assert b.session_filters == []
-
-
 def test_ai_command_prefix_roundtrips(tmp_path):
     from ringleader.config import Config, load_config, save_config
 

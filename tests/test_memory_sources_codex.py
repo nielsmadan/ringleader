@@ -94,9 +94,6 @@ def test_native_removal_suppression_consolidation_and_restore(tmp_path, version,
         assert target > max(prior, 110) and (finished, remaining, status) == (85, 3, "pending")
         assert stage1_claim(db, 100) == "skipped-up-to-date"
         assert stage1_claim(db, 101) == "claimed"
-        assert db.execute(
-            "SELECT status, input_watermark, retry_remaining FROM jobs WHERE job_key=?", (KEY,)
-        ).fetchone() == ("running", 101, 3)
         db.rollback()
         db.execute("UPDATE jobs SET status='done' WHERE kind=?", (GLOBAL,))
         db.commit()

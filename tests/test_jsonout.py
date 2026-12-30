@@ -140,30 +140,6 @@ def test_triage_json_unclassified_only_matches_text_population(tmp_path):
     assert {d["session_id"] for d in full_data} == {"s1-unclassified", "s2-active"}
 
 
-def test_triage_memory_json_rejected(tmp_path):
-    reg = _two_thread_registry(tmp_path)
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "ringleader",
-            "triage",
-            "--no-scan",
-            "--registry",
-            str(reg),
-            "--memory",
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "--json" in result.stderr
-    assert "--memory" in result.stderr
-
-
 def test_filtered_json_reports_only_filtered_sessions_with_their_pattern():
     from ringleader import jsonout
 

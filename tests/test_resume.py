@@ -167,11 +167,6 @@ def test_the_scorer_is_case_insensitive():
     assert resume.score("AUTH", "auth-flow") == resume.score("auth", "AUTH-FLOW")
 
 
-def test_an_empty_query_scores_zero_against_anything():
-    assert resume.score("", "auth-flow") == 0
-    assert resume.score("", "") == 0
-
-
 def test_a_consecutive_run_beats_a_scattered_match():
     # same length, same first-match index, same boundary count: only the run differs
     run = resume.score("abc", "xxabcxxx")

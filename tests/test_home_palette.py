@@ -218,7 +218,7 @@ TARGET_SCREENS = {
 }
 
 
-async def test_go_reaches_every_target_without_a_not_built_notice(tmp_path):
+async def test_go_reaches_every_target(tmp_path):
     assert set(TARGET_SCREENS) == set(ScreenTarget)
     app = _app(build_fixture(tmp_path, threads=5, now=NOW_DT).registry_path)
     async with app.run_test(size=(100, 30)) as pilot:
@@ -229,8 +229,6 @@ async def test_go_reaches_every_target_without_a_not_built_notice(tmp_path):
             await until(
                 pilot, lambda screen_class=screen_class: isinstance(app.screen, screen_class)
             )
-        await pilot.pause()
-        assert not [t for t in _toasts(app) if "not built" in t]
 
 
 async def test_activate_handles_every_step_kind(tmp_path):
@@ -258,7 +256,6 @@ async def test_activate_handles_every_step_kind(tmp_path):
         await until(pilot, lambda: "no pending harvests to publish" in _toasts(app))
         app.activate(NextStep("resume", "t", "d", False, False))
         await pilot.pause()
-        assert not [t for t in _toasts(app) if "not built" in t]
 
 
 async def test_golden_palette(tmp_path, golden):

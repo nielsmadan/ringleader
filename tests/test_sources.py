@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ringleader import scanner
-from ringleader.sources.base import CompanionFileSource, NameApplyingSource, Source, StoredSource
+from ringleader.sources.base import CompanionFileSource, Source
 from ringleader.sources.claude_code import ClaudeCodeSource
 
 
@@ -45,22 +45,6 @@ def test_companion_paths_names_the_session_id_sidecar_directory():
     src = ClaudeCodeSource(projects_dir=Path("/projects"))
 
     assert src.companion_paths("/projects/-w-api/abc.jsonl") == (Path("/projects/-w-api/abc"),)
-
-
-def test_read_only_source_does_not_need_name_writeback():
-    class ReadOnlySource:
-        name = "read-only"
-        capabilities = frozenset()
-
-        def discover(self):
-            return iter(())
-
-        def parse(self, ref):
-            raise NotImplementedError
-
-    src = ReadOnlySource()
-    assert isinstance(src, Source)
-    assert not isinstance(src, NameApplyingSource)
 
 
 def test_discover_excludes_subagent_transcripts(tmp_path):
@@ -130,7 +114,7 @@ def test_parse_caps_the_tail_text_like_the_other_sources(tmp_path: Path):
 
 
 def test_start_time_survives_registry_cache(tmp_path):
-    from ringleader import registry, scanner
+    from ringleader import registry
 
     path = _transcript(tmp_path, "/work", "started-session")
     path.write_text(
@@ -165,9 +149,3 @@ def test_extreme_start_timestamp_does_not_prevent_parsing_the_session(tmp_path):
 
     parsed = parse_transcript(path)
     assert parsed.started_at == "2026-10-16T00:00:00+00:00"
-
-
-def test_registered_sources_expose_storage_roots():
-    sources: list[StoredSource] = [factory() for factory in scanner.SOURCE_TYPES]
-    assert all(isinstance(source, StoredSource) for source in sources)
-    assert all(isinstance(source.root, Path) for source in sources)

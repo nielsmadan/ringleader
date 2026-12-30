@@ -23,7 +23,6 @@ from ringleader.usage.remote_types import (
     fingerprint,
 )
 
-NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
 RESET_WEEKLY = "2030-01-07T10:00:00+00:00"
 RESET_5H = "2030-01-01T12:00:00+00:00"
 

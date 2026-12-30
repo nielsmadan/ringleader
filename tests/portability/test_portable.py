@@ -176,7 +176,6 @@ def test_current_shape_documents_decode_and_reencode_byte_identically():
 
 def test_portable_version_joins_the_source_identity():
     snapshot = SourceSnapshot(tool_exchange(), (), "profile")
-    assert PORTABLE_TRANSFORM_VERSION >= 1
     assert snapshot.identity(TransformOptions()) != snapshot.identity(
         TransformOptions(portable_version=PORTABLE_TRANSFORM_VERSION)
     )

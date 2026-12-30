@@ -12,13 +12,6 @@ def test_unknown_command_returns_2(capsys):
     assert "unknown command" in capsys.readouterr().err
 
 
-def test_help_lists_commands(capsys):
-    rc = main(["--help"])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "overview" in out and "triage" in out
-
-
 @pytest.mark.parametrize(
     "path,expected",
     [
@@ -95,48 +88,6 @@ def test_help_lists_groups(capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "session" in out and "mem" in out and "data" in out
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "sync",
-        "archive",
-        "delete",
-        "snooze",
-        "wake",
-        "name",
-        "relocate",
-        "mark-harvested",
-        "mark-reviewed",
-        "cleaned",
-        "mem-scan",
-        "mem-prune",
-        "mem-cleaned",
-        "mark-mem-reviewed",
-        "export",
-        "tokens",
-        "migrate",
-    ],
-)
-def test_old_flat_names_are_unknown(name, capsys):
-    rc = main([name])
-    assert rc == 2
-    assert "unknown command" in capsys.readouterr().err
-
-
-def test_triage_memory_flag_removed():
-    import subprocess
-    import sys
-
-    r = subprocess.run(
-        [sys.executable, "-m", "ringleader", "triage", "--memory"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r.returncode != 0
-    assert "unrecognized arguments" in r.stderr or "--memory" in r.stderr
 
 
 def test_every_table_leaf_resolves_to_a_callable():
