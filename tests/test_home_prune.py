@@ -13,7 +13,7 @@ from ringleader.home.screens.prune import PruneScreen
 from ringleader.sources.base import stat_fingerprint
 from ringleader.tui.modals import ConfirmModal
 from ringleader.tui.snapshot import screen_text
-from textual.widgets import OptionList
+from textual.widgets import OptionList, Static
 
 from tui_helpers import drawn_text, until
 
@@ -191,6 +191,42 @@ async def test_c_on_a_queued_prune_drops_it_and_says_so(tmp_path):
         assert _transcript("oldest").exists()
         assert _transcript("young").exists()
         assert _ids(app) == ["claude-code:oldest", "claude-code:young"]
+
+
+ANCIENT = "2020-01-01T00:00:00+00:00"
+
+
+class _PruneOpenedDuringRender(PruneScreen):
+    # Forces the race from RL-50: the redraw runs while the screen sits on the stack with its
+    # widgets mounted, before its own on_mount has read archive.delete_after.
+    def on_mount(self) -> None:
+        self.inbox._render_now()
+        super().on_mount()
+
+
+async def test_a_redraw_just_before_prune_finishes_mounting_keeps_the_purge_line(tmp_path):
+    path = _write(tmp_path / "registry.json")
+    reg = registry.load_registry(path)
+    reg["archived"] = [
+        {
+            "sessionId": "gone",
+            "archivedAt": ANCIENT,
+            "archivePath": None,
+            "harvestPath": None,
+            "summary": "s",
+            "project": "repo",
+        }
+    ]
+    registry.save_registry(path, reg)
+    app = _app(path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(pilot, lambda: app.idle)
+        app.push_screen(_PruneOpenedDuringRender())
+        await until(pilot, lambda: isinstance(app.screen, _PruneOpenedDuringRender))
+        await until(pilot, lambda: app.screen.is_mounted and app.idle)
+        purge = app.screen.query_one("#prune-purge", Static)
+        assert purge.display
+        assert "1 archived session past retention" in str(purge.render())
 
 
 async def test_a_rerender_with_the_same_view_does_not_relist_the_candidates(tmp_path, monkeypatch):
