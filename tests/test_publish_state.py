@@ -527,7 +527,6 @@ else:
         pytest.fail("consume blocked while opening the selected FIFO")
 
     assert process.returncode == 0, (stdout, stderr)
-    assert process.poll() == 0
     assert load_receipt(receipt.receipt_id).state == "prepared"
 
 

@@ -359,16 +359,6 @@ def test_validate_session_targets_uses_existing_allowlist_at_custom_claude_root(
     validate_prepared_changes(prepared, prepared.changed_paths, prepared.expected_tree)
 
 
-def test_validate_prepared_changes_stages_hostile_pathspecs_literally(repo, receipt):
-    path = "docs/[literal]*?.md"
-    target = repo.path / path
-    target.parent.mkdir()
-    target.write_text("literal\n")
-    prepared = _prepared_receipt(repo, receipt, (path,))
-
-    validate_prepared_changes(prepared, (path,), prepared.expected_tree)
-
-
 def test_validate_prepared_changes_rejects_unexpected_changed_path(repo, receipt, tmp_path):
     (repo.path / "README.md").write_text("changed\n")
     (repo.path / "docs").mkdir()

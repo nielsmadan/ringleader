@@ -33,7 +33,6 @@ from tui_helpers import drawn_text, send_key_burst, until
 pytestmark = pytest.mark.usefixtures("quick_keys")
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
-NOW = NOW_DT.isoformat()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 

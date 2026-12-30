@@ -13,7 +13,6 @@ def test_usage_skill_is_bundled_with_frontmatter_and_playbook():
 
 def test_usage_skill_drives_the_real_commands():
     text = (SKILLS / "ringleader-usage" / "SKILL.md").read_text(encoding="utf-8")
-    assert "rl usage" in text
     assert "rl usage session" in text
 
 

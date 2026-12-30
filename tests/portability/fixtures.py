@@ -71,18 +71,3 @@ def pi_records(cwd, messages):
             for index, item in enumerate(messages)
         ],
     ]
-
-
-def opencode_export(cwd, messages):
-    return {
-        "info": {
-            "id": "ses_fixture",
-            "slug": "fixture",
-            "projectID": "global",
-            "directory": str(cwd),
-            "title": "Fixture",
-            "version": "1.18.30",
-            "time": {"created": 1, "updated": 1},
-        },
-        "messages": messages,
-    }

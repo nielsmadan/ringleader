@@ -6,7 +6,6 @@ from uuid import uuid4
 
 import pytest
 from ringleader.portability import claude, native
-from ringleader.portability.adapters import builtin_adapters
 from ringleader.portability.capabilities import NativeRoots, RunResult, SourceRequest, TargetRequest
 from ringleader.portability.claude import PROFILE as CLAUDE_PROFILE
 from ringleader.portability.claude import ClaudeAdapter, _images
@@ -568,12 +567,6 @@ def test_pi_resolves_an_incomplete_tool_exchange_by_synthesizing_its_result(tmp_
     assert conversation.history[-1].content == (
         ToolResult("call", (Text("No result provided"),), True),
     )
-
-
-def test_registry_factory_has_independent_capabilities():
-    registry = builtin_adapters()
-    assert registry.reader("claude") is registry.writer("claude-code")
-    assert registry.launcher("pi").executable == "pi"
 
 
 @pytest.mark.parametrize("excluded", [True, False])

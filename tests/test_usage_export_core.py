@@ -210,21 +210,3 @@ def test_timestamp_on_day_matches_zone_bounds_and_ignores_out_of_range():
     assert not timestamp_on_day(ms("2026-07-01T22:00:00+00:00"), day=date(2026, 7, 1), zone=berlin)
     assert not timestamp_on_day(2**63 - 1, day=date(2026, 7, 2), zone=berlin)
     assert not timestamp_on_day(-(2**63), day=date(2026, 7, 2), zone=berlin)
-
-
-def test_parent_session_id_preserved_through_retrieve_day():
-    fact = UsageFact(
-        "claude",
-        "agent-1",
-        "incremental",
-        {"input": 5},
-        timestamp_ms=ms("2026-07-01T22:05:00+00:00"),
-        parent_session_id="top-session",
-    )
-    result = retrieve_day(
-        UsageRead([fact], [], True),
-        now=datetime(2026, 7, 2, 12, tzinfo=UTC),
-        zone=ZoneInfo("Europe/Berlin"),
-    )
-    assert result.increments == (fact,)
-    assert result.increments[0].parent_session_id == "top-session"

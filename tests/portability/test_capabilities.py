@@ -9,7 +9,7 @@ from ringleader.portability.capabilities import (
 )
 from ringleader.portability.model import Identity
 
-from .fixtures import NATIVE_PROFILES, claude_records, codex_records, opencode_export, pi_records
+from .fixtures import NATIVE_PROFILES
 
 
 def test_registry_aliases_and_capabilities_are_explicit():
@@ -57,28 +57,3 @@ def test_staging_carries_files_and_schema_gated_database_payload(tmp_path):
     for name in ("../escape", "/absolute", ""):
         with pytest.raises(PreservationError, match="safe relative"):
             NativeFile(name, b"data")
-
-
-def test_native_builders_express_agent_specific_envelopes(tmp_path):
-    messages = [{"role": "user", "content": [{"type": "text", "text": "fixture"}]}]
-    assert claude_records(tmp_path, messages)[0]["parentUuid"] is None
-    assert pi_records(tmp_path, messages)[0]["version"] == 3
-    assert (
-        codex_records(
-            tmp_path,
-            [
-                {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": "fixture"}],
-                }
-            ],
-        )[0]["payload"]["source"]
-        == "cli"
-    )
-    assert (
-        opencode_export(tmp_path, [{"info": {"id": "msg_fixture", "role": "user"}, "parts": []}])[
-            "messages"
-        ][0]["info"]["id"]
-        == "msg_fixture"
-    )

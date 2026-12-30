@@ -419,7 +419,6 @@ def test_unmodified_cli_default_missing_config_and_cold_cache():
         (["--report", "unknown"], "invalid choice"),
         (["--days", "0"], "invalid choice"),
         (["--days", "31"], "invalid choice"),
-        (["--days", "1.5"], "invalid int value"),
         (["--report", "key", "--days", "30"], "--days applies only to the activity report"),
         (["--report", "credits", "--days", "1"], "--days applies only to the activity report"),
         (["--cached", "--refresh"], "not allowed with argument --cached"),

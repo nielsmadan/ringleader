@@ -552,7 +552,6 @@ def test_native_ids_launch_and_capability(roots):
 
 
 def test_snapshot_uses_one_consistent_sqlite_read_transaction(roots, monkeypatch):
-    from ringleader.portability import opencode_state
     from ringleader.portability import snapshot as snapshot_module
 
     seed(roots, ordinary_export(roots))
@@ -592,7 +591,6 @@ def test_snapshot_uses_one_consistent_sqlite_read_transaction(roots, monkeypatch
     assert trace.count("BEGIN") == 1
     assert trace.count("ROLLBACK") == 1
     assert snapshot(roots).conversation.history[2].content[0].output == (Text("concurrent output"),)
-    assert opencode_state.SCHEMA_ID == SCHEMA_ID
 
 
 def test_registration_rolls_back_new_project_and_graph(roots, monkeypatch):

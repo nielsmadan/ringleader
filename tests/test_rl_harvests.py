@@ -118,7 +118,6 @@ def test_cli_begin_claims_repeated_items_writes_private_bundle_and_emits_one_jso
 
     output = capsys.readouterr()
     data = json.loads(output.out)
-    assert output.out.strip().startswith("{") and output.out.strip().endswith("}")
     assert output.err == ""
     assert [row["token"] for row in data["receipt"]["items"]] == [item.token for item in items]
     assert bundle.stat().st_mode & 0o777 == 0o600

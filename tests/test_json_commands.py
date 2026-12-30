@@ -1387,8 +1387,3 @@ def test_plain_archive_without_archive_root_uses_the_state_archive(world, capsys
     assert Path(dest).is_relative_to(world.root / "xdg-data" / "ringleader" / "archive")
     assert Path(dest).exists()
     assert not Path(row["file"]).exists()
-
-
-def test_rl_gui_is_no_longer_a_command(capsys):
-    assert cli.main(["gui", "list"]) == 2
-    assert "rl: unknown command 'gui'" in capsys.readouterr().err

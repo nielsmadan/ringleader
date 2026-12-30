@@ -145,9 +145,6 @@ class Harness:
     def finished(self):
         return [e for _, e in self.events if isinstance(e, Finished)]
 
-    def started_at(self, op):
-        return next(t for t, e in self.events if isinstance(e, Started) and e.op == op)
-
 
 def test_waiting_counts_only_ops_that_have_not_started(tmp_path):
     h = Harness(tmp_path)

@@ -8,17 +8,10 @@ from ringleader.commands import complete as complete_mod
 class FakeModel:
     name = "fake"
 
-    def __init__(self, boom=False):
-        self._boom = boom
-
     def available(self):
         return True
 
     def complete_json(self, prompt, schema):
-        from ringleader.models.base import ModelError
-
-        if self._boom:
-            raise ModelError("boom")
         return {"summary": "did it"}
 
 

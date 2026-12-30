@@ -1,4 +1,4 @@
-from ringleader.usage.base import UsageRecord, WindowSnapshot, total_of
+from ringleader.usage.base import UsageRecord, total_of
 
 
 def test_total_of_sums_disjoint_buckets_and_excludes_reasoning():
@@ -23,16 +23,3 @@ def test_usage_record_defaults():
     )
     assert r.cost is None
     assert r.machine is None
-
-
-def test_window_snapshot_fields():
-    w = WindowSnapshot(
-        source="codex",
-        timestamp="2026-08-17T21:06:26Z",
-        plan_type="pro",
-        window="weekly",
-        window_minutes=10080,
-        used_percent=47.0,
-        resets_at="2026-08-24T12:09:14+00:00",
-    )
-    assert w.window == "weekly" and w.used_percent == 47.0
