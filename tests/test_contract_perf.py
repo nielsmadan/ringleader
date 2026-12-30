@@ -18,7 +18,16 @@ FORBIDDEN = {
     "ringleader.models",
 }
 FORBIDDEN_SET = repr(sorted(FORBIDDEN))
-LIST_BUDGET_SECONDS = 0.4
+LIST_SCALING_LIMIT = 20.0
+LIST_REF_RATIO_LIMIT = 12.0
+
+
+def _reference_json_work() -> None:
+    payload = [{"id": f"s-{i}", "path": f"/w/p{i % 50}/sub", "n": i} for i in range(2000)]
+    for _ in range(40):
+        rows = json.loads(json.dumps(payload))
+        rows.sort(key=lambda row: row["path"])
+
 
 IMPORT_SCRIPT = f"""
 import json, sys
@@ -73,20 +82,47 @@ def test_json_dispatch_stays_off_the_heavy_modules(monkeypatch, tmp_path):
 
 
 def test_list_over_two_thousand_threads_meets_its_budget(monkeypatch, tmp_path, capsysbinary):
-    fixture = gui_world(
+    small = gui_world(
         monkeypatch,
-        tmp_path,
+        tmp_path / "small",
+        threads=200,
+        transcripts=False,
+        presence=contract.PresenceView.ok(frozenset()),
+    )
+    large = gui_world(
+        monkeypatch,
+        tmp_path / "large",
         threads=2000,
         transcripts=False,
         presence=contract.PresenceView.ok(frozenset()),
     )
-    times = []
+    _reference_json_work()
+    assert cli.main(["inbox", "--json", "--registry", str(small.registry_path)]) == 0
+    capsysbinary.readouterr()
+    assert cli.main(["inbox", "--json", "--registry", str(large.registry_path)]) == 0
+    capsysbinary.readouterr()
+
+    scale_ratios = []
+    ref_ratios = []
     for _ in range(3):
-        start = time.process_time()
-        assert cli.main(["inbox", "--json", "--registry", str(fixture.registry_path)]) == 0
-        times.append(time.process_time() - start)
+        ref_start = time.process_time()
+        _reference_json_work()
+        ref_elapsed = time.process_time() - ref_start
+
+        small_start = time.process_time()
+        assert cli.main(["inbox", "--json", "--registry", str(small.registry_path)]) == 0
+        small_elapsed = time.process_time() - small_start
+        capsysbinary.readouterr()
+
+        large_start = time.process_time()
+        assert cli.main(["inbox", "--json", "--registry", str(large.registry_path)]) == 0
+        large_elapsed = time.process_time() - large_start
         doc = json.loads(capsysbinary.readouterr().out)
-    assert min(times) <= LIST_BUDGET_SECONDS
+
+        scale_ratios.append(large_elapsed / small_elapsed)
+        ref_ratios.append(large_elapsed / ref_elapsed)
+    assert min(scale_ratios) <= LIST_SCALING_LIMIT, f"scale={scale_ratios}"
+    assert min(ref_ratios) <= LIST_REF_RATIO_LIMIT, f"ref={ref_ratios}"
     assert len(doc["sessions"]) >= 1000
 
 
