@@ -39,6 +39,8 @@ from textual.widgets import Input, Label, ListView, OptionList
 
 from tui_helpers import send_key_burst, until
 
+pytestmark = pytest.mark.usefixtures("quick_keys")
+
 CWD = "/work/repo"
 NOW = "2026-05-05T00:00:00+00:00"
 SCANNED = "2026-05-05T12:00:00+00:00"
@@ -1682,10 +1684,12 @@ async def test_refresh_keys_stay_inert_in_agent_and_confirmation_modals(tmp_path
         assert isinstance(app.screen, AgentModal)
         await pilot.press(key)
         assert len(calls) == 1
+        assert not _screen(app)._refreshing
         await pilot.press("enter")
         assert isinstance(app.screen, ConfirmModal)
         await pilot.press(key)
         assert len(calls) == 1
+        assert not _screen(app)._refreshing
         await pilot.press("escape")
         assert isinstance(app.screen, PickerScreen)
 

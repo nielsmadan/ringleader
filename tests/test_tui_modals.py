@@ -19,6 +19,8 @@ from textual.widgets import Label, ListView, OptionList
 
 from tui_helpers import drawn_text, until
 
+pytestmark = pytest.mark.usefixtures("quick_keys")
+
 NOW = datetime(2026, 10, 15, 12, tzinfo=UTC)
 UNSET = object()
 

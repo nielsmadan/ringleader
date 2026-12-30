@@ -1,9 +1,12 @@
+import pytest
 from rich.text import Text
 from ringleader.tui.rows import removed_indices, set_rows, target_index
 from textual.app import App, ComposeResult
 from textual.widgets import OptionList
 
 from tui_helpers import until
+
+pytestmark = pytest.mark.usefixtures("quick_keys")
 
 
 class Host(App[None]):
