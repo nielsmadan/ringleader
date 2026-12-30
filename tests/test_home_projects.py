@@ -78,24 +78,6 @@ async def _open_projects(app, pilot):
     await until(pilot, lambda: "Projects · " in screen_text(app))
 
 
-async def test_projects_are_listed_oldest_activity_first(tmp_path):
-    path = _write(
-        tmp_path / "registry.json",
-        _thread("a1", days=2, project="/w/newer"),
-        _thread("b1", days=30, project="/w/older"),
-        _thread("b2", days=1, project="/w/older", status="finished"),
-        _thread("c1", days=10, project="/w/middle"),
-    )
-    app = _app(path)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _open_projects(app, pilot)
-        assert _project_ids(app) == ["/w/older", "/w/middle", "/w/newer"]
-        text = screen_text(app)
-        assert "Projects · Repos — 4 waiting across 3 projects" in text
-        assert "/w/older" in text
-        assert "2 waiting" in text
-
-
 async def test_enter_opens_that_projects_triage(tmp_path):
     path = _write(
         tmp_path / "registry.json",

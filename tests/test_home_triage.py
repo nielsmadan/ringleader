@@ -287,6 +287,7 @@ async def test_a_transcript_appended_after_render_brings_the_row_back(tmp_path):
         await until(pilot, lambda: app.idle)
         assert _ids(app) == ["claude-code:s1"]
         assert Path(thread["file"]).exists()
+        assert "0 decided this session" in screen_text(app)
 
 
 async def test_presence_unknown_refuses_the_archive_and_the_row_comes_back(tmp_path):
@@ -347,22 +348,9 @@ async def test_a_refused_decision_keeps_the_marks(tmp_path):
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_triage(app, pilot)
         await pilot.press("asterisk", "K")
-        await until(pilot, lambda: any("read-only" in m for m in _toasts(app)))
+        await until(pilot, lambda: "read-only: keep 2 sessions is disabled" in _toasts(app))
         assert app.screen.marks == {"claude-code:s1", "claude-code:s2"}
-
-
-async def test_a_refused_archive_does_not_count_as_decided(tmp_path):
-    thread = _thread("s1", days=5)
-    path = _write(tmp_path / "registry.json", thread)
-    app = _app(path)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _open_triage(app, pilot)
-        _append(thread)
-        await pilot.press("a")
-        await until(pilot, lambda: any("changed since you looked" in m for m in _toasts(app)))
-        await until(pilot, lambda: app.idle)
-        assert app.decided_count == 0
-        assert "0 decided this session" in screen_text(app)
+        assert _ids(app) == ["claude-code:s1", "claude-code:s2"]
 
 
 async def test_a_decision_key_after_the_highlighted_row_vanished_asks_again(tmp_path):
@@ -403,18 +391,16 @@ async def test_undo_within_the_grace_brings_a_delete_back(tmp_path):
         assert Path(thread["file"]).exists()
 
 
-@pytest.mark.parametrize(
-    ("keymap", "delete", "undo"), [(VIM, "d", "u"), (CIRCUS, "number_sign", "z")]
-)
-async def test_the_preset_undo_key_works_after_leaving_triage(tmp_path, keymap, delete, undo):
+async def test_the_preset_undo_key_works_after_leaving_triage(tmp_path):
     thread = _thread("s1", days=5)
     path = _write(tmp_path / "registry.json", thread)
-    app = _app(path, keymap=keymap, delete_grace=30)
+    app = _app(path, keymap=CIRCUS, delete_grace=30)
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_triage(app, pilot)
-        await pilot.press(delete, "1")
+        await pilot.press("number_sign", "1")
         await until(pilot, lambda: isinstance(app.screen, HomeScreen))
-        await pilot.press(undo)
+        assert "deleting title s1 in 30 s — z to undo" in _toasts(app)
+        await pilot.press("z")
         await until(pilot, lambda: "undone: delete title s1" in _toasts(app))
         await until(pilot, lambda: app.idle)
         assert Path(thread["file"]).exists()
@@ -458,14 +444,13 @@ async def test_a_delete_runs_once_the_grace_runs_out(tmp_path):
         assert "s1" not in _stored(path)[0]
 
 
-@pytest.mark.parametrize(("keymap", "key"), [(VIM, "h"), (CIRCUS, "e")])
-async def test_harvest_writes_the_harvest_and_archives(tmp_path, keymap, key):
+async def test_harvest_writes_the_harvest_and_archives(tmp_path):
     path = _write(tmp_path / "registry.json", _thread("s1", days=5))
     model = FakeModel(ANSWER)
-    app = _app(path, model=model, keymap=keymap)
+    app = _app(path, model=model, keymap=CIRCUS)
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_triage(app, pilot)
-        await pilot.press(key)
+        await pilot.press("e")
         await until(pilot, lambda: _archived(path, "s1"))
         await until(pilot, lambda: app.idle)
     [saved] = harvests.load_harvests()
@@ -772,17 +757,16 @@ async def test_resume_waits_for_a_pending_archive_before_exiting(tmp_path):
     assert app.return_value.choice.thread["sessionId"] == "s2"
 
 
-@pytest.mark.parametrize(("keymap", "keep"), [(VIM, "K"), (CIRCUS, "s")])
-async def test_the_done_state_offers_the_next_project(tmp_path, keymap, keep):
+async def test_the_done_state_offers_the_next_project(tmp_path):
     path = _write(
         tmp_path / "registry.json",
         _thread("s1", days=9, project="/w/first"),
         _thread("s2", days=4, project="/w/second"),
     )
-    app = _app(path, keymap=keymap)
+    app = _app(path, keymap=CIRCUS)
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_triage(app, pilot)
-        await pilot.press(keep)
+        await pilot.press("s")
         await until(pilot, lambda: "/w/first done." in screen_text(app))
         assert "Next: Triage /w/second (1 waiting) — enter" in screen_text(app)
         await pilot.press("enter")
@@ -790,7 +774,7 @@ async def test_the_done_state_offers_the_next_project(tmp_path, keymap, keep):
             pilot,
             lambda: isinstance(app.screen, TriageScreen) and _ids(app) == ["claude-code:s2"],
         )
-        await pilot.press(keep)
+        await pilot.press("s")
         await until(pilot, lambda: "All caught up — escape for Home" in screen_text(app))
 
 

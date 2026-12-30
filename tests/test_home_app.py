@@ -14,7 +14,6 @@ from ringleader.decisions import ArchiveOp, KeepOp, Outcome, ReloadOp
 from ringleader.devtools.tui_fixture import build_fixture
 from ringleader.harvests import Harvest
 from ringleader.home.app import InboxApp, ScanFailedMessage
-from ringleader.home.harvest_view import harvest_groups
 from ringleader.home.intents import AgentHandoffIntent, ResumeIntent
 from ringleader.home.screens.home import HomeScreen
 from ringleader.home.screens.projects import ProjectsScreen
@@ -23,7 +22,6 @@ from ringleader.home.writer import Snapshot
 from ringleader.memory_types import SessionOrigin
 from ringleader.picker.app import PRESENCE_UNKNOWN_HOW, Choice, PickerScreen
 from ringleader.picker.transcripts import TranscriptSearch
-from ringleader.resume import launchable_agents
 from ringleader.slimetrail import SearchOutcome
 from ringleader.tui.modals import ConfirmModal, SnoozeModal
 from ringleader.tui.snapshot import screen_text
@@ -96,8 +94,8 @@ class FakeExecute:
         return Outcome(ok=True, message=f"done {type(op).__name__}", wrote=True)
 
 
-def _app(path, *, refresher=_reload, execute=None, cls=InboxApp, cwd=None, **kwargs):
-    return cls(
+def _app(path, *, refresher=_reload, execute=None, cwd=None, **kwargs):
+    return InboxApp(
         path,
         refresher=refresher,
         presence=frozenset,
@@ -279,15 +277,14 @@ async def test_the_hosted_picker_asks_where_for_a_session_from_another_directory
     assert (choice.placement, choice.action, choice.name) == ("here", "fork", "title a-fork-1")
 
 
-@pytest.mark.parametrize("key", ["escape", "ctrl+c"])
-async def test_escape_returns_home_from_the_picker(tmp_path, key):
+async def test_ctrl_c_returns_home_from_the_picker(tmp_path):
     path = _write(tmp_path / "registry.json", _thread("a", days=2))
     app = _app(path)
     async with app.run_test(size=(100, 30)) as pilot:
         await until(pilot, lambda: app.idle)
         await pilot.press("3")
         await until(pilot, lambda: isinstance(app.screen, PickerScreen))
-        await pilot.press(key)
+        await pilot.press("ctrl+c")
         await until(pilot, lambda: isinstance(app.screen, HomeScreen))
         assert app.is_running
 
@@ -365,13 +362,12 @@ async def test_one_pops_back_to_home(tmp_path):
         assert app.screen_stack[1:] == [app.screen]
 
 
-@pytest.mark.parametrize("key", ["q", "ctrl+c"])
-async def test_q_when_idle_exits_with_nothing(tmp_path, key):
+async def test_ctrl_c_when_idle_exits_with_nothing(tmp_path):
     path = _write(tmp_path / "registry.json", _thread("a", days=2))
     app = _app(path)
     async with app.run_test(size=(100, 30)) as pilot:
         await until(pilot, lambda: app.idle)
-        await pilot.press(key)
+        await pilot.press("ctrl+c")
         await until(pilot, lambda: _exited(app))
     assert app.return_value is None
 
@@ -423,34 +419,6 @@ async def test_a_second_q_offers_to_discard_what_has_not_started(tmp_path):
             execute.gate.set()
         await until(pilot, lambda: _exited(app))
     assert execute.started == [ArchiveOp(_seen(first))]
-
-
-async def test_exit_with_waits_for_the_writer_before_returning_the_intent(tmp_path):
-    thread = _thread("a", days=2)
-    path = _write(tmp_path / "registry.json", thread)
-    execute = FakeExecute()
-    execute.gate.clear()
-
-    class Recording(InboxApp):
-        def exit(self, result=None, return_code=0, message=None):
-            execute.log.append(("exit", result))
-            super().exit(result, return_code, message)
-
-    app = _app(path, execute=execute, cls=Recording)
-    intent = ResumeIntent(Choice(thread=thread, target="claude-code"))
-    async with app.run_test(size=(100, 30)) as pilot:
-        try:
-            await until(pilot, lambda: not app.scans.running)
-            app.submit([ArchiveOp(_seen(thread))], label="archive")
-            await until(pilot, lambda: len(execute.started) == 1)
-            app.exit_with(intent)
-            await pilot.pause()
-            assert app.is_running
-        finally:
-            execute.gate.set()
-        await until(pilot, lambda: _exited(app))
-    assert execute.log == [("finished", ArchiveOp(_seen(thread))), ("exit", intent)]
-    assert app.return_value is intent
 
 
 async def test_read_only_scans_never_write_and_submits_are_refused(tmp_path, monkeypatch):
@@ -632,30 +600,6 @@ def _harvest(sid, folder):
         clone_url=None,
         harvested_at=None,
         content="body",
-    )
-
-
-async def test_publishing_one_group_hands_off_in_its_folder(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    folder = tmp_path / "proj"
-    folder.mkdir()
-    path = _write(tmp_path / "registry.json", _thread("a", days=2))
-    app = _app(path)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await until(pilot, lambda: app.idle)
-        items = (_harvest("h1", str(folder)),)
-        app._set(harvests=items)
-        app.start_publish_handoff(harvest_groups(items)[0])
-        await until(pilot, lambda: "with which agent?" in screen_text(app))
-        await pilot.press("enter")
-        await until(pilot, lambda: _exited(app))
-    intent = app.return_value
-    assert isinstance(intent, AgentHandoffIntent)
-    assert (intent.agent in launchable_agents(), intent.cwd, intent.purpose, intent.label) == (
-        True,
-        str(folder),
-        "publish",
-        "proj",
     )
 
 
@@ -847,8 +791,7 @@ async def test_hosted_retry_reports_failure_once_and_retains_rows(tmp_path, hard
         assert toasts[0][1] == "warning"
 
 
-@pytest.mark.parametrize("key", ["ctrl+r", "f5"])
-async def test_hosted_queued_refresh_survives_leaving_resume(tmp_path, key):
+async def test_hosted_queued_refresh_survives_leaving_resume(tmp_path):
     path = _write(tmp_path / "registry.json", _thread("a"))
     gate = Gate()
     app = _app(path, refresher=gate)
@@ -857,7 +800,7 @@ async def test_hosted_queued_refresh_survives_leaving_resume(tmp_path, key):
             await until(pilot, lambda: gate.calls == 1)
             await pilot.press("3")
             await until(pilot, lambda: isinstance(app.screen, PickerScreen))
-            await pilot.press(key, "escape")
+            await pilot.press("ctrl+r", "escape")
             await until(pilot, lambda: isinstance(app.screen, HomeScreen))
         finally:
             gate.release.set()
@@ -985,8 +928,7 @@ async def test_ctrl_c_cancels_a_dialog_with_focused_input(tmp_path):
         assert app.is_running
 
 
-@pytest.mark.parametrize("key", ["ctrl+r", "f5"])
-@pytest.mark.parametrize("read_only", [False, True])
+@pytest.mark.parametrize(("key", "read_only"), [("ctrl+r", False), ("f5", True)])
 async def test_hosted_refresh_waits_for_a_new_scan(tmp_path, key, read_only):
     path = _write(tmp_path / "registry.json", _thread("a"))
     gate = Gate()

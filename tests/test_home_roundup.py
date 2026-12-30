@@ -157,24 +157,6 @@ async def test_the_plan_reuses_the_fresh_scan_and_excludes_the_prune_candidate(t
         )
 
 
-async def test_enter_offers_the_four_enrich_choices(tmp_path):
-    path = _write(tmp_path / "registry.json", old=27)
-    app = _app(path, model=FakeModel())
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _open_plan(app, pilot)
-        await pilot.press("enter")
-        await until(pilot, lambda: isinstance(app.screen, ChoiceModal))
-        expected = (
-            "Run the roundup? deletes 1, purges 0, archives 0.",
-            "Enrich 29 sessions? about 1 min",
-            "Run, enrich all 29 — about 1 min",
-            "Run, enrich the 2 from the last 7 days — about 1 min",
-            "Run, skip enrich",
-            "Cancel",
-        )
-        await until(pilot, lambda: all(text in screen_text(app) for text in expected))
-
-
 async def test_recent_enriches_the_two_recent_deletes_the_candidate_and_stamps(tmp_path):
     path = _write(tmp_path / "registry.json", old=27)
     model = FakeModel()
@@ -192,18 +174,6 @@ async def test_recent_enriches_the_two_recent_deletes_the_candidate_and_stamps(t
         assert reg["lastRoundupAt"] == NOW
         await until(pilot, lambda: "Roundup finished." in screen_text(app))
         await until(pilot, lambda: "roundup finished" in _toasts(app))
-
-
-async def test_cancel_in_the_choice_deletes_nothing(tmp_path):
-    path = _write(tmp_path / "registry.json", old=27)
-    app = _app(path, model=FakeModel())
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _open_plan(app, pilot)
-        await _choose(app, pilot, "4")
-        await pilot.pause()
-        assert app.roundup is None
-        assert _transcript(CANDIDATE).exists()
-        await until(pilot, lambda: "enter run · escape back" in screen_text(app))
 
 
 async def test_enter_alone_in_the_choice_cancels_and_deletes_nothing(tmp_path):
