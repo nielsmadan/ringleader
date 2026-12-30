@@ -66,7 +66,7 @@ def test_status_reports_linked(tmp_path, monkeypatch, capsys):
     skills.cmd_install(["--yes"])
     skills.cmd_status([])
     out = capsys.readouterr().out
-    assert "ringleader-triage" in out and "linked" in out.lower()
+    assert "  ringleader-triage: linked" in out.splitlines()
 
 
 def test_status_reports_unreadable_entries_without_crashing(tmp_path, monkeypatch, capsys):
@@ -169,9 +169,7 @@ def test_update_reports_unreadable_target_directory_without_crashing(tmp_path, m
         os.chmod(shared_parent, 0o700)
 
     assert rc == 0
-    err = capsys.readouterr().err
-    assert "unreadable" in err.lower()
-    assert str(target) in err
+    assert f"  {target}: unreadable (" in capsys.readouterr().err
 
 
 def test_update_succeeds_when_only_one_target_directory_is_unreadable(

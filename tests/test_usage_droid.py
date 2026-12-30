@@ -180,7 +180,7 @@ def test_auto_is_reported_as_the_model_when_no_router_model_was_recorded(tmp_pat
 
 
 def test_a_null_router_model_falls_back_to_the_configured_model(tmp_path):
-    _session(tmp_path, PARENT, model="kimi-k3", router=None)
+    _patch(_session(tmp_path, PARENT, model="kimi-k3"), effectiveFactoryRouterModel=None)
 
     record = next(iter(DroidUsageReader(sessions_dir=tmp_path).records()))
 

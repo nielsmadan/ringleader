@@ -480,7 +480,7 @@ def test_a_changed_native_target_is_reported_without_a_fault_sounding_diagnostic
     repeated = service(tmp_path).convert(conversion)
 
     assert repeated.lifecycle == "changed"
-    assert not any("missing or changed" in d for d in repeated.diagnostics)
+    assert repeated.diagnostics == result.diagnostics
 
 
 @pytest.mark.parametrize("agent", ["codex", "opencode"])

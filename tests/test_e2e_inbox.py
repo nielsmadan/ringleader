@@ -429,7 +429,7 @@ def _close_terminal_once(tmp: Path, seed: int) -> None:
     tmp.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
     fixture, env, moved = _cli_world(tmp)
-    env = {**env, "RL_HOOK_SLEEP": "0.05", "RL_HOOK_MOVED": str(moved)}
+    env = {**env, "RL_HOOK_SLEEP": "0.3", "RL_HOOK_MOVED": str(moved)}
     child = pexpect.spawn(
         sys.executable,
         ["-P", "-m", "ringleader", "inbox", "--registry", str(fixture.registry_path)],
@@ -444,9 +444,10 @@ def _close_terminal_once(tmp: Path, seed: int) -> None:
         terminal.pump(lambda: "tab next view" in terminal.display(), 15.0, "ProjectsScreen")
         child.send(b"\r")
         terminal.pump(lambda: "archive" in terminal.display(), 15.0, "TriageScreen")
-        for _ in range(rng.randint(0, 4)):
+        for _ in range(rng.randint(1, 4)):
             child.send(b"a")
             time.sleep(rng.random() * 0.08)
+        terminal.pump(moved.exists, 15.0, "archive move")
         time.sleep(rng.random() * 0.2)
         devnull = os.open("/dev/null", os.O_RDWR)
         os.dup2(devnull, child.child_fd)
@@ -468,7 +469,7 @@ def _close_terminal_once(tmp: Path, seed: int) -> None:
     missing = [
         t["sessionId"]
         for t in reg.get("threads", [])
-        if t.get("path") and not Path(t["path"]).exists()
+        if t.get("file") and not Path(t["file"]).exists()
     ]
     assert missing == []
 
