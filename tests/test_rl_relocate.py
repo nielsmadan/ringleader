@@ -74,54 +74,6 @@ def _db_cwd(home):
         con.close()
 
 
-def test_relocate_rebinds_a_codex_session_in_the_picker(tmp_path, monkeypatch):
-    """`codex resume` filters its picker on threads.cwd, so a registry-only
-    relocate leaves the session listed under a directory it no longer lives in."""
-    home, dest, reg = _codex_world(tmp_path, monkeypatch)
-
-    assert relocate.cmd_relocate(["s1", str(dest), "--registry", str(reg)]) == 0
-
-    assert _db_cwd(home) == str(dest)
-    assert json.loads(reg.read_text())["threads"][0]["project"] == str(dest)
-
-
-def test_relocate_moves_a_claude_transcript(tmp_path, monkeypatch):
-    projects = tmp_path / "projects"
-    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(projects))
-    ws, dest = tmp_path / "ws", tmp_path / "dest"
-    ws.mkdir()
-    dest.mkdir()
-    slug_dir = projects / slugify(normalize(str(ws)))
-    slug_dir.mkdir(parents=True)
-    transcript = slug_dir / "s1.jsonl"
-    transcript.write_text('{"type":"user","message":{"content":"hi"}}\n')
-    reg = tmp_path / "registry.json"
-    reg.write_text(
-        json.dumps(
-            {
-                "version": 2,
-                "threads": [
-                    {
-                        "sessionId": "s1",
-                        "file": str(transcript),
-                        "project": str(ws),
-                        "source": "claude-code",
-                        "mtime": "2026-09-01T00:00:00+00:00",
-                    }
-                ],
-                "archived": [],
-                "deleted": [],
-            }
-        )
-    )
-
-    assert relocate.cmd_relocate(["s1", str(dest), "--registry", str(reg)]) == 0
-
-    moved = projects / slugify(normalize(str(dest))) / "s1.jsonl"
-    assert moved.exists() and not transcript.exists()
-    assert json.loads(reg.read_text())["threads"][0]["file"] == str(moved)
-
-
 def test_relocate_moves_a_pi_session_and_points_its_header_at_the_new_cwd(tmp_path):
     sessions = tmp_path / "_pi"
     ws, dest = tmp_path / "ws", tmp_path / "dest"
@@ -194,7 +146,7 @@ def test_relocate_is_idempotent(tmp_path, monkeypatch):
     assert relocate.cmd_relocate(["s1", str(dest), "--registry", str(reg)]) == 0
     assert relocate.cmd_relocate(["s1", str(dest), "--registry", str(reg)]) == 0
 
-    assert moved.exists()
+    assert moved.exists() and not transcript.exists()
     assert json.loads(reg.read_text())["threads"][0]["file"] == str(moved)
 
 

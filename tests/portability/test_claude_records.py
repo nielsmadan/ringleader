@@ -479,6 +479,7 @@ def test_unfamiliar_system_subtype_is_skipped_with_a_warning(tmp_path):
     record = row("system", "sys", "entry-1", subtype="future_subtype")
     snapshot = snapshot_of(tmp_path, [*base(tmp_path), record])
     assert texts(snapshot.conversation.context) == ["question", "answer"]
+    assert snapshot.conversation.branch_id == "sys"
     assert snapshot.warnings == (
         (
             "Skipped unfamiliar Claude system records: future_subtype (1); their semantics were "

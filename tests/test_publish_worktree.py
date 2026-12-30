@@ -483,6 +483,7 @@ def test_a_damaged_receipt_is_reported_and_stops_new_claims(world):
         ("begin", "--worktree", "x", "--bundle", "b", "--check", " "),
         ("settle", "--merged-as", "a" * 40),
         ("settle", "--target", "main"),
+        ("settle", "--repo", "x"),
         ("merge",),
     ),
 )

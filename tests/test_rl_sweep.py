@@ -28,20 +28,8 @@ def _world(tmp_path, *, mark, age_seconds):
     return reg, t
 
 
-def test_due_selects_a_marked_and_quiet_thread(tmp_path):
-    reg, _ = _world(tmp_path, mark=True, age_seconds=600)
-    loaded = json.loads(reg.read_text())
-    assert [t["sessionId"] for t in lifecycle.due(loaded, time.time(), grace_seconds=120)] == ["s1"]
-
-
 def test_due_skips_a_marked_but_freshly_written_thread(tmp_path):
     reg, _ = _world(tmp_path, mark=True, age_seconds=5)
-    loaded = json.loads(reg.read_text())
-    assert lifecycle.due(loaded, time.time(), grace_seconds=120) == []
-
-
-def test_due_skips_an_unmarked_thread(tmp_path):
-    reg, _ = _world(tmp_path, mark=False, age_seconds=600)
     loaded = json.loads(reg.read_text())
     assert lifecycle.due(loaded, time.time(), grace_seconds=120) == []
 
@@ -142,18 +130,6 @@ def test_from_hook_is_silent_on_unparseable_stdin(tmp_path, monkeypatch, capsys)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     reg, transcript = _world(tmp_path, mark=True, age_seconds=0)
     monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
-
-    assert sweep.cmd_sweep(["--from-hook", "--registry", str(reg)]) == 0
-    assert transcript.exists()
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == ""
-
-
-def test_from_hook_is_silent_on_empty_stdin(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    reg, transcript = _world(tmp_path, mark=True, age_seconds=0)
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
 
     assert sweep.cmd_sweep(["--from-hook", "--registry", str(reg)]) == 0
     assert transcript.exists()

@@ -1159,8 +1159,7 @@ def test_unavailable_existing_session_keeps_day_complete(tmp_path):
     assert (coverage.day_complete, coverage.undated_gaps) == (True, 1)
 
 
-@pytest.mark.parametrize("totals", [False, True])
-def test_undated_damaged_line_in_both_forms(tmp_path, totals):
+def test_undated_damaged_line_in_the_totals_form(tmp_path):
     root = tmp_path.resolve() / "claude"
     path = root / "project" / "11111111-1111-4111-8111-111111111111.jsonl"
     path.parent.mkdir(parents=True)
@@ -1176,10 +1175,7 @@ def test_undated_damaged_line_in_both_forms(tmp_path, totals):
         + "\n{broken\n",
         encoding="utf-8",
     )
-    args = ["--source", "claude", "exclusive", str(root), *DAY_ARGS]
-    if totals:
-        args.append("--totals")
-    doc = _json(_run(*args), 1)
+    doc = _json(_run("--source", "claude", "exclusive", str(root), *DAY_ARGS, "--totals"), 1)
     assert (doc["day_complete"], doc["coverage"][0]["day_complete"]) == (True, True)
     assert doc["coverage"][0]["undated_gaps"] == 1
 

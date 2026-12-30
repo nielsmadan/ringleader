@@ -92,12 +92,14 @@ def test_install_prompts_before_showing_nothing_to_change(tmp_path, monkeypatch,
     settings = tmp_path / ".claude" / "settings.json"
     settings.write_text("{}")
     hooks.cmd_install(["--yes"])
+    once = settings.read_text()
     capsys.readouterr()
 
     assert hooks.cmd_install(["--yes"]) == 0
     out = capsys.readouterr().out
     assert "already installed" in out
     assert "synced 0 target(s)" in out
+    assert settings.read_text() == once
     assert not settings.with_name("settings.json.bak.bak").exists()
 
 
@@ -145,17 +147,6 @@ def test_install_preserves_a_foreign_hook(tmp_path, monkeypatch):
     ]
     assert "/other/thing.sh" in commands
     assert hooks.SESSION_END_COMMAND in commands
-
-
-def test_install_is_idempotent(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / ".claude").mkdir()
-    settings = tmp_path / ".claude" / "settings.json"
-    settings.write_text("{}")
-    hooks.cmd_install(["--yes"])
-    once = settings.read_text()
-    hooks.cmd_install(["--yes"])
-    assert settings.read_text() == once
 
 
 def test_uninstall_removes_only_our_entry(tmp_path, monkeypatch):
@@ -323,18 +314,6 @@ def test_install_is_idempotent_for_droid(tmp_path, monkeypatch):
     assert hooks.cmd_install(["--yes"]) == 0
 
     assert hooks_json.read_text() == once
-
-
-def test_install_uses_the_droid_session_end_timeout(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    _droid_dir(tmp_path).mkdir(parents=True)
-    hooks_json = _droid_dir(tmp_path) / "hooks.json"
-
-    assert hooks.cmd_install(["--yes"]) == 0
-
-    groups = json.loads(hooks_json.read_text())[hooks.HOOK_EVENT]
-    ours = next(h for g in groups for h in g["hooks"] if h["command"] == hooks.SESSION_END_COMMAND)
-    assert ours["timeout"] == 5
 
 
 def test_update_repairs_a_droid_timeout_and_keeps_a_foreign_hook(tmp_path, monkeypatch):

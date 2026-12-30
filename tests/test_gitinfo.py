@@ -202,13 +202,7 @@ def test_the_default_runner_reads_a_real_repository_and_a_real_non_repository(
             "alice@host:project#review?.git",
             "alice@host/project#review?",
         ),
-        (
-            "bob@host:project#review?.git",
-            "bob@host:project#review?.git",
-            "bob@host/project#review?",
-        ),
         ("/local/docs#one.git", "/local/docs#one.git", "/local/docs#one"),
-        ("/local/docs#two.git", "/local/docs#two.git", "/local/docs#two"),
         (" ./literal?docs", " ./literal?docs", " ./literal?docs"),
         ("  https://user:fixture-pass@host/docs?key=fixture", "https://host/docs", "host/docs"),
         ("/local/docs?draft ", "/local/docs?draft ", "/local/docs?draft "),

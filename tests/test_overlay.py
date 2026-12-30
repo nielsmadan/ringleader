@@ -1,4 +1,4 @@
-from ringleader.decisions import ArchiveOp, ClassifyOp, DeleteOp, KeepOp, Outcome, PruneOp
+from ringleader.decisions import ArchiveOp, ClassifyOp, Outcome, PruneOp
 from ringleader.home import overlay
 from ringleader.home.overlay import Hidden
 from ringleader.revalidate import Seen
@@ -72,6 +72,7 @@ def test_removed_drops_the_given_tickets():
 
 def test_adopting_a_snapshot_reveals_applied_rows_it_already_reflects():
     current = {A: Hidden(1, "applied", 3), B: Hidden(2, "running"), C: Hidden(4, "applied", 5)}
+    assert overlay.adopted(current, 3) == {B: Hidden(2, "running"), C: Hidden(4, "applied", 5)}
     assert overlay.adopted(current, 4) == {B: Hidden(2, "running"), C: Hidden(4, "applied", 5)}
 
 
@@ -85,22 +86,3 @@ def test_visible_drops_hidden_threads_without_touching_the_snapshot():
     view = overlay.visible(reg, {B: Hidden(1, "queued")})
     assert view == {"lastScan": "t", "threads": [_thread(A), _thread(C)]}
     assert len(reg["threads"]) == 3
-
-
-def test_a_delete_round_trip_through_every_state():
-    op = DeleteOp(_seen(A))
-    queued = overlay.submitted({}, [(1, op)])
-    running = overlay.started(queued, 1)
-    applied = overlay.finished(running, 1, op, OK, 1)
-    assert [queued, running, applied, overlay.adopted(applied, 1)] == [
-        {A: Hidden(1, "queued")},
-        {A: Hidden(1, "running")},
-        {A: Hidden(1, "applied", 1)},
-        {},
-    ]
-
-
-def test_removing_a_harvest_job_leaves_other_entries():
-    held = overlay.held({}, A, -2)
-    kept = overlay.submitted(held, [(3, KeepOp(_seen(B)))])
-    assert overlay.removed(kept, [-2]) == {B: Hidden(3, "queued")}

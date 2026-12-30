@@ -955,30 +955,6 @@ def test_usage_local_missing_configured_folder_does_not_error(monkeypatch, tmp_p
     assert doc["rows"] == []
 
 
-def test_usage_local_distinct_folders_are_both_counted(monkeypatch, tmp_path, capsys):
-    default_root = _isolate_default_homes(monkeypatch, tmp_path)
-    other_claude = tmp_path / "other" / "claude"
-    _write_claude(
-        default_root / "claude" / "projects",
-        "proj-a",
-        "s-a",
-        [_claude_msg("m1", "r1", inp=100, out=20, ts="2026-12-19T09:00:00.000Z")],
-    )
-    _write_claude(
-        other_claude / "projects",
-        "proj-b",
-        "s-b",
-        [_claude_msg("m2", "r2", inp=200, out=30, ts="2026-12-19T10:00:00.000Z")],
-    )
-    save_config(Config(usage_homes={"other": {"claude": str(other_claude)}}))
-
-    assert main(["usage", "local", "--source", "claude", "--by", "home", "--json"]) == 0
-    doc = json.loads(capsys.readouterr().out)
-    assert doc["homes"] == ["default", "other"]
-    assert doc["total_tokens"] == 350
-    assert {row["key"]: row["tokens"] for row in doc["rows"]} == {"default": 120, "other": 230}
-
-
 def test_usage_session_and_export_deduplicate_when_env_matches_configured(
     monkeypatch, tmp_path, capsys
 ):

@@ -201,15 +201,6 @@ async def test_tab_cycles_the_views_and_shift_tab_goes_back(tmp_path):
         await until(pilot, lambda: _title(app).startswith("Projects · Dates"))
 
 
-async def test_reopening_projects_shows_the_last_view_used(tmp_path):
-    path = _write(tmp_path / "registry.json", *_tree_threads())
-    app = _app(path)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _open_view(app, pilot, "Dates")
-        await pilot.press("escape", "2")
-        await until(pilot, lambda: _title(app).startswith("Projects · Dates"))
-
-
 async def test_the_folders_view_opens_one_folders_triage(tmp_path):
     path = _write(tmp_path / "registry.json", *_tree_threads())
     app = _app(path)

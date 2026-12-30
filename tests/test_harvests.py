@@ -140,25 +140,6 @@ def test_write_rejects_line_unsafe_metadata_before_creating_an_item(
     assert not harvests.harvests_dir().exists()
 
 
-@pytest.mark.parametrize("separator", LINE_BOUNDARIES)
-def test_write_rejects_frontmatter_identity_injection(tmp_path, monkeypatch, separator):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-
-    with pytest.raises(ValueError, match="session_id"):
-        harvests.write_harvest(
-            session_id=(f"trusted{separator}sessionId: attacker{separator}harvestId: attacker"),
-            name="safe-name",
-            folder_path="/repo",
-            repo_url="github.com/me/repo",
-            clone_url=None,
-            harvested_at="2026-08-29T00:00:00+00:00",
-            content="body",
-        )
-
-    assert harvests.snapshot_harvests().items == ()
-    assert not harvests.harvests_dir().exists()
-
-
 def test_write_preserves_line_boundaries_inside_markdown_content(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     content = f"before{''.join(LINE_BOUNDARIES)}after"

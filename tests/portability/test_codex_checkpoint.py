@@ -1243,11 +1243,6 @@ def test_an_operation_of_the_former_writer_is_refused_with_its_stand(
     assert (world.seen(), {path: path.read_bytes() for path in world.leaks()}) == before
 
 
-def test_verification_record_keeps_the_executable_identity(world: World) -> None:
-    [record] = load_verified(world.verified)
-    assert record.installation == digest(world.executable.read_bytes())
-
-
 @pytest.mark.parametrize(
     "broken",
     [

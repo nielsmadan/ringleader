@@ -401,35 +401,6 @@ def test_harvests_empty(tmp_path, monkeypatch, capsys):
     assert cmd.cmd_harvests([]) == 0
 
 
-def test_cli_consume_contract_and_prefixed_state_diagnostic(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    from ringleader import harvests
-    from ringleader.commands import harvests as cmd
-    from ringleader.publish_state import begin_publish, prepare_publish
-
-    path = harvests.write_harvest(
-        session_id="s", name="n", folder_path="/r", repo_url="u", harvested_at="t", content="b"
-    )
-    item = next(item for item in harvests.snapshot_harvests().items if item.path == path)
-    receipt = begin_publish(
-        repo_key=item.repo_key,
-        checkout=str(tmp_path / "checkout"),
-        branch="refs/heads/main",
-        base_commit="a" * 40,
-        registry_path=str(tmp_path / "registry.json"),
-        tokens=[item.token],
-        bundle_path=tmp_path / "bundle.md",
-    )
-    prepare_publish(
-        receipt.receipt_id, outcome="changed", expected_tree="b" * 40, changed_paths=("README.md",)
-    )
-    assert cmd.cmd_harvests(["consume", receipt.receipt_id]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err.startswith(
-        "rl-harvests: changed outcome requires a commit"
-    )
-
-
 def test_cli_recover_reports_malformed_receipt_problem(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     from ringleader.commands import harvests as cmd

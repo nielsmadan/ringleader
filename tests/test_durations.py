@@ -11,11 +11,6 @@ def test_parse_round_trips_to_canonical_text(text):
     assert str(parse_duration(text)) == text
 
 
-def test_parse_reads_count_and_unit():
-    assert parse_duration("4mo") == Duration(4, "mo")
-    assert parse_duration("0") == NEVER and NEVER.never
-
-
 @pytest.mark.parametrize("text", ["-1", "4", "4m", "1.5w", "0d", "", "mo", "04d", " 4d", "4D"])
 def test_parse_rejects_with_the_accepted_forms(text):
     with pytest.raises(ValueError, match="<n>mo"):

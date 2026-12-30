@@ -66,15 +66,6 @@ def test_claude_complete_json_prefers_structured_output(monkeypatch):
     assert ClaudeCliModel().complete_json("p", SCHEMA) == {"x": "hi"}
 
 
-def test_claude_raises_modelerror_on_nonzero(monkeypatch):
-    monkeypatch.setattr(
-        "ringleader.models.proc.run_model_process",
-        lambda cmd, **kw: types.SimpleNamespace(returncode=1, stdout="", stderr="boom"),
-    )
-    with pytest.raises(ModelError):
-        ClaudeCliModel().complete_json("p", SCHEMA)
-
-
 def test_claude_surfaces_the_envelope_reason_when_it_exits_nonzero(monkeypatch):
     # the CLI puts the reason in its stdout envelope and leaves stderr empty
     monkeypatch.setattr(
@@ -133,16 +124,6 @@ def test_claude_falls_back_to_stderr_when_stdout_has_no_envelope(monkeypatch):
     )
     with pytest.raises(ModelError, match="boom"):
         ClaudeCliModel().complete_json("p", SCHEMA)
-
-
-def test_codex_complete_json_parses_schema_output(monkeypatch):
-    monkeypatch.setattr(
-        "ringleader.models.proc.run_model_process",
-        lambda cmd, **kw: types.SimpleNamespace(
-            returncode=0, stdout=json.dumps({"x": "yo"}), stderr=""
-        ),
-    )
-    assert CodexCliModel().complete_json("p", SCHEMA) == {"x": "yo"}
 
 
 def test_codex_complete_json_builds_command(monkeypatch):

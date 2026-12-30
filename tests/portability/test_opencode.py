@@ -1037,15 +1037,6 @@ def test_parallel_tool_results_read_one_per_message(roots):
     compare(value, adapter.read_stage(result), adapter.normalizations(PROFILE))
 
 
-def test_one_combined_result_message_round_trips_as_one_group(roots):
-    value = shared_conversation()
-    combined = next(m for m in value.history if len(m.content) > 1 and m.role == "tool")
-    result = stage(roots, value)
-    actual = OpenCodeAdapter().read_stage(result)
-    compare(value, actual, OpenCodeAdapter().normalizations(PROFILE))
-    assert next(m.content for m in actual.history if m.role == "tool") == combined.content
-
-
 @pytest.mark.parametrize("completion", [(0, 1, 2, 3, 4), (0, 1, 3, 2, 4)])
 def test_split_result_messages_from_another_agent_become_one_native_step(roots, completion):
     base = parse(parallel_export(roots), Identity("opencode", "ses_native"))

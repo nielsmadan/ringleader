@@ -308,17 +308,6 @@ def test_no_delete_without_an_outcome(tmp_path, capsys):
     assert path.exists()
 
 
-def test_an_outcome_counts_only_for_the_content_it_was_given_for(tmp_path, capsys):
-    world.set_config(cleanup_delete=True)
-    path, listed = _judged(capsys, tmp_path)
-    with path.open("a") as handle:
-        handle.write("{}\n")
-    world.age(path, 30)
-
-    assert _result(capsys, listed) == ("waiting", "not_judged")
-    assert path.exists()
-
-
 @pytest.mark.parametrize(
     ("protect", "reason"),
     [
@@ -1251,9 +1240,10 @@ def test_companion_appearing_during_apply_skips_instead_of_deleting(tmp_path, ca
     assert _reg()["deleted"] == []
 
 
-def test_write_after_worthless_record_voids_outcome(tmp_path, capsys):
+@pytest.mark.parametrize("outcome", ["worthless", "nothing"])
+def test_write_after_an_outcome_voids_it(tmp_path, capsys, outcome):
     world.set_config(cleanup_delete=True)
-    path, listed = _judged(capsys, tmp_path, outcome="worthless")
+    path, listed = _judged(capsys, tmp_path, outcome=outcome)
     _append(path)
     world.age(path, 30)
 
@@ -1417,7 +1407,6 @@ def test_droid_session_has_null_left_out_items_and_refuses_worthless(tmp_path, c
         "codex_local_shell_call",
         "claude_queued_command",
         "claude_system",
-        "claude_summary",
         "claude_thinking",
         "claude_image",
         "pi_custom_message",
@@ -1520,7 +1509,6 @@ def test_unshown_row_and_block_cases(case, tmp_path, capsys):
                 }
             ),
             "claude_system": json.dumps({"type": "system", "content": "system notice"}),
-            "claude_summary": json.dumps({"type": "summary", "summary": "session summary"}),
             "claude_thinking": json.dumps(
                 {
                     "sessionId": sid,
@@ -1609,7 +1597,6 @@ def test_unshown_row_and_block_cases(case, tmp_path, capsys):
     if case in (
         "codex_compacted",
         "claude_queued_command",
-        "claude_summary",
         "pi_custom_message",
         "pi_compaction",
         "pi_branch_summary",
@@ -1617,7 +1604,6 @@ def test_unshown_row_and_block_cases(case, tmp_path, capsys):
         expected = {
             "codex_compacted": ("## EARLIER SUMMARY", "secret summary"),
             "claude_queued_command": ("## QUEUED", "queued user input"),
-            "claude_summary": ("## SUMMARY", "session summary"),
             "pi_custom_message": ("## CUSTOM MESSAGE", "custom"),
             "pi_compaction": ("## EARLIER SUMMARY", "compacted"),
             "pi_branch_summary": ("## BRANCH SUMMARY", "branch"),

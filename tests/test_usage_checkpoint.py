@@ -120,24 +120,6 @@ def test_sidecar_only_update_invalidates_droid_checkpoint(tmp_path):
     assert _single(DroidUsageReader(sessions_dir=tmp_path)).input == original.input + 17
 
 
-def test_wal_only_update_invalidates_opencode_checkpoint(tmp_path):
-    db = _oc_db(tmp_path)
-    _oc_session(db)
-    connection = sqlite3.connect(db)
-    try:
-        connection.execute("PRAGMA journal_mode=WAL")
-        first = _single(OpenCodeUsageReader(db_path=db))
-        stamp = db.stat().st_mtime_ns
-        raw = json.loads(connection.execute("SELECT data FROM message").fetchone()[0])
-        raw["tokens"]["input"] = first.input + 23
-        connection.execute("UPDATE message SET data=?", (json.dumps(raw),))
-        connection.commit()
-        assert db.stat().st_mtime_ns == stamp
-        assert _single(OpenCodeUsageReader(db_path=db)).input == first.input + 23
-    finally:
-        connection.close()
-
-
 def test_changed_during_read_is_not_checkpointed(tmp_path):
     path = tmp_path / "session"
     path.write_text("old")

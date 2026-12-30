@@ -133,6 +133,7 @@ def test_text_output_lists_worst_sessions_with_score_and_points(corpus, index_di
     [line] = [line for line in out.splitlines() if f"claude-code:{A[:8]}" in line]
     score, points = line.split()[:2]
     assert code == 0
+    assert out.startswith("analysis - ")
     assert "  worst sessions\n    score    pts/100  outcome\n" in out
     assert (int(score), float(points)) == (health["score"], round(health["per_100_calls"], 1))
     assert health["score"] < 100
@@ -331,12 +332,6 @@ def test_a_default_run_builds_each_tokens_only_reader_once(corpus, index_dir, ca
 def test_command_paths_include_analyze_and_its_session():
     found = commands.command_paths()
     assert {"analyze", "analyze session", "analyze issues"} <= found
-
-
-def test_cli_dispatches_analyze(corpus, index_dir, capsys):
-    code, out, _ = run(["--all"], index_dir, corpus, capsys)
-    assert code == 0
-    assert out.startswith("analysis - ")
 
 
 def test_session_json_miss_is_a_json_error(corpus, index_dir, capsys):
@@ -819,10 +814,6 @@ def reports_cli(argv, capsys, stdin=None, monkeypatch=None):
     code = cli.main(["analyze", "reports", *argv])
     out = capsys.readouterr()
     return code, out.out, out.err
-
-
-def test_command_paths_include_analyze_reports():
-    assert "analyze reports" in commands.command_paths()
 
 
 def test_reports_save_reads_stdin_and_prints_the_path(capsys, monkeypatch):

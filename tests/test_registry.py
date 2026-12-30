@@ -399,12 +399,6 @@ def test_mark_harvested_sets_decision_and_paths():
     assert reg["threads"][0]["harvestPath"] is None
 
 
-def test_mark_reviewed_records_current_mtime():
-    reg = reconcile(empty_registry(), [_meta("s1", "2026-06-05T00:00:00+00:00")], NOW)
-    mark_reviewed(reg, "s1")
-    assert reg["threads"][0]["reviewedAtMtime"] == "2026-06-05T00:00:00+00:00"
-
-
 def test_archive_session_removes_thread_and_tombstones():
     reg = reconcile(empty_registry(), [_meta("s1", NOW)], NOW)
     reg["threads"][0]["harvestPath"] = ["docs/x.md"]

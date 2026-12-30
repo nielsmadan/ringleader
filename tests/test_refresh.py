@@ -437,28 +437,6 @@ def test_auto_refresh_stamps_matching_sessions_with_the_filter(tmp_path):
     _titled_projects_dir(tmp_path, "s2", "real work")
     reg_path = _registry(tmp_path, [])
 
-    reg, _ = refresh.auto_refresh(
-        reg_path,
-        "2026-07-19T00:00:00+00:00",
-        projects_root=root,
-        git_resolver=lambda cwd: None,
-        name_filters=["[cadet-city]*"],
-    )
-
-    by_id = {t["sessionId"]: t for t in reg["threads"]}
-    assert by_id["s1"]["filteredBy"] == "[cadet-city]*"
-    assert by_id["s2"]["filteredBy"] is None
-    saved = json.loads(reg_path.read_text(encoding="utf-8"))
-    assert {t["sessionId"]: t["filteredBy"] for t in saved["threads"]} == {
-        "s1": "[cadet-city]*",
-        "s2": None,
-    }
-
-
-def test_auto_refresh_keeps_filtered_sessions_in_the_registry(tmp_path):
-    root = _titled_projects_dir(tmp_path, "s1", "[cadet-city] reviewer")
-    reg_path = _registry(tmp_path, [])
-
     reg, note = refresh.auto_refresh(
         reg_path,
         "2026-07-19T00:00:00+00:00",
@@ -467,9 +445,16 @@ def test_auto_refresh_keeps_filtered_sessions_in_the_registry(tmp_path):
         name_filters=["[cadet-city]*"],
     )
 
-    assert note == "(scanning… 1 new)"
-    assert [t["sessionId"] for t in reg["threads"]] == ["s1"]
+    assert note == "(scanning… 2 new)"
     assert reg["deleted"] == []
+    by_id = {t["sessionId"]: t for t in reg["threads"]}
+    assert by_id["s1"]["filteredBy"] == "[cadet-city]*"
+    assert by_id["s2"]["filteredBy"] is None
+    saved = json.loads(reg_path.read_text(encoding="utf-8"))
+    assert {t["sessionId"]: t["filteredBy"] for t in saved["threads"]} == {
+        "s1": "[cadet-city]*",
+        "s2": None,
+    }
 
 
 def test_auto_refresh_restamps_when_the_filter_changes(tmp_path):

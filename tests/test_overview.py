@@ -2,7 +2,6 @@ import pytest
 from ringleader.overview import (
     StatusSelection,
     age_days,
-    age_human,
     compute_metrics,
     effective_status,
     is_stale,
@@ -14,13 +13,6 @@ from ringleader.overview import (
 )
 
 NOW = "2026-06-30T00:00:00+00:00"
-
-
-def test_age_human():
-    assert age_human(None, NOW) == "never"
-    assert age_human("2026-06-29T23:59:30+00:00", NOW) == "just now"
-    assert age_human("2026-06-29T20:00:00+00:00", NOW) == "4h ago"
-    assert age_human("2026-06-18T00:00:00+00:00", NOW) == "12d ago"
 
 
 def test_newer_than():

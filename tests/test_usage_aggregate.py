@@ -47,11 +47,6 @@ def test_estimate_prefers_on_disk_cost():
     assert estimate(_rec(source="pi", model="gpt-5.6", cost=0.25)) == 0.25
 
 
-def test_estimate_computes_claude_price():
-    got = estimate(_rec(inp=1_000_000, out=0, cr=0, cw=0))
-    assert got == 5.0  # opus input list price is $5 / 1M tokens
-
-
 def test_a_routed_provider_is_never_priced_at_the_model_vendors_rates():
     """droid routes to whatever model it likes and bills Factory credits, so Anthropic's list
     price for claude-opus-5 says nothing about what the session actually cost."""

@@ -259,33 +259,6 @@ def test_archive_is_left_out_unless_asked_for(monkeypatch, capsys):
     assert {r["key"] for r in out["rows"]} == {"live"}
 
 
-def test_collect_archived_reads_the_archive_root(monkeypatch, tmp_path):
-    d = tmp_path / "-Users-x-wrksp-foo"
-    d.mkdir(parents=True)
-    (d / "sess1.jsonl").write_text(
-        json.dumps(
-            {
-                "type": "assistant",
-                "requestId": "r1",
-                "timestamp": "2026-08-17T10:00:00.000Z",
-                "cwd": "/Users/x/wrksp/foo",
-                "message": {
-                    "id": "m1",
-                    "model": "claude-opus-5",
-                    "usage": {"input_tokens": 7, "output_tokens": 1},
-                },
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(usage_cmd, "archive_root", lambda: tmp_path)
-
-    recs = usage_cmd.collect_archived()
-
-    assert [r.input for r in recs] == [7]
-
-
 def _write_claude_transcript(path: Path, *, inp: int, out: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(

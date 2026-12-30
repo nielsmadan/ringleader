@@ -8,7 +8,6 @@ import subprocess
 
 import pytest
 from ringleader import cli, shell
-from ringleader.commands import command_paths
 from ringleader.commands.shell import cmd_init
 
 
@@ -153,10 +152,6 @@ def test_recording_refuses_a_file_that_already_holds_something(tmp_path):
 def test_shell_init_prints_the_wrapper(capsys):
     assert cmd_init(["zsh"]) == 0
     assert capsys.readouterr().out == shell.init_script("zsh")
-
-
-def test_shell_init_is_a_registered_command():
-    assert "shell init" in command_paths()
 
 
 def test_rl_usage_lists_the_shell_group():

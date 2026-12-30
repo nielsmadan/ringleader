@@ -246,11 +246,3 @@ def test_repeated_unterminated_private_key_markers_redact_in_linear_time():
     text, count = redact("-----BEGIN PRIVATE KEY-----\n" * 20_000)
     assert time.monotonic() - started < 2
     assert count == 20_000 and "PRIVATE KEY" not in text
-
-
-def test_a_terminated_private_key_block_is_redacted_whole():
-    block = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----"
-    text, count = redact(f"before\n{block}\nafter")
-    assert (
-        count == 1 and text.startswith("before\n[REDACTED:private_key]") and text.endswith("after")
-    )

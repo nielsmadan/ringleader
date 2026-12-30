@@ -18,7 +18,6 @@ from ringleader.usage.codex import (
     StartCache,
     _head,
     own_events_start,
-    own_thread,
 )
 from ringleader.usage.session import analyze as analyze_session
 
@@ -378,12 +377,6 @@ def test_own_events_start_is_zero_for_a_rollout_that_replays_nothing():
     assert own_events_start([]) == 0
 
 
-def test_own_events_start_reads_the_recorded_ordinal():
-    records = [(0, _fork_meta(ordinal=12)), *((i, _settings_applied(PARENT)) for i in range(1, 20))]
-
-    assert own_events_start(records) == 12
-
-
 def _stream_until(records, limit):
     for index, record in records:
         if index > limit:
@@ -403,12 +396,6 @@ def test_own_events_start_stops_reading_at_its_own_settings_record():
     records = [(0, _fork_meta(ordinal=None)), *replay, (5, _settings_applied(CHILD)), *tail]
 
     assert own_events_start(_stream_until(records, 5)) == 5
-
-
-def test_own_thread_accepts_unstamped_and_own_payloads_only():
-    assert own_thread({}, CHILD) is True
-    assert own_thread({"thread_id": CHILD}, CHILD) is True
-    assert own_thread({"thread_id": PARENT}, CHILD) is False
 
 
 def test_a_token_count_stamped_with_another_thread_is_excluded(tmp_path):

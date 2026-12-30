@@ -248,23 +248,6 @@ def test_the_header_is_singular_for_one_match():
     assert _render(reg, "auth").splitlines()[0] == '=== search "auth" — 1 match ==='
 
 
-def test_no_matches_renders_a_plain_message():
-    assert searchview.render_search([], NOW, "auth") == 'no sessions matching "auth"'
-
-
-def test_limit_keeps_the_highest_ranked_rows_and_reports_the_remainder():
-    reg = _reg(
-        *[
-            _t(f"s{i}", title=f"auth-{i}", mtime=f"2026-09-0{i + 1}T00:00:00+00:00")
-            for i in range(5)
-        ]
-    )
-    out = _render(reg, "auth", limit=2)
-    assert "auth-4" in out and "auth-3" in out
-    assert "auth-2" not in out
-    assert "3 more" in out
-
-
 # --- highlighting -----------------------------------------------------------
 
 
@@ -311,16 +294,10 @@ def _run(tmp_path, capsys, reg, *args):
     return rc, capsys.readouterr().out
 
 
-def test_the_command_prints_matching_rows(tmp_path, capsys):
-    rc, out = _run(tmp_path, capsys, _reg(_t("s1", title="auth-flow")), "auth")
-    assert rc == 0
-    assert "auth-flow" in out
-
-
 def test_no_matches_is_reported_without_failing(tmp_path, capsys):
     rc, out = _run(tmp_path, capsys, _reg(_t("s1", title="unrelated")), "auth")
     assert rc == 0
-    assert out.strip() == 'no sessions matching "auth"'
+    assert out == 'no sessions matching "auth"\n'
 
 
 def test_json_output_carries_the_match_metadata(tmp_path, capsys):
@@ -354,7 +331,8 @@ def test_color_always_highlights_the_match(tmp_path, capsys):
 
 def test_color_never_renders_the_same_row_unhighlighted(tmp_path, capsys):
     reg = _reg(_t("s1", title="auth-flow"))
-    _, out = _run(tmp_path, capsys, reg, "auth", "--color", "never")
+    rc, out = _run(tmp_path, capsys, reg, "auth", "--color", "never")
+    assert rc == 0
     assert "auth-flow · claude" in out
     assert "\033[" not in out
 

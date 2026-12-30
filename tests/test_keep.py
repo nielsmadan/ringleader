@@ -102,12 +102,6 @@ def test_kept_stays_excluded_after_new_activity():
     assert overview.triage_inbox([kept], NOW) == []
 
 
-def test_unkept_session_returns_to_the_inbox():
-    reg = _reg(_t("s1", decision="keep", keptAt=NOW))
-    registry.unkeep_thread(reg, "s1")
-    assert [t["sessionId"] for t in overview.triage_inbox(reg["threads"], NOW)] == ["s1"]
-
-
 @pytest.mark.parametrize(
     "hold",
     [

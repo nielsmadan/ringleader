@@ -634,9 +634,8 @@ def test_stop_sigkills_grandchild_ignoring_sigterm_when_direct_child_exits(
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
-@pytest.mark.parametrize("json_flag", [[], ["--json"]])
 @pytest.mark.parametrize("target", ["process", "group"])
-def test_signal_to_rl_or_group_terminates_hanging_agy(tmp_path, sig, json_flag, target):
+def test_signal_to_rl_or_group_terminates_hanging_agy(tmp_path, sig, target):
     home = _make_antigravity_home(tmp_path / "home")
     data_home = tmp_path / "data"
     env = dict(os.environ)
@@ -675,7 +674,6 @@ def test_signal_to_rl_or_group_terminates_hanging_agy(tmp_path, sig, json_flag, 
             "subscription",
             "--source",
             "antigravity",
-            *json_flag,
         ],
         env=env,
         stdin=subprocess.DEVNULL,

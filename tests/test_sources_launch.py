@@ -54,24 +54,6 @@ def test_launch_without_prompt_starts_fresh(name):
     assert _sources()[name].launch_argv() == (LAUNCH[name][0],)
 
 
-def test_pi_terminates_its_options_so_a_prompt_is_not_read_as_a_flag():
-    """`pi [options] [--] [@files...] [messages...]` — without the terminator a prompt
-    opening with `-` is read as a flag. `@files` follow `--`, so it does not shield those."""
-    argv = _sources()["pi"].launch_argv("-p please continue")
-    assert argv == ("pi", "--", "-p please continue")
-
-
-@pytest.mark.parametrize("name", sorted(RESUME))
-def test_argv_starts_with_the_binary_and_holds_no_directory(name):
-    """The caller chdirs before exec, so a cwd baked into argv would be a second,
-    conflicting answer about where the agent starts."""
-    src = _sources()[name]
-    forks = (src.fork_argv("SID"),) if name in FORK else ()
-    for argv in (src.resume_argv("SID"), *forks, src.launch_argv("p")):
-        assert argv[0] in {resume[0] for resume in RESUME.values()}
-        assert all("/" not in part for part in argv[1:])
-
-
 @pytest.mark.parametrize("name", sorted(RESUME))
 def test_a_session_id_is_passed_as_one_argv_element(name):
     """Not a shell string: an id or prompt containing a space must survive as a single

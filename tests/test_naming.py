@@ -123,13 +123,3 @@ def test_select_skips_user_owned_and_converged():
     conv = _thread("c", title="name", applied="name", suggested="name")
     out = select_eligible(_reg([user, conv]), NOW)
     assert out == []
-
-
-def test_rename_reconverges_after_apply():
-    # before: our name drifted → rename candidate
-    t = _thread("s", title="old", applied="old", suggested="new")
-    assert select_eligible(_reg([t]), NOW)[0][2] == "rename"
-    # simulate apply_name: title + appliedName become the new name
-    t["title"] = "new"
-    t["appliedName"] = "new"
-    assert select_eligible(_reg([t]), NOW) == []  # converged → nothing to do

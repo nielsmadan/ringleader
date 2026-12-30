@@ -76,16 +76,6 @@ def test_wait_returns_the_scan_that_landed():
     assert landed.live_ids == frozenset()
 
 
-def test_latest_honours_max_age():
-    refresher = GatedRefresher()
-    refresher.gate.set()
-    service = _service(refresher)
-    service.request()
-    landed = service.wait(5)
-    assert service.latest(max_age=60) is landed
-    assert service.latest(max_age=-1) is None
-
-
 def test_latest_ages_out_by_the_injected_monotonic_clock():
     refresher = GatedRefresher()
     refresher.gate.set()

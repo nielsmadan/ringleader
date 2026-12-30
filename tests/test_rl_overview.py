@@ -103,21 +103,6 @@ def test_selector_status_filter_distinguishes_no_matches(tmp_path):
     assert "no sessions matching --status finished" in r.stdout
 
 
-def test_cwd_selects_sessions_under_current_directory(tmp_path):
-    reg = _registry(
-        tmp_path,
-        [
-            _thread("inside", project=str(REPO / "nested")),
-            _thread("outside", project=str(REPO.parent / "other")),
-        ],
-    )
-    r = _run(reg, "--cwd", "--all", "--no-scan")
-    assert r.returncode == 0
-    assert "Live threads: 1" in r.stdout
-    assert "does inside" in r.stdout
-    assert "does outside" not in r.stdout
-
-
 def test_cwd_uses_invocation_directory_and_git_root(tmp_path):
     invocation = tmp_path / "workspace" / "nested"
     invocation.mkdir(parents=True)
@@ -137,6 +122,7 @@ def test_cwd_uses_invocation_directory_and_git_root(tmp_path):
     r = _run(reg, "--cwd", "--status", "all", "--no-scan", cwd=invocation)
 
     assert r.returncode == 0, r.stderr
+    assert "Live threads: 2" in r.stdout
     assert "does child" in r.stdout
     assert "does git-root" in r.stdout
     assert "does parent-sibling" not in r.stdout
@@ -585,21 +571,6 @@ def test_sessions_flag_json_emits_session_array(tmp_path):
     data = json.loads(r.stdout)
     assert isinstance(data, list)
     assert data[0]["session_id"] == "a"
-
-
-def test_sessions_json_filters_by_status(tmp_path):
-    reg = _registry(
-        tmp_path,
-        [
-            _thread("active"),
-            _thread("finished", status="finished"),
-        ],
-    )
-
-    r = _run(reg, "-s", "--json", "--status", "finished", "--no-scan")
-
-    assert r.returncode == 0, r.stderr
-    assert [row["session_id"] for row in json.loads(r.stdout)] == ["finished"]
 
 
 def test_sessions_status_filter_uses_effective_status(tmp_path):

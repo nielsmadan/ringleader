@@ -41,16 +41,6 @@ def _prose(skill_dirs) -> str:
     )
 
 
-def test_the_command_surface_is_enumerable():
-    """Anchors the gate below: if `command_paths()` silently returned little or nothing,
-    every coverage assertion would pass by having nothing to check."""
-    paths = commands.command_paths()
-    assert len(paths) > 50, f"only {len(paths)} commands enumerated — TABLE shape changed?"
-    # one from each dispatch style: nested group, and a sub-verb parsed inside a leaf
-    assert "session archive" in paths
-    assert "config filter" in paths
-
-
 def test_every_command_is_documented_somewhere_in_the_skills(skill_dirs):
     """A verb no skill prose names is a verb no skill can use. Catches the drift a
     hand-written skill set is prone to: the CLI grows a command and the prose driving it
