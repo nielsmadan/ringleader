@@ -86,3 +86,7 @@ in a `make_fake_agents` script that records its directory and argv.
 Wait for background results with `tui_helpers.until(pilot, predicate)`, which polls with
 `pilot.pause`. `app.workers.wait_for_complete()` only sees Textual workers: work on a daemon
 `threading.Thread` is invisible to it, so it can return before the result lands.
+
+Textual lays out a changed list or label on a later timer tick, so `app.idle` can be true while
+the screen still lacks the new text. Wait for the text itself:
+`until(pilot, lambda: "note" in screen_text(app))`.

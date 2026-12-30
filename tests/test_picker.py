@@ -1203,9 +1203,9 @@ async def test_the_empty_state_offers_to_clear_the_filter_that_emptied_it(tmp_pa
         await _settle(app, pilot)
         await pilot.press("z", "q", "x")
         await _filtered(app, pilot)
-        hint = _rendered(_screen(app).query_one("#empty", Label))
-        assert "clear the filter" in hint
-        assert "ctrl+a for everywhere" in hint
+        empty = _screen(app).query_one("#empty", Label)
+        await until(pilot, lambda: "clear the filter" in _rendered(empty))
+        assert "ctrl+a for everywhere" in _rendered(empty)
 
 
 async def test_the_unfiltered_everywhere_scope_says_there_is_simply_nothing_yet(tmp_path):
