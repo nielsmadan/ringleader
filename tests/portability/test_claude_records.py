@@ -40,8 +40,8 @@ def base(tmp_path):
     )
 
 
-def read_with(tmp_path, *extra):
-    return read_claude(native.jsonl([*base(tmp_path), *extra]), IDENTITY)
+def read_with(tmp_path, *extra, strict=False):
+    return read_claude(native.jsonl([*base(tmp_path), *extra]), IDENTITY, strict=strict)
 
 
 def texts(messages):
@@ -74,7 +74,7 @@ def texts(messages):
     ],
 )
 def test_session_metadata_entries_are_dropped(tmp_path, kind):
-    result = read_with(tmp_path, {"type": kind, "sessionId": SESSION_ID})
+    result = read_with(tmp_path, {"type": kind, "sessionId": SESSION_ID}, strict=True)
     assert texts(result.context) == ["question", "answer"]
 
 
@@ -154,7 +154,8 @@ def test_local_command_output_reaches_the_model_as_a_user_turn(tmp_path):
     ["informational", "away_summary", "agents_killed", "api_error", "turn_duration"],
 )
 def test_system_telemetry_is_dropped(tmp_path, subtype):
-    result = read_with(tmp_path, row("system", "tail", "entry-1", subtype=subtype, content="x"))
+    telemetry = row("system", "tail", "entry-1", subtype=subtype, content="x")
+    result = read_with(tmp_path, telemetry, strict=True)
     assert texts(result.context) == ["question", "answer"]
 
 
@@ -351,7 +352,7 @@ def test_regenerated_attachments_are_dropped_even_with_rendered(tmp_path, kind):
 )
 def test_telemetry_attachments_are_dropped_without_rendered(tmp_path, kind):
     dropped = attachment("att", "entry-1", {"type": kind})
-    assert texts(read_with(tmp_path, dropped).context) == ["question", "answer"]
+    assert texts(read_with(tmp_path, dropped, strict=True).context) == ["question", "answer"]
 
 
 @pytest.mark.parametrize(

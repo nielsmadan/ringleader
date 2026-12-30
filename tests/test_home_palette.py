@@ -20,11 +20,11 @@ from ringleader.home.screens.triage import TriageScreen
 from ringleader.home.screens.usage import UsageScreen
 from ringleader.home.state import NextStep
 from ringleader.picker.app import PickerScreen
-from ringleader.tui.modals import ConfirmModal
+from ringleader.tui.modals import ChoiceModal, ConfirmModal
 from ringleader.tui.runner import CommandRun
 from ringleader.tui.snapshot import screen_text
 from textual.content import Content
-from textual.widgets import Log
+from textual.widgets import Label, Log
 
 from tui_helpers import drawn_text, until
 
@@ -254,8 +254,10 @@ async def test_activate_handles_every_step_kind(tmp_path):
         app.go(ScreenTarget.HOME)
         app.activate(NextStep("publish", "t", "d", False, False))
         await until(pilot, lambda: "no pending harvests to publish" in _toasts(app))
-        app.activate(NextStep("resume", "t", "d", False, False))
-        await pilot.pause()
+        app.activate(NextStep("resume", "t", "d", False, False, session=("claude-code", "a")))
+        await until(pilot, lambda: isinstance(app.screen, ChoiceModal))
+        await until(pilot, lambda: app.screen.query("#choice-title"))
+        assert "title a" in str(app.screen.query_one("#choice-title", Label).render())
 
 
 async def test_golden_palette(tmp_path, golden):

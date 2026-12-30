@@ -410,20 +410,26 @@ def test_a_token_count_stamped_with_another_thread_is_excluded(tmp_path):
     assert [r.input for r in recs] == [10]
 
 
-def test_windows_are_unchanged_by_turn_context_and_replay_lines(tmp_path):
+def test_windows_are_unchanged_by_turn_context_and_replay_lines_without_limits(tmp_path):
     limits = {
         "primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 1787000000},
         "secondary": None,
     }
     tc = _token_count(10, 0, 0, 1, 0, ts="2026-08-17T21:00:01Z", rate_limits=limits)
+    replayed = _token_count(900, 0, 0, 90, 0, ts="2026-08-17T20:00:00Z")
     plain = tmp_path / "plain"
     noisy = tmp_path / "noisy"
-    _write(plain, [tc])
-    _write(noisy, [_turn_context("gpt-a"), tc])
-
-    assert list(CodexUsageReader(sessions_dir=noisy).windows()) == list(
-        CodexUsageReader(sessions_dir=plain).windows()
+    _write_named(plain, CHILD, [tc])
+    _write_named(
+        noisy,
+        CHILD,
+        [_fork_meta(ordinal=None), replayed, _settings_applied(CHILD), _turn_context("gpt-a"), tc],
     )
+
+    windows = list(CodexUsageReader(sessions_dir=noisy).windows())
+
+    assert [(w.window, w.used_percent) for w in windows] == [("5h", 12.0)]
+    assert windows == list(CodexUsageReader(sessions_dir=plain).windows())
 
 
 def _forked_rollout(tmp_path):

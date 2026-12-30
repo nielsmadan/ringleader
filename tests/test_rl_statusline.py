@@ -263,16 +263,14 @@ def test_status_reports_script_target_and_snippet_state(tmp_path, capsys):
     p = _settings_for_script(tmp_path, script)
 
     statusline.cmd_status(["--settings", str(p)])
-    out = capsys.readouterr().out.lower()
-    assert "script" in out
-    assert str(script).lower() in out
-    assert "not installed" in out
+    lines = capsys.readouterr().out.splitlines()
+    assert f"target: script ({script})" in lines
+    assert "snippet: not installed" in lines
 
     statusline.cmd_install(["--settings", str(p), "--yes"])
 
     statusline.cmd_status(["--settings", str(p)])
-    out = capsys.readouterr().out.lower()
-    assert "installed" in out
+    assert "snippet: installed" in capsys.readouterr().out.splitlines()
 
 
 def test_status_reports_inline_target(tmp_path, capsys):
@@ -280,8 +278,7 @@ def test_status_reports_inline_target(tmp_path, capsys):
 
     statusline.cmd_status(["--settings", str(p)])
 
-    out = capsys.readouterr().out.lower()
-    assert "inline" in out
+    assert "target: inline command" in capsys.readouterr().out.splitlines()
 
 
 @pytest.mark.parametrize("second_key", ["statusLine", r"status\u004cine"])
