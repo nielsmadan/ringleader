@@ -600,7 +600,8 @@ def test_the_harvest_of_an_excluded_codex_memory_is_not_published(
     assert sum("excluded session" in error for error in errors) == (1 if excluded else 0)
 
 
-# pytest's own folders are too long on macOS: an agent puts the whole path into one file name.
+# The project's whole path becomes one folder name, of at most 255 characters. Under macOS's
+# default TMPDIR, tmp_path alone nearly fills that, so this folder is always under /tmp.
 @pytest.fixture
 def short_folder():
     with tempfile.TemporaryDirectory(prefix="rl-", dir="/tmp") as folder:
