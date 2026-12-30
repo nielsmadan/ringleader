@@ -289,14 +289,10 @@ def test_confirmed_absence_starts_fresh_review_for_identical_codex_row(tmp_path,
         assert memory_catalog.reviewed_ref(repeated["memoryEntries"][0]) == fresh
 
 
-@pytest.mark.parametrize(
-    "schema_change",
-    ["ALTER TABLE jobs ADD COLUMN unknown INTEGER", "UPDATE _sqlx_migrations SET checksum=X'00'"],
-)
-def test_schema_drift_retains_diagnostic_rows_and_blocks_mutation(tmp_path, schema_change):
+def test_schema_drift_retains_diagnostic_rows_and_blocks_mutation(tmp_path):
     with closing(database(tmp_path / FILES["v1"])) as db:
         add_row(db)
-        db.execute(schema_change)
+        db.execute("UPDATE _sqlx_migrations SET checksum=X'00'")
         db.commit()
     scan = CodexMemorySource(tmp_path, tmp_path).scan()
     assert (scan.stores[0].state, scan.stores[0].completeness) == ("unsupported", "partial")

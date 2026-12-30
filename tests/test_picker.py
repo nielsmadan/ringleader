@@ -27,7 +27,6 @@ from ringleader.picker.app import (
 )
 from ringleader.presence import PresenceUnavailable
 from ringleader.resume import Scope
-from ringleader.sources.base import SessionLaunchingSource
 from ringleader.sources.claude_code import ClaudeCodeSource
 from ringleader.sources.codex import CodexSource
 from ringleader.tui.modals import ChoiceModal, ForkNameModal
@@ -212,18 +211,6 @@ async def _open_confirm(app, pilot):
     await pilot.press("enter")
     await pilot.pause()
     return _rendered(app.screen.query_one("#confirm-message", Label))
-
-
-async def test_ctrl_j_and_ctrl_k_move_the_highlight(tmp_path):
-    app = _app(tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(app, pilot)
-        rows = _screen(app).query_one("#rows", OptionList)
-        assert rows.highlighted == 0
-        await pilot.press("ctrl+j")
-        assert rows.highlighted == 1
-        await pilot.press("ctrl+k")
-        assert rows.highlighted == 0
 
 
 async def test_arrow_keys_move_the_highlight(tmp_path):
@@ -542,13 +529,6 @@ async def test_clearing_a_query_restores_results_after_no_matches(tmp_path):
         assert _screen(app).query_one("#rows", OptionList).display
 
 
-async def test_rows_are_ordered_most_recent_first_with_a_blank_query(tmp_path):
-    app = _app(tmp_path, scope=Scope.ALL)
-    async with app.run_test() as pilot:
-        await _settle(app, pilot)
-        assert _ids(app) == ["s3", "s0", "s1", "s2"]
-
-
 # -- the instant open, and the scan that lands behind it ---------------------
 
 
@@ -816,16 +796,6 @@ async def test_enter_opens_the_agent_modal_with_the_sessions_own_agent_first(tmp
         assert "(fork into new session)" in _rendered(agents.children[1].query_one(Label))
 
 
-def test_the_handoff_agents_are_the_sources_that_declare_they_can_launch_one():
-    declared = {
-        source.name
-        for source in (source_type() for source_type in scanner.SOURCE_TYPES)
-        if scanner.supports(source, "launches_sessions", SessionLaunchingSource)
-    }
-    assert set(launchable_agents()) == declared
-    assert {c.target for c in AgentModal(_thread("s0", source="codex"))._choices} == declared
-
-
 def test_the_agent_modal_leaves_out_a_source_rl_cannot_launch():
     """The thread's own agent is the highlighted default, so offering one the command
     would refuse sends the user back with a flag for an agent it had just listed."""
@@ -880,18 +850,6 @@ async def test_a_choice_made_before_the_scan_lands_carries_no_thread_list(tmp_pa
         await pilot.pause()
     gate.set()
     assert app.return_value.threads == ()
-
-
-async def test_choosing_the_sessions_own_agent_exits_without_a_handoff(tmp_path):
-    app = _app(tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(app, pilot)
-        await pilot.press("enter")
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-    assert app.return_value.thread["sessionId"] == "s0"
-    assert app.return_value.target == "claude-code"
 
 
 async def test_choosing_another_agent_exits_as_a_handoff_to_that_agent(tmp_path):

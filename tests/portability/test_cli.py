@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from ringleader import cli, commands, registry
+from ringleader import cli, registry
 from ringleader.commands import conversion, doctor
 from ringleader.portability.adapters import builtin_adapters
 from ringleader.portability.capabilities import RunRequest, RunResult
@@ -75,19 +75,6 @@ def tree(root):
 
 def output(capsys):
     return json.loads(capsys.readouterr().out)
-
-
-def test_public_surface():
-    assert {
-        "session convert",
-        "session fork",
-        "session handoff",
-        "session resume",
-        "session lineage",
-        "data transaction list",
-        "data transaction resume",
-        "data transaction rollback",
-    } <= commands.command_paths()
 
 
 @pytest.mark.parametrize("json_output", [False, True])

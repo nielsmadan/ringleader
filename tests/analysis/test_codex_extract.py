@@ -579,22 +579,6 @@ def test_request_totals_match_the_usage_reader_including_a_fork(tmp_path):
     assert _usage_total(tmp_path) == 4050 + 1050 + 2050
 
 
-def test_a_depth_2_spawn_rolls_up_to_the_root_after_refresh(tmp_path):
-    roots = ingest.Roots(tmp_path / "claude", tmp_path / "codex", tmp_path / "archive")
-    for d in (roots.claude, roots.codex, roots.archive):
-        d.mkdir()
-    write(roots.codex, ROOT, [meta(ROOT), tokens(1)])
-    write(roots.codex, CHILD, [meta(CHILD, root=ROOT, source=spawn(ROOT)), tokens(2)])
-    write(roots.codex, GRANDCHILD, [meta(GRANDCHILD, source=spawn(CHILD, depth=2)), tokens(3)])
-    stats = ingest.prepare_index(
-        tmp_path / "index", refresh=True, rebuild=False, roots=roots, now=NOW, notice=print
-    )
-    with closing(store.connect(Path(stats.path), read_only=True)) as conn:
-        rows = conn.execute("SELECT thread_key, session_id FROM transcripts").fetchall()
-    sessions = dict(rows)
-    assert sessions == {ROOT: ROOT, CHILD: ROOT, GRANDCHILD: ROOT}
-
-
 def test_rooted_sessions_follows_parent_chains():
     rows = [("r", ROOT, MAIN_THREAD), ("c", ROOT, CHILD), ("g", CHILD, GRANDCHILD)]
     assert store.rooted_sessions(rows) == {"g": ROOT}

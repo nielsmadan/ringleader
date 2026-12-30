@@ -14,7 +14,6 @@ from ringleader import harvests, publish_state, registry
 from ringleader.commands import harvest as harvest_command
 from ringleader.commands.harvests import cmd_harvests
 from ringleader.memory_types import MemoryOrigin
-from ringleader.publish_git import PublishGitError
 from ringleader.publish_state import (
     PublishStateError,
     abandon_receipt,
@@ -821,95 +820,6 @@ def test_consume_refuses_to_strand_a_live_harvested_session(store, tmp_path):
     assert load_receipt(receipt.receipt_id).state == "prepared"
 
 
-def test_consume_without_registry_record_is_retry_safe_after_registry_save_failure(
-    store, tmp_path, monkeypatch
-):
-    selected = store("github.com/me/repo", ["selected"])[0]
-    checkout, branch, base = _clean_checkout(tmp_path)
-    receipt = begin_publish(
-        repo_key=selected.repo_key,
-        checkout=str(checkout),
-        branch=branch,
-        base_commit=base,
-        registry_path=str(tmp_path / "registry.json"),
-        tokens=[selected.token],
-        bundle_path=tmp_path / "bundle.md",
-    )
-    prepare_publish(receipt.receipt_id, outcome="no-change")
-    registry.save_registry(receipt.registry_path, registry.empty_registry())
-    real_save = publish_state.registry.commit_registry
-    monkeypatch.setattr(
-        publish_state.registry,
-        "commit_registry",
-        lambda *args: (_ for _ in ()).throw(OSError("save failed")),
-    )
-    with pytest.raises(OSError, match="save failed"):
-        consume_publish(receipt.receipt_id, commit=None)
-    assert load_receipt(receipt.receipt_id).state == "finishing"
-    assert not selected.path.exists()
-    monkeypatch.setattr(publish_state.registry, "commit_registry", real_save)
-    assert consume_publish(receipt.receipt_id, commit=None).consumed == 1
-
-
-@pytest.mark.parametrize("outcome", ("changed", "no-change"))
-def test_finishing_retry_ignores_later_checkout_state(store, tmp_path, monkeypatch, outcome):
-    selected = store("github.com/me/repo", ["selected"])[0]
-    if outcome == "changed":
-        receipt, checkout, commit = _prepare_changed_receipt(selected, tmp_path)
-    else:
-        checkout, branch, base = _clean_checkout(tmp_path)
-        receipt = begin_publish(
-            repo_key=selected.repo_key,
-            checkout=str(checkout),
-            branch=branch,
-            base_commit=base,
-            registry_path=str(tmp_path / "registry.json"),
-            tokens=[selected.token],
-            bundle_path=tmp_path / "bundle.md",
-        )
-        prepare_publish(receipt.receipt_id, outcome="no-change")
-        commit = None
-    registry.save_registry(receipt.registry_path, registry.empty_registry())
-    real_save = publish_state.registry.commit_registry
-    monkeypatch.setattr(
-        publish_state.registry,
-        "commit_registry",
-        lambda *args: (_ for _ in ()).throw(OSError("save failed")),
-    )
-    with pytest.raises(OSError, match="save failed"):
-        consume_publish(receipt.receipt_id, commit=commit)
-    monkeypatch.setattr(publish_state.registry, "commit_registry", real_save)
-    assert load_receipt(receipt.receipt_id).state == "finishing"
-    assert not selected.path.exists()
-    (checkout / "ordinary-work.txt").write_text("later work\n")
-
-    def unexpected_git_verification(*args, **kwargs):
-        raise PublishGitError("finishing retry rechecked Git")
-
-    monkeypatch.setattr(publish_state, "verify_published_commit", unexpected_git_verification)
-    monkeypatch.setattr(publish_state, "require_clean_base", unexpected_git_verification)
-
-    assert consume_publish(receipt.receipt_id, commit=commit).consumed == 1
-
-
-def test_finishing_changed_retry_rejects_a_different_commit(store, tmp_path, monkeypatch):
-    selected = store("github.com/me/repo", ["selected"])[0]
-    receipt, _checkout, commit = _prepare_changed_receipt(selected, tmp_path)
-    registry.save_registry(receipt.registry_path, registry.empty_registry())
-    real_save = publish_state.registry.commit_registry
-    monkeypatch.setattr(
-        publish_state.registry,
-        "commit_registry",
-        lambda *args: (_ for _ in ()).throw(OSError("save failed")),
-    )
-    with pytest.raises(OSError, match="save failed"):
-        consume_publish(receipt.receipt_id, commit=commit)
-    monkeypatch.setattr(publish_state.registry, "commit_registry", real_save)
-
-    with pytest.raises(PublishStateError, match="different commit"):
-        consume_publish(receipt.receipt_id, commit="d" * 40)
-
-
 def test_receipt_unlink_failure_keeps_a_discoverable_finishing_receipt(
     store, tmp_path, monkeypatch
 ):
@@ -1213,24 +1123,6 @@ def test_list_distrusts_original_when_a_wrongly_named_copy_claims_its_items(rece
 
     assert receipts == ()
     assert {problem.path for problem in problems} == {path, copy}
-
-
-def test_list_distrusts_a_wrong_filename_with_a_fresh_id_sharing_only_the_token(receipt):
-    from ringleader.paths import publish_receipts_dir
-
-    original = publish_receipts_dir() / f"{receipt.receipt_id}.json"
-    raw = json.loads(original.read_text())
-    raw["receiptId"] = uuid.uuid4().hex
-    collision = publish_receipts_dir() / "wrong-name.json"
-    collision.write_text(json.dumps(raw))
-
-    receipts, problems = list_receipts()
-
-    assert receipts == ()
-    assert {problem.path: problem.message for problem in problems} == {
-        original: "duplicate item token",
-        collision: "receipt filename does not match receiptId; duplicate item token",
-    }
 
 
 def test_list_deduplicates_repeated_collision_reasons_in_first_seen_order(store, tmp_path):

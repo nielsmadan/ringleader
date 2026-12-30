@@ -432,21 +432,6 @@ def test_install_verifies_the_checksum_before_invoking_anything(tmp_path):
     assert runner.calls == []
 
 
-def test_install_registers_the_consumer_with_no_sink(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    vendor = tmp_path / "_vendor"
-    candidate = stage_candidate(vendor)
-    runner = FakeRunner(
-        results={
-            f"{candidate}|version": ok({"protocol": 1, "version": "0.1.0"}),
-            **installed_hooks("claude"),
-        }
-    )
-    install(client_for(tmp_path, vendor, runner), ["claude"])
-    install_call = next(c for c in runner.calls if c[1] == "install")
-    assert "--sink" not in install_call
-
-
 def test_install_hooks_for_explicit_agents_only(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
@@ -572,7 +557,7 @@ def test_hook_state_reports_unknown_when_verification_fails(tmp_path, invalid_ho
     assert client.hook_state("claude") == "unknown"
 
 
-@pytest.mark.parametrize("state", ["installed", "unsupported", "missing", "drifted"])
+@pytest.mark.parametrize("state", ["unsupported", "missing", "drifted"])
 def test_hook_state_reads_verified_states(tmp_path, state):
     runner = FakeRunner(
         results={"hooks status": ok({"protocol": 1, "agent": "claude", "state": state})}

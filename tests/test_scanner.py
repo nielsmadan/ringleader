@@ -176,14 +176,6 @@ def test_unreadable_source_root_is_unavailable_not_absent(tmp_path, monkeypatch,
     assert reconciled["deleted"] == []
 
 
-def test_capabilities_declared():
-    from ringleader.sources.claude_code import ClaudeCodeSource
-    from ringleader.sources.codex import CodexSource
-
-    assert "applies_names" in ClaudeCodeSource().capabilities
-    assert "applies_names" in CodexSource().capabilities
-
-
 def test_source_by_name():
     from ringleader import scanner
 

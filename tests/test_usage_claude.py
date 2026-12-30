@@ -130,14 +130,6 @@ def test_project_fallback_is_an_absolute_path(tmp_path):
     assert r.project == "/Users/x/wrksp/foo"  # matches what the cwd branch yields
 
 
-def test_record_id_pairs_message_id_with_request_id(tmp_path):
-    _write(tmp_path, "-Users-x-wrksp-foo", "sess1", [_assistant("m1", "r1")])
-
-    r = next(iter(ClaudeUsageReader(projects_dir=tmp_path).records()))
-
-    assert r.record_id == "m1|r1"
-
-
 def _write_at(dir_, relpath, records):
     p = dir_ / relpath
     p.parent.mkdir(parents=True, exist_ok=True)

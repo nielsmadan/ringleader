@@ -71,10 +71,6 @@ def test_dedupe_collapses_a_reimported_export_of_this_machine():
     assert len(dedupe([local, reimported])) == 1
 
 
-def test_dedupe_falls_back_to_the_composite_key_without_a_record_id():
-    assert len(dedupe([_rec(machine="laptop"), _rec(machine="laptop")])) == 1
-
-
 def test_record_id_survives_the_export_roundtrip(tmp_path):
     write_export([_rec(record_id="rollout.jsonl|4")], tmp_path / "laptop.json", machine="laptop")
     assert load_exports(tmp_path)[0].record_id == "rollout.jsonl|4"

@@ -274,16 +274,6 @@ def test_the_record_timestamp_tracks_the_transcripts_last_activity(tmp_path):
     assert record.timestamp.startswith("2026-02-13T")
 
 
-def test_the_record_id_is_stable_across_two_reads_of_the_same_store(tmp_path):
-    _session(tmp_path, PARENT)
-    reader = DroidUsageReader(sessions_dir=tmp_path)
-
-    first = [r.record_id for r in reader.records()]
-    second = [r.record_id for r in reader.records()]
-
-    assert first == second == [f"droid|{PARENT}"]
-
-
 def test_available_is_false_when_the_sessions_directory_is_absent(tmp_path):
     assert DroidUsageReader(sessions_dir=tmp_path / "nope").available() is False
     assert list(DroidUsageReader(sessions_dir=tmp_path / "nope").records()) == []

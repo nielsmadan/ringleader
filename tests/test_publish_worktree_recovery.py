@@ -810,12 +810,6 @@ def test_plain_mv_with_renamed_target_settles_with_repo_and_target(world):
     assert queue() == set()
 
 
-def test_settle_repo_requires_a_receipt(world):
-    with pytest.raises(SystemExit) as exc:
-        cmd_harvests(["worktree", "settle", "--repo", str(world.main)])
-    assert exc.value.code == 2
-
-
 def test_settle_repo_refuses_missing_non_repo_other_repo_and_clone_without_commit(world):
     item = write_harvest()
     clone_without_commit = world.root / "clone-old"

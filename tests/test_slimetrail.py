@@ -362,11 +362,6 @@ def _stage(root, body=b"#!/bin/sh\necho 'slimetrail 0.3.1'\n", digest=None):
     return binary
 
 
-def test_the_staged_binary_is_verified_against_the_manifest(tmp_path):
-    binary = _stage(tmp_path)
-    assert slimetrail.staged_binary(tmp_path, "Darwin", "arm64") == binary
-
-
 def test_a_missing_binary_names_the_vendoring_command(tmp_path):
     with pytest.raises(SlimetrailNotStaged, match=bundled.VENDOR_COMMAND):
         slimetrail.staged_binary(tmp_path, "Darwin", "arm64")

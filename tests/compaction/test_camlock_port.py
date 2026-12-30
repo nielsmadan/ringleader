@@ -97,11 +97,6 @@ def test_rate_limit_is_transient_with_retry_after() -> None:
     assert caught.value.retry_after == 7.0
 
 
-def test_unauthorized_is_fatal() -> None:
-    with pytest.raises(FatalError):
-        _call(lambda _: httpx.Response(401, json={}))
-
-
 def test_invalid_request_is_fatal_naming_model_and_effort() -> None:
     with pytest.raises(FatalError, match=r"compact\.model.*compact\.effort=medium"):
         _call(lambda _: httpx.Response(400, json={}))

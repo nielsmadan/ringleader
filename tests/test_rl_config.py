@@ -200,20 +200,6 @@ def test_config_set_unknown_key_rejected(tmp_path):
     assert "nope" in r.stderr
 
 
-def test_config_show_reports_no_active_model_for_llm_engine(tmp_path):
-    # The `llm` library is not a dependency and is not installed in the test
-    # env, so LlmModel.available() is reliably False — this exercises
-    # cmd_config's "no active model" branch deterministically.
-    env = _env(tmp_path)
-    r = _run("config", "set", "ai", "llm", env=env)
-    assert r.returncode == 0, r.stderr
-
-    r = _run("config", "show", env=env)
-
-    assert r.returncode == 0, r.stderr
-    assert "none" in r.stdout.lower()
-
-
 def test_config_filter_add_list_remove_roundtrip(tmp_path):
     env = _env(tmp_path)
 
@@ -298,8 +284,10 @@ def test_config_show_prints_both_model_lines(tmp_path):
     env = _env(tmp_path)
     assert _run("config", "set", "ai", "llm", env=env).returncode == 0
 
-    out = _run("config", "show", env=env).stdout
+    shown = _run("config", "show", env=env)
+    out = shown.stdout
 
+    assert shown.returncode == 0, shown.stderr
     assert "enrich model: none" in out
     assert "harvest model: none" in out
     assert "analyze model: none" in out

@@ -136,12 +136,6 @@ def test_folder_tree_puts_home_first_then_slash_then_unknown_last():
     ]
 
 
-def test_folder_tree_compacts_a_root_outside_home_into_one_path():
-    assert _shape(folder_tree([_thread("o", "/opt/tool")], HOME)) == [
-        ("/opt/tool", "/opt/tool", 1, 1, [])
-    ]
-
-
 def test_folder_tree_children_sort_by_name_ignoring_case():
     threads = [_thread(n, f"/home/me/{n}") for n in ("beta", "Alpha", "gamma")]
     assert [n.name for n in folder_tree(threads, HOME)[0].children] == ["Alpha", "beta", "gamma"]

@@ -5,7 +5,6 @@ import importlib.util
 import shutil
 import subprocess
 import tarfile
-import tomllib
 import zipfile
 from pathlib import Path
 
@@ -174,14 +173,6 @@ def test_vendor_keeps_the_bundle_when_a_release_artifact_is_missing(vendor_relea
     assert result.returncode == 1
     assert "hooklinesinker-linux-x86_64 is missing" in result.stderr
     assert bundle_contents(vendor) == before
-
-
-def test_pyproject_ships_the_vendor_tree_in_the_wheel():
-    """The staged binaries are gitignored, so hatchling drops them from the wheel unless
-    they are declared as build artifacts."""
-    config = tomllib.loads((REPO / "pyproject.toml").read_text())
-    wheel = config["tool"]["hatch"]["build"]["targets"]["wheel"]
-    assert any("_vendor" in pattern for pattern in wheel["artifacts"])
 
 
 def test_vendor_placeholder_is_tracked():

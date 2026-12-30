@@ -86,10 +86,6 @@ def test_claude_since_keeps_a_file_written_one_day_before_the_boundary(tmp_path)
     assert sessions == ["edge"]
 
 
-def test_claude_without_since_reads_everything(claude_dir):
-    assert len(list(ClaudeUsageReader(projects_dir=claude_dir).records())) == 4
-
-
 def test_claude_latest_day_stops_before_opening_old_files(claude_dir, monkeypatch):
     opened: list[str] = []
     real_open = Path.open

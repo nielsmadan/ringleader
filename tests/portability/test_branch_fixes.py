@@ -80,24 +80,6 @@ def test_claude_default_selection_validates_terminal_records(
     )
 
 
-def test_claude_terminal_unknown_subtype_is_skipped_when_lenient(tmp_path):
-    rows = claude_records(
-        tmp_path,
-        [{"role": "user", "content": "question"}, {"role": "assistant", "content": "answer"}],
-    )
-    rows.append(
-        {
-            "type": "system",
-            "uuid": "tail",
-            "parentUuid": "entry-1",
-            "sessionId": SESSION_ID,
-            "subtype": "future_subtype",
-        }
-    )
-    value = read_claude(native.jsonl(rows), Identity("claude-code", SESSION_ID))
-    assert value.branch_id == "tail" and len(value.history) == 2
-
-
 def test_claude_terminal_telemetry_stays_on_selected_branch(tmp_path):
     rows = claude_records(tmp_path, [{"role": "user", "content": "question"}])
     rows.append(

@@ -223,11 +223,6 @@ def test_project_summary_memory_stamp_does_not_affect_session_attention():
     reg = _reg([_t("a", git_key="k1", git_label="repo1")])
     reg["memoryProjectsCleanedAt"] = {"k1": "2026-06-20T00:00:00+00:00"}
     s = project_summary(reg)[0]
-    assert s.needs_attention is True
-
-
-def test_project_summary_never_cleaned_needs_attention():
-    s = project_summary(_reg([_t("a", git_key="k1", git_label="repo1")]))[0]
     assert s.cleaned_at is None and s.needs_attention is True
 
 

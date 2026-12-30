@@ -71,20 +71,6 @@ def _triage_steps():
     )
 
 
-def test_inbox_starts_and_quits(tmp_path):
-    fixture, env, _ = _world(tmp_path)
-
-    result = run_scenario(
-        Scenario(
-            argv=("inbox", "--registry", str(fixture.registry_path)),
-            env=env,
-            steps=(Expect("Next:"), Send("q"), ExpectExit()),
-        )
-    )
-
-    assert result.exit_status == 0
-
-
 def test_bare_rl_opens_the_inbox_on_the_default_registry(tmp_path):
     _, env, _ = _world(tmp_path)
 

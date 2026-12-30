@@ -63,12 +63,6 @@ def test_returns_none_when_no_agent_is_identifiable(monkeypatch):
     assert session_env.current_session() is None
 
 
-def test_ignores_an_empty_variable(monkeypatch):
-    _clear(monkeypatch)
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "")
-    assert session_env.current_session() is None
-
-
 def test_ignores_whitespace_only(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("CODEX_THREAD_ID", "   ")

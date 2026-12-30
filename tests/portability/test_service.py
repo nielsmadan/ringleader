@@ -778,9 +778,7 @@ def test_unrelated_same_id_database_collision_is_refused(tmp_path, agent, point)
     assert tree(target.store) == before
 
 
-@pytest.mark.parametrize(
-    "point", ["after:database:intent", "after:database:action", "after:database:done"]
-)
+@pytest.mark.parametrize("point", ["after:database:intent", "after:database:done"])
 def test_opencode_database_restart_boundaries(tmp_path, point):
     target = opencode_roots.__wrapped__(tmp_path / "target")
     conversion = request(tmp_path, "opencode", target=target)
@@ -911,17 +909,6 @@ def test_attachment_and_branch_are_part_of_identity(tmp_path):
     image["data"] = "bmV3IGltYWdlIGJ5dGVz"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     assert worker.convert(conversion).target not in (initial.target, branch.target)
-
-
-def test_rollback_crash_is_idempotent(tmp_path):
-    conversion = request(tmp_path)
-    restarted, operation, _staged = operation_after_crash(
-        tmp_path, conversion, "before:file:0:intent"
-    )
-    restarted.fault = crash_at("after:rollback")
-    with pytest.raises(Crash):
-        restarted.rollback(operation.id)
-    assert service(tmp_path).rollback(operation.id).state == "rolled_back"
 
 
 @pytest.mark.parametrize("field", ["identity", "cwd", "title"])

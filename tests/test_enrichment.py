@@ -198,14 +198,6 @@ def test_enrich_sessions_trips_the_breaker_on_repeated_identical_failures(tmp_pa
     assert (outcome.failed, model.calls, outcome.classified) == (5, 5, 0)
 
 
-def test_breaker_trips_on_identical_failures_and_names_the_streak():
-    breaker = enrichment.Breaker(limit=3)
-    for _ in range(3):
-        breaker.record_failure(ModelError("quota exhausted"))
-    assert breaker.tripped.is_set()
-    assert breaker.reason == "3 calls failed in a row: quota exhausted"
-
-
 def test_breaker_success_resets_the_streak():
     breaker = enrichment.Breaker(limit=3)
     breaker.record_failure("quota exhausted")

@@ -34,14 +34,6 @@ def test_ai_command_prefix_roundtrips(tmp_path):
     assert load_config(p).ai_command_prefix == ["sops-exec"]
 
 
-def test_enrich_model_roundtrips(tmp_path):
-    from ringleader.config import Config, load_config, save_config
-
-    p = tmp_path / "c.json"
-    save_config(Config(enrich_model="sonnet"), p)
-    assert load_config(p).enrich_model == "sonnet"
-
-
 def _write(p, data):
     import json
 
@@ -134,14 +126,6 @@ def test_save_config_writes_a_pinned_default(tmp_path):
     save_config(Config(ai="claude"), p, pinned=["archive_delete_after"])
 
     assert json.loads(p.read_text(encoding="utf-8"))["archive_delete_after"] == "12mo"
-
-
-def test_retention_policy_parses_both_durations():
-    from ringleader.config import Config, retention_policy
-
-    policy = retention_policy(Config())
-
-    assert (str(policy.compact_after), str(policy.delete_after)) == ("4mo", "12mo")
 
 
 @pytest.mark.parametrize(

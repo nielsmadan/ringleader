@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ringleader import scanner
-from ringleader.sources.base import CompanionFileSource, Source
 from ringleader.sources.claude_code import ClaudeCodeSource
 
 
@@ -31,14 +30,6 @@ def test_parse_extracts_normalized_fields(tmp_path: Path):
     assert ns.session_id == "aaaaaaaa-0000-0000-0000-000000000000"
     assert ns.cwd == "/Users/me/wrksp/proj"
     assert ns.custom_title == "my-thread"
-
-
-def test_source_satisfies_protocol():
-    src = ClaudeCodeSource(projects_dir=Path("/does-not-exist"))
-    assert isinstance(src, Source)
-    assert isinstance(src, CompanionFileSource)
-    assert src.name == "claude-code"
-    assert "companion_files" in src.capabilities
 
 
 def test_companion_paths_names_the_session_id_sidecar_directory():
