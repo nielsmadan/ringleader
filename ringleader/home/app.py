@@ -535,8 +535,10 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
             version = self._state.version
             synced = self._synced
             if synced is None or synced[0] is not screen or synced[1] != version:
-                screen.sync()
-                self._synced = (screen, version)
+                # Before on_mount has run, a screen may not have loaded what its rows depend on.
+                if screen.is_mounted:
+                    screen.sync()
+                    self._synced = (screen, version)
             elif isinstance(screen, LiveStatus):
                 screen.render_status()
             self.show_leaving(screen)
