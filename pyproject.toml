@@ -28,6 +28,7 @@ dev = [
     "pytest-asyncio>=1.4.0",
     "pyte>=0.8.2",
     "pexpect>=4.9",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.hatch.build.targets.wheel]

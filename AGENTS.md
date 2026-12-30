@@ -7,7 +7,8 @@ pruning them before the agents' own clean-up deletes them.
 
 ```sh
 just setup        # install dependencies and hooks, then verify the checkout
-just test         # pytest
+just test         # pytest (parallel, up to 6 workers by default; RINGLEADER_TEST_WORKERS=0 for serial)
+just coverage     # pytest with branch coverage
 just check        # everything CI runs: ruff check + format --check + mypy + tests
 just sandbox      # throwaway world for trying commands and skills
 just sync-playbook  # copy skills/PLAYBOOK.md into the skills that use it

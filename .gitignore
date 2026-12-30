@@ -5,6 +5,8 @@ registry.json
 __pycache__/
 *.pyc
 .pytest_cache/
+.coverage
+.coverage.*
 # archived raw transcripts (machine-local retention)
 archive/
 # machine-local superpowers scratch/specs (never part of the public repo)

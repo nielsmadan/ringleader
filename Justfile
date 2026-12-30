@@ -1,3 +1,5 @@
+workers := env("RINGLEADER_TEST_WORKERS", "")
+
 [private]
 default:
     @just --list
@@ -30,15 +32,36 @@ doctor:
     [ "$fail" -eq 0 ] && printf 'Everything in place.\n'
     exit $fail
 
+[private]
+[positional-arguments]
+_pytest workers *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    w="$1"
+    shift
+    case "$w" in
+        "")           exec uv run python -m pytest -n auto --maxprocesses 6 "$@" ;;
+        0)            exec uv run python -m pytest "$@" ;;
+        auto|logical) exec uv run python -m pytest -n "$w" "$@" ;;
+        *)
+            if [[ "$w" =~ ^[1-9][0-9]*$ ]]; then
+                exec uv run python -m pytest -n "$w" "$@"
+            else
+                printf "invalid workers value '%s': expected 0, a positive integer, auto, or logical\n" "$w" >&2
+                exit 1
+            fi
+            ;;
+    esac
+
 # A stale shebang (a moved checkout) makes uv skip the console script in favour of
 # whatever is on PATH, which then fails with a missing project dependency rather than
 # saying the venv is broken.
 # Run the test suite through `python -m`.
 test:
-    @uv run python -m pytest -q
+    @just _pytest {{quote(workers)}} -q
 
 coverage:
-    @uv run python -m pytest --cov --cov-report=term-missing -q
+    @just _pytest {{quote(workers)}} --cov --cov-report=term-missing -q
 
 lint:
     @uv run ruff check
@@ -51,7 +74,7 @@ check:
     @uv run ruff check
     @uv run ruff format --check
     @uv run python -m mypy
-    @uv run python -m pytest -q
+    @just _pytest {{quote(workers)}} -q
 
 typecheck:
     @uv run python -m mypy

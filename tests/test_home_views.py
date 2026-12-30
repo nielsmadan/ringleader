@@ -396,25 +396,58 @@ def test_handoff_key_is_none_when_a_scope_spans_several_projects():
     assert handoff_key(FolderScope("/w/none"), threads, NOW) is None
 
 
-GROUPING_BUDGET_SECONDS = 0.5
+GROUPING_SCALING_LIMIT = 20.0
+GROUPING_REF_RATIO_LIMIT = 12.0
 
 
-def test_groupings_stay_fast_at_five_thousand_threads():
-    threads = [
+def _make_grouping_threads(count: int):
+    return [
         _thread(
             str(i),
             f"/home/me/wrksp/p{i % 300}/sub{i % 7}" if i % 50 else f"/srv/x{i % 13}",
             mtime=NOW_DT - timedelta(hours=i),
         )
-        for i in range(5000)
+        for i in range(count)
     ]
-    times = []
+
+
+def _run_groupings(threads) -> None:
+    folder_groups(threads, HOME)
+    folder_tree(threads, HOME)
+    date_buckets(threads, NOW_DT, BERLIN)
+    scope_rows(TreeScope("/home/me/wrksp"), threads, NOW)
+    handoff_key(TreeScope("/home/me/wrksp/p7"), threads, NOW)
+
+
+def _reference_grouping_work() -> None:
+    rows = [(f"/home/me/wrksp/p{i % 300}/sub{i % 7}", i) for i in range(5000)]
+    for _ in range(30):
+        sorted(rows, key=lambda item: item[0])
+
+
+def test_groupings_stay_fast_at_five_thousand_threads():
+    small = _make_grouping_threads(500)
+    large = _make_grouping_threads(5000)
+    _reference_grouping_work()
+    _run_groupings(small)
+    _run_groupings(large)
+
+    scale_ratios = []
+    ref_ratios = []
     for _ in range(3):
-        start = time.perf_counter()
-        folder_groups(threads, HOME)
-        folder_tree(threads, HOME)
-        date_buckets(threads, NOW_DT, BERLIN)
-        scope_rows(TreeScope("/home/me/wrksp"), threads, NOW)
-        handoff_key(TreeScope("/home/me/wrksp/p7"), threads, NOW)
-        times.append(time.perf_counter() - start)
-    assert min(times) <= GROUPING_BUDGET_SECONDS
+        ref_start = time.process_time()
+        _reference_grouping_work()
+        ref_elapsed = time.process_time() - ref_start
+
+        small_start = time.process_time()
+        _run_groupings(small)
+        small_elapsed = time.process_time() - small_start
+
+        large_start = time.process_time()
+        _run_groupings(large)
+        large_elapsed = time.process_time() - large_start
+
+        scale_ratios.append(large_elapsed / small_elapsed)
+        ref_ratios.append(large_elapsed / ref_elapsed)
+    assert min(scale_ratios) <= GROUPING_SCALING_LIMIT, f"scale={scale_ratios}"
+    assert min(ref_ratios) <= GROUPING_REF_RATIO_LIMIT, f"ref={ref_ratios}"
