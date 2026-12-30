@@ -17,6 +17,8 @@ from textual.widgets import Footer, OptionList
 from conftest import golden_checker
 from tui_helpers import drawn_text, until
 
+pytestmark = pytest.mark.usefixtures("quick_keys")
+
 NOW = datetime(2026, 5, 5, 12, tzinfo=UTC)
 
 

@@ -26,6 +26,8 @@ from textual.widgets import Input, Label, OptionList, Static
 
 from tui_helpers import send_key_burst, until
 
+pytestmark = pytest.mark.usefixtures("quick_keys")
+
 CWD = "/work/repo"
 SCANNED = "2026-05-05T12:00:00+00:00"
 
