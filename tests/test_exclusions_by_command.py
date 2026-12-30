@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -599,13 +600,21 @@ def test_the_harvest_of_an_excluded_codex_memory_is_not_published(
     assert sum("excluded session" in error for error in errors) == (1 if excluded else 0)
 
 
-@pytest.mark.parametrize("extra", [1, 22, 57, 113])
+# The project's whole path becomes one folder name, of at most 255 characters. Under macOS's
+# default TMPDIR, tmp_path alone nearly fills that, so this folder is always under /tmp.
+@pytest.fixture
+def short_folder():
+    with tempfile.TemporaryDirectory(prefix="rl-", dir="/tmp") as folder:
+        yield Path(folder).resolve()
+
+
+@pytest.mark.parametrize("extra", [1, 22, 75, 113])
 @pytest.mark.parametrize("route", ["forget", "analyze"])
 def test_no_byte_of_an_excluded_session_stays_in_the_index(
-    route, extra, tmp_path, capsys, monkeypatch
+    route, extra, tmp_path, short_folder, capsys, monkeypatch
 ):
     """The length of the paths decides how the index is laid out, and so what is left over."""
-    base = tmp_path / ("d" * extra)
+    base = short_folder / ("d" * extra)
     monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", str(base / "claude"))
     monkeypatch.setenv("PI_SESSIONS_DIR", str(base / "pi"))
     for name in ("open", "hidden", "filed"):
