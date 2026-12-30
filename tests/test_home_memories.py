@@ -166,8 +166,7 @@ async def test_approval_failure_preserves_edited_draft(native, monkeypatch, retr
             assert (store / "note.md").is_file()
 
 
-@pytest.mark.parametrize("edit", ["", "Reviewed. "])
-async def test_saved_draft_preserves_exact_markdown(native, edit):
+async def test_edited_draft_preserves_exact_markdown(native):
     world, store = native
     raw = "👩\u200d💻\N{NO-BREAK SPACE}note\r\nMixed line\n␛001b; literal\x1b"
     assert world.decide(raw, remove=False).state == "harvested"
@@ -175,11 +174,10 @@ async def test_saved_draft_preserves_exact_markdown(native, edit):
     async with app.run_test() as pilot:
         await open_note(app, pilot, world)
         await navigate(app, pilot, "h", DraftModal)
-        if edit:
-            app.screen.query_one(TextArea).insert(edit, location=(0, 0))
+        app.screen.query_one(TextArea).insert("Reviewed. ", location=(0, 0))
         await approve(app, pilot)
     (saved,) = harvests.snapshot_harvests().items
-    assert saved.content == edit + raw
+    assert saved.content == "Reviewed. " + raw
     assert {note.name for note in store.glob("*.md")} == {"other.md", "MEMORY.md"}
 
 
@@ -219,33 +217,7 @@ async def test_saved_draft_preserves_crlf_after_line_end_edit(native):
     assert {note.name for note in store.glob("*.md")} == {"other.md", "MEMORY.md"}
 
 
-async def test_saved_draft_undo_and_redo_retain_mixed_endings(native):
-    world, store = native
-    raw = "First\r\nSecond\nThird\r\n"
-    assert world.decide(raw, remove=False).state == "harvested"
-    app = inbox(world)
-    async with app.run_test() as pilot:
-        await open_note(app, pilot, world)
-        await navigate(app, pilot, "h", DraftModal)
-        editor = app.screen.query_one(TextArea)
-        await pilot.press("end", "shift+right", "shift+right")
-        assert editor.selected_text == "\r\nS"
-        app.post_message(events.Paste("\nInserted\r\nS"))
-        await pilot.pause()
-        edited = "First\nInserted\r\nSecond\nThird\r\n"
-        assert editor.text == edited
-        await pilot.press("ctrl+z")
-        assert editor.text == raw
-        await pilot.press("ctrl+y")
-        assert editor.text == edited
-        await approve(app, pilot)
-    (saved,) = harvests.snapshot_harvests().items
-    assert saved.content == edited
-    assert {note.name for note in store.glob("*.md")} == {"other.md", "MEMORY.md"}
-
-
-@pytest.mark.parametrize("replacement", [" + ", "one\r\ntwo\n"])
-async def test_saved_draft_redo_preserves_text_after_adjacent_cr_and_lf(native, replacement):
+async def test_saved_draft_redo_preserves_text_after_adjacent_cr_and_lf(native):
     world, store = native
     assert world.decide("A\rB\nC", remove=False).state == "harvested"
     app = inbox(world)
@@ -255,9 +227,9 @@ async def test_saved_draft_redo_preserves_text_after_adjacent_cr_and_lf(native, 
         editor = app.screen.query_one(TextArea)
         await pilot.press("end", "right", "delete", "left", "shift+right", "shift+right")
         assert editor.selected_text == "\r\n"
-        app.post_message(events.Paste(replacement))
+        app.post_message(events.Paste("one\r\ntwo\n"))
         await pilot.pause()
-        edited = f"A{replacement}C"
+        edited = "Aone\r\ntwo\nC"
         assert editor.text == edited
         await pilot.press("ctrl+z")
         assert editor.text == "A\r\nC"

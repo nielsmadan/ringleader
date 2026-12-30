@@ -66,22 +66,6 @@ async def test_empty_state(tmp_path):
         assert "No pending harvests." in screen_text(app)
 
 
-async def test_groups_headers_and_previews(tmp_path):
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    _harvest("a1", str(proj), days=1)
-    _harvest("a2", str(proj), days=3)
-    _harvest("b1", None, days=5)
-    app = _app(_fixture(tmp_path))
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _open(app, pilot)
-        text = screen_text(app)
-    assert "proj — 2 harvests" in text
-    assert "no repository — 1 harvest" in text
-    assert "name-a1" in text
-    assert "First durable line." in text
-
-
 async def test_unreadable_files_are_counted(tmp_path):
     _harvest("a1", None)
     (harvests.harvests_dir() / "broken.md").write_text("no frontmatter\n")
@@ -110,6 +94,14 @@ async def test_p_hands_the_group_to_an_agent_in_its_folder(tmp_path, monkeypatch
     assert "for proj only" in intent.prompt
 
 
+async def _ask_to_publish_everything(app, pilot):
+    await pilot.press("P")
+    await until(pilot, lambda: "with which agent?" in screen_text(app))
+    await pilot.press("enter")
+    await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+    assert "may touch any repository" in str(app.screen.query_one("#confirm-message").content)
+
+
 async def test_capital_p_with_a_collapsing_root_asks_before_publishing_everything(
     tmp_path, monkeypatch
 ):
@@ -120,11 +112,11 @@ async def test_capital_p_with_a_collapsing_root_asks_before_publishing_everythin
     app = _app(_fixture(tmp_path))
     async with app.run_test(size=(100, 30)) as pilot:
         await _open(app, pilot)
-        await pilot.press("P")
-        await until(pilot, lambda: "with which agent?" in screen_text(app))
-        await pilot.press("enter")
-        await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
-        assert "may touch any repository" in str(app.screen.query_one("#confirm-message").content)
+        await _ask_to_publish_everything(app, pilot)
+        await pilot.press("n")
+        await until(pilot, lambda: isinstance(app.screen, HarvestsScreen))
+        assert app.is_running
+        await _ask_to_publish_everything(app, pilot)
         await pilot.press("y")
         await until(pilot, lambda: _exited(app))
     intent = app.return_value

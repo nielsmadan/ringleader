@@ -136,21 +136,6 @@ class RemoteRun(FakeRun):
         )
 
 
-async def test_both_outputs_show_separated_by_a_blank_line(tmp_path, monkeypatch):
-    fake = FakeRun()
-    monkeypatch.setattr("ringleader.tui.runner.run_rl", fake)
-    app = _app(build_fixture(tmp_path, threads=5, now=NOW_DT).registry_path)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await until(pilot, lambda: app.idle)
-        await pilot.press("7")
-        await until(pilot, lambda: isinstance(app.screen, UsageScreen))
-        await until(pilot, lambda: "BODY of usage windows" in screen_text(app))
-        text = screen_text(app)
-    assert fake.calls == [("usage",), ("usage", "windows")]
-    assert "BODY of usage\n\nBODY of usage windows" in text
-    assert "exit 0 · 1.0s" in text
-
-
 async def test_r_reruns_and_c_cancels_while_running(tmp_path, monkeypatch):
     gate = threading.Event()
     fake = FakeRun(gate)

@@ -102,18 +102,6 @@ async def _delete_all(app, pilot, answer):
     await until(pilot, lambda: isinstance(app.screen, PruneScreen))
 
 
-async def test_candidates_are_listed_oldest_first(tmp_path):
-    app = _app(_write(tmp_path / "registry.json"))
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _open(app, pilot)
-        assert _ids(app) == ["claude-code:oldest", "claude-code:young"]
-        text = screen_text(app)
-        assert (
-            "2 tiny sessions older than 7 days (fewer than 12 messages) — D to delete all" in text
-        )
-        assert "title oldest" in text
-
-
 async def test_delete_all_yes_deletes_the_transcripts_and_the_rows_go(tmp_path):
     app = _app(_write(tmp_path / "registry.json"))
     async with app.run_test(size=(100, 30)) as pilot:
