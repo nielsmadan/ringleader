@@ -6,6 +6,21 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.12.0 - 2026-12-30
+
+### Features
+
+- Report search index status in rl data exclusions (#98)
+- Price Gemini Helium in usage reports (#99)
+
+### Fixes
+
+- Closing a screen right after opening it no longer crashes rl (#96)
+- Credit copied Claude messages to their original session (#97)
+- The inbox keeps updating after a screen closes (#101)
+- Update hooklinesinker to 1.10.0
+- Update slimetrail to 0.7.0
+
 ## 0.11.0 - 2026-12-29
 
 ### Features
