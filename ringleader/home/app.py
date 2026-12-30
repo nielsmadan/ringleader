@@ -520,6 +520,11 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
         self._render_pending = True
         self.call_after_refresh(self._render_now)
 
+    # Textual leaves the callback with the screen it was asked on, which may never refresh again.
+    def _screen_changed(self, _screen: Screen[Any]) -> None:
+        if self._render_pending:
+            self.call_after_refresh(self._render_now)
+
     def _render_now(self) -> None:
         self._render_pending = False
         self._update_subtitle()
@@ -548,6 +553,7 @@ class InboxApp(CrashLoggingApp[ExitIntent | None]):
         self.notify(message, severity="warning" if warning else "information", markup=False)
 
     def on_mount(self) -> None:
+        self.screen_change_signal.subscribe(self, self._screen_changed, immediate=True)
         self.begin_capture_print(self, stdout=False, stderr=True)
         reg = registry.load_registry(self.registry_path)
         self._state = AppState(snapshot=Snapshot(reg, 0, False, time.monotonic()), version=1)

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import subprocess
@@ -287,6 +288,62 @@ async def test_escape_returns_home_from_the_picker(tmp_path, key):
         await pilot.press(key)
         await until(pilot, lambda: isinstance(app.screen, HomeScreen))
         assert app.is_running
+
+
+async def _open_projects_and_keep_it_busy(app, pilot):
+    await until(pilot, lambda: app.idle)
+    await pilot.press("2")
+    await until(pilot, lambda: isinstance(app.screen, ProjectsScreen))
+    await until(pilot, lambda: app.idle)
+    release = asyncio.Event()
+    app.screen.call_later(release.wait)
+    return release
+
+
+async def _change_state(app):
+    app._set()
+    app._rerender()
+    handled = asyncio.Event()
+    app.call_later(handled.set)
+    await asyncio.wait_for(handled.wait(), timeout=5)
+
+
+async def test_the_inbox_keeps_redrawing_after_a_screen_closes(tmp_path):
+    app = _app(_write(tmp_path / "registry.json", _thread("a", days=2)))
+    async with app.run_test(size=(100, 30)) as pilot:
+        release = await _open_projects_and_keep_it_busy(app, pilot)
+        try:
+            await _change_state(app)
+            app.pop_screen()
+        finally:
+            release.set()
+        await until(pilot, lambda: app.idle, timeout=2)
+
+
+async def test_the_inbox_redraws_while_the_screen_it_left_is_busy(tmp_path):
+    app = _app(_write(tmp_path / "registry.json", _thread("a", days=2)))
+    async with app.run_test(size=(100, 30)) as pilot:
+        release = await _open_projects_and_keep_it_busy(app, pilot)
+        try:
+            await _change_state(app)
+            app.push_screen(HomeScreen())
+            await until(pilot, lambda: app.idle, timeout=2)
+        finally:
+            release.set()
+
+
+async def test_a_burst_of_changes_redraws_once_the_screen_is_ready(tmp_path, monkeypatch):
+    app = _app(_write(tmp_path / "registry.json", _thread("a", days=2)))
+    async with app.run_test(size=(100, 30)) as pilot:
+        release = await _open_projects_and_keep_it_busy(app, pilot)
+        redraws = _counting(monkeypatch, ProjectsScreen, "render_data")
+        try:
+            for _ in range(50):
+                await _change_state(app)
+        finally:
+            release.set()
+        await until(pilot, lambda: app.idle)
+        assert len(redraws) == 1
 
 
 async def test_one_pops_back_to_home(tmp_path):
