@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from ringleader import decisions, registry
 from ringleader.decisions import Outcome
 from ringleader.devtools.tui_fixture import build_fixture
@@ -13,6 +14,8 @@ from ringleader.tui.snapshot import screen_text
 from textual.widgets import OptionList, Static, Tree
 
 from tui_helpers import drawn_text, until
+
+pytestmark = pytest.mark.usefixtures("quick_keys")
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 
@@ -199,7 +202,7 @@ async def test_tab_cycles_the_views_and_shift_tab_goes_back(tmp_path):
     app = _app(path)
     async with app.run_test(size=(100, 30)) as pilot:
         await _open_projects(app, pilot)
-        assert "tab next view" in screen_text(app)
+        assert "tab next view" in await drawn_text(pilot, app)
         titles = [_title(app)]
         for _ in range(4):
             await pilot.press("tab")

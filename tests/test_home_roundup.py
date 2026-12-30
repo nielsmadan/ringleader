@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from ringleader import decisions, paths, registry, stateio
 from ringleader.config import acknowledge_delete_default_notice, delete_default_notice
 from ringleader.decisions import KeepOp, RoundupPhasesOp
@@ -26,6 +27,8 @@ from ringleader.tui.snapshot import screen_text
 from textual.widgets import Label
 
 from tui_helpers import drawn_text, until
+
+pytestmark = pytest.mark.usefixtures("quick_keys")
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 NOW = NOW_DT.isoformat()
@@ -355,6 +358,7 @@ async def test_golden_roundup_warning(tmp_path, golden):
         await _open_plan(app, pilot)
         await pilot.press("enter")
         await until(pilot, lambda: isinstance(app.screen, ChoiceModal))
+        await until(pilot, lambda: "palette" not in screen_text(app))
         golden(
             "inbox/roundup-warning", await drawn_text(pilot, app), replace={str(tmp_path): "<root>"}
         )

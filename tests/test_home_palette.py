@@ -24,8 +24,11 @@ from ringleader.tui.modals import ConfirmModal
 from ringleader.tui.runner import CommandRun
 from ringleader.tui.snapshot import screen_text
 from textual.content import Content
+from textual.widgets import Log
 
 from tui_helpers import drawn_text, until
+
+pytestmark = pytest.mark.usefixtures("quick_keys")
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 
@@ -125,6 +128,20 @@ async def test_typing_a_verb_opens_an_output_screen_that_ran_it(tmp_path, fake_r
         await until(pilot, lambda: isinstance(app.screen, OutputScreen))
         await until(pilot, lambda: "BODY of usage windows" in screen_text(app))
     assert fake_run.calls == [("usage", "windows")]
+
+
+async def test_a_state_change_does_not_rewrite_a_verbs_output(tmp_path, fake_run):
+    app = _app(build_fixture(tmp_path, threads=5, now=NOW_DT).registry_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _type(pilot, app, "usage w")
+        await _choose(pilot, app, "rl usage windows")
+        await until(pilot, lambda: "BODY of usage windows" in screen_text(app))
+        log = app.screen.query_one("#output-log", Log)
+        log.write_line("written after the output")
+        app._set()
+        app._rerender()
+        await until(pilot, lambda: app.idle)
+        assert "written after the output" in log.lines
 
 
 @pytest.mark.parametrize("view", ["subscription", "token"])

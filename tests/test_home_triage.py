@@ -25,6 +25,8 @@ from textual.widgets import Label, OptionList
 
 from tui_helpers import drawn_text, until
 
+pytestmark = pytest.mark.usefixtures("quick_keys")
+
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 NOW = NOW_DT.isoformat()
 

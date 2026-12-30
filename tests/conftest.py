@@ -12,6 +12,8 @@ from ringleader.gitinfo import GIT_LOCATION_ENV, clean_git_env
 from ringleader.portability import claude
 from ringleader.tui.snapshot import normalize_text
 
+from tui_helpers import press_keys_quickly
+
 SKILLS_ROOT = Path(__file__).resolve().parent.parent / "skills"
 GOLDENS_ROOT = Path(__file__).resolve().parent / "goldens"
 
@@ -61,6 +63,11 @@ def golden_checker(
 @pytest.fixture
 def golden(request: pytest.FixtureRequest) -> Callable[..., None]:
     return golden_checker(request)
+
+
+@pytest.fixture
+def quick_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    press_keys_quickly(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

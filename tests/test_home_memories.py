@@ -31,6 +31,8 @@ from memory_helpers import KEY, NOW, OTHER, claude_world, codex_world
 from test_publish_state import _clean_checkout
 from tui_helpers import drawn_text, until
 
+pytestmark = pytest.mark.usefixtures("quick_keys")
+
 
 class DraftModel:
     tool_free_completion = True
@@ -394,6 +396,7 @@ async def test_unsupported_note_hides_removal_actions(native, monkeypatch):
             assert app.screen.check_action(action, ()) is False
         assert "headings" in screen_text(app)
         await pilot.press("d", "h", "e")
+        await until(pilot, lambda: app.idle)
         assert isinstance(app.screen, MemoryDetailScreen)
     assert index.read_text() == "# Memory\n## Keep hashes\n- [topic](note.md)\n"
 
@@ -534,7 +537,7 @@ async def test_delayed_queue_job_cannot_replace_newer_regular_scan(native, monke
         release.set()
         await until(pilot, lambda: app.idle)
         assert app.state.harvests == ()
-        assert "No pending harvests" in screen_text(app)
+        assert "No pending harvests" in await drawn_text(pilot, app)
 
 
 async def test_published_queue_copy_is_quarantined_by_both_inbox_reads(native, tmp_path):
@@ -692,6 +695,7 @@ async def test_read_only_scans_are_ephemeral_and_preserve_selection(native):
         await navigate(app, pilot, "enter", MemoryDetailScreen)
         assert app.screen.query_one(Log).lines[-1] == "last line ✓"
         await pilot.press("d", "h")
+        await until(pilot, lambda: app.idle)
         assert isinstance(app.screen, MemoryDetailScreen)
         await navigate(app, pilot, "escape", MemoriesScreen)
         await navigate(app, pilot, "s", SourceScreen)
@@ -1075,6 +1079,7 @@ async def test_pending_harvest_uses_frozen_draft_then_retries(native):
     async with app.run_test() as pilot:
         await open_note(app, pilot, world)
         await pilot.press("e")
+        await until(pilot, lambda: app.idle)
         assert isinstance(app.screen, MemoryDetailScreen)
         await navigate(app, pilot, "h", ReadDraftModal)
         editor = app.screen.query_one(TextArea)

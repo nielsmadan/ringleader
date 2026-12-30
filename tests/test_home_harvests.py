@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from ringleader import harvests, registry
 from ringleader.devtools.tui_fixture import build_fixture
 from ringleader.home.app import InboxApp
@@ -11,6 +12,8 @@ from ringleader.tui.modals import ConfirmModal
 from ringleader.tui.snapshot import screen_text
 
 from tui_helpers import drawn_text, until
+
+pytestmark = pytest.mark.usefixtures("quick_keys")
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 
