@@ -32,6 +32,8 @@ from textual.widgets import Input, Label, OptionList, Static
 
 from tui_helpers import drawn_text, send_key_burst, until
 
+pytestmark = pytest.mark.usefixtures("quick_keys")
+
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 NOW = NOW_DT.isoformat()
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -202,7 +204,7 @@ async def test_three_opens_the_hosted_picker_and_enter_resumes_during_the_scan(t
             picker = app.screen
             await until(pilot, lambda: picker.query_one("#refresh-spinner").is_on_screen)
             assert picker.query_one("#rows", OptionList).option_count == 2
-            assert "esc back" in screen_text(app)
+            assert "esc back" in await drawn_text(pilot, app)
             await send_key_burst(app, picker.query_one("#filter", Input), *"bravo", "enter")
             await until(pilot, lambda: "resume with which agent?" in screen_text(app))
             await pilot.press("enter")

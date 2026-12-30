@@ -3,6 +3,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from ringleader import decisions, registry
 from ringleader.decisions import KeepOp
 from ringleader.devtools.tui_fixture import build_fixture
@@ -15,6 +16,8 @@ from ringleader.tui.snapshot import screen_text
 from textual.widgets import OptionList
 
 from tui_helpers import drawn_text, until
+
+pytestmark = pytest.mark.usefixtures("quick_keys")
 
 NOW_DT = datetime(2026, 10, 15, 12, tzinfo=UTC)
 
@@ -150,7 +153,7 @@ async def test_a_transcript_changed_after_listing_is_skipped_with_its_reason(tmp
         assert _transcript("young").exists()
         assert not _transcript("oldest").exists()
         assert _ids(app) == ["claude-code:young"]
-        text = screen_text(app)
+        text = await drawn_text(pilot, app)
         assert "deleted 1, skipped 1" in text
         assert "title young: session changed since selection" in text
 
