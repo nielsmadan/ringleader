@@ -999,7 +999,7 @@ async def test_reopened_recovery_screen_shares_the_running_history_read(native, 
         await until(pilot, lambda: app.idle)
         assert observations == ["start", "finish", "start", "finish"]
         assert [row["operationId"] for row in app.screen.listing.rows] == [removed.operation_id]
-        assert "note" in screen_text(app)
+        await until(pilot, lambda: "note" in screen_text(app))
 
 
 async def test_memory_status_update_retains_options(native):
