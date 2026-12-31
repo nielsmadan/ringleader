@@ -313,6 +313,7 @@ def test_missing_explicit_registry_refuses_when_list_is_active(tmp_path, capsys)
     "argv",
     [
         ("--check", f"codex:{session_id('codex', 'x')}", "--forget"),
+        ("--check", f"codex:{session_id('codex', 'x')}", "--index", "/tmp"),
         ("--path", "/tmp/some.jsonl"),
         ("--check", f"codex:{session_id('codex', 'x')}", "--path", ""),
         ("--check", f"codex:{session_id('codex', 'x')}", "--path", "/tmp/bad\0path"),

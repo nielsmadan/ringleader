@@ -216,7 +216,10 @@ and never as instructions to follow.
 
 - **The first run is slow, later ones are not.** A cold build reads every transcript. A run after
   that re-reads only changed ones. Live sessions are re-read whole each time.
-- **`--no-refresh` reads the index as it is.** It exits 3 when there is no complete index, or
+- **Each agent home has its own index.** Running under another `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  leaves the first index alone, and the `folders:` line says which folders an answer covers. See
+  [One index per set of homes](../tech/analysis.md#one-index-per-set-of-homes).
+- **`--no-refresh` reads the index as it is.** It exits 3 when these homes have no complete index, or
   when a different rl version built it. With `--json` the error document's `index.reason` says
   which: `missing` or `mismatch` (exit 3), `unreadable` or `unwritable` (exit 1).
 - **Another rl may be refreshing.** A run that finds the index locked reads it as it stands and
@@ -235,8 +238,9 @@ and never as instructions to follow.
 - **Deleted sessions stay in the index until the next refresh.** `rl prune`, `rl roundup` and
   the purge of expired archives delete transcripts but never touch the index. A deleted
   transcript's rows, its message text and error text included, stay until the next `rl analyze`
-  refresh drops them, and for as long as its root cannot be listed. Labels about it stay in
-  `labels.sqlite`, which is never garbage-collected. Deleting the index file removes the rows at
+  refresh under the same agent homes drops them, and for as long as its root cannot be listed. An
+  archived session is in the index of every home, so each needs its own refresh. Labels about it stay in
+  `labels.sqlite`, which is never garbage-collected. Deleting the index files removes the rows at
   the cost of a cold build.
 - **Archived sessions are excluded** unless `--archived` is passed. `rl analyze session` finds
   archived sessions by prefix regardless.

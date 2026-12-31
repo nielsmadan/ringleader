@@ -218,6 +218,10 @@ rl data exclusions             # what is stored in registry, analysis index, and
 rl data exclusions --forget    # remove it from registry, analysis index, and search index
 ```
 
+An analysis index you keep elsewhere with `rl analyze --index DIR` is reached only when you name it:
+add `--index DIR` to either command. The next `rl analyze --index DIR` also cleans it. The indexes of
+all your agent homes in one directory are cleaned together.
+
 The read-only check asks slimetrail 0.7.0 or newer (`slimetrail forget --check`) whether its search index still holds text of listed sessions without writing anything, and reports `clear`, how many listed sessions it holds, or `not checked` with the reason (for example with an older or missing slimetrail). Run `rl data exclusions --forget` to scrub it.
 
 A later scan does not bring the text back while the exclusion stands. Run `rl data exclusions --forget`

@@ -3,12 +3,14 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shlex
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import Literal
@@ -36,10 +38,15 @@ WAITING_NOTICE = "waiting for another rl process to finish the analysis index…
 FOREIGN_FIRST_TYPES = frozenset({"session_start", "session"})
 
 
+type Listed = Callable[[], exclusions.Exclusions]
+
+
 @dataclass(frozen=True)
 class Discovery:
     refs: tuple[TranscriptRef, ...]
     unavailable: frozenset[Root]
+    roots: Roots
+    listed: Listed
 
 
 @dataclass(frozen=True)
@@ -58,6 +65,7 @@ class IngestStats:
     stale: bool
     writable: bool
     seconds: float
+    folders: store.Folders
 
 
 type Extractor = Callable[[TranscriptRef], TranscriptFacts | None]
@@ -70,7 +78,9 @@ class _Unwritable(Exception):
 
 
 def default_roots() -> Roots:
-    return Roots(default_projects_dir(), default_codex_dir(), paths.archive_root())
+    return Roots(
+        default_projects_dir().absolute(), default_codex_dir().absolute(), paths.archive_root()
+    )
 
 
 def _fingerprint(path: Path) -> str | None:
@@ -86,9 +96,13 @@ def _fingerprint(path: Path) -> str | None:
         return own
 
 
-def _globbed(root: Path, patterns: Iterable[str]) -> list[Path]:
+def _listed() -> exclusions.Exclusions:
+    return exclusions.current()
+
+
+def _globbed(root: Path, patterns: Iterable[str], listed: Listed) -> list[Path]:
     found = (p for pattern in patterns for p in root.glob(pattern) if p.is_file())
-    return prefer_plain(exclusions.current().visible(found))
+    return prefer_plain(listed().visible(found))
 
 
 type Known = Mapping[str, tuple[Agent, str]]
@@ -145,7 +159,7 @@ def _fixed(agent: Agent) -> Callable[[Path], Agent | None]:
     return lambda _path: agent
 
 
-def discover(roots: Roots, known: Known | None = None) -> Discovery:
+def discover(roots: Roots, known: Known | None = None, *, listed: Listed = _listed) -> Discovery:
     seen: Known = known or {}
     located: tuple[tuple[Root, Path], ...] = (
         *((a.root, a.live_dir(roots)) for a in ADAPTERS),
@@ -156,11 +170,13 @@ def discover(roots: Roots, known: Known | None = None) -> Discovery:
         *(
             ref
             for a in ADAPTERS
-            for ref in _refs(_globbed(a.live_dir(roots), a.globs), _fixed(a.agent), a.root, seen)
+            for ref in _refs(
+                _globbed(a.live_dir(roots), a.globs, listed), _fixed(a.agent), a.root, seen
+            )
         ),
-        *_refs(_globbed(roots.archive, ARCHIVE_GLOBS), sniff_agent, "archive", seen),
+        *_refs(_globbed(roots.archive, ARCHIVE_GLOBS, listed), sniff_agent, "archive", seen),
     )
-    return Discovery(refs=refs, unavailable=unavailable)
+    return Discovery(refs=refs, unavailable=unavailable, roots=roots, listed=listed)
 
 
 def extract(ref: TranscriptRef, starts: StartCache | None = None) -> TranscriptFacts | None:
@@ -235,7 +251,9 @@ def _vanished(conn: sqlite3.Connection, discovery: Discovery) -> tuple[list[str]
     stale_failures = sorted(
         path
         for path in store.failed_paths(conn)
-        if path not in current and path not in stored and _missing(path)
+        if path not in current
+        and path not in stored
+        and (_missing(path) or not discovery.roots.hold(path))
     )
     return gone, stale_failures
 
@@ -257,7 +275,7 @@ def refresh(
     conn.execute("BEGIN IMMEDIATE")
     try:
         vanished, stale_failures = _vanished(conn, discovery)
-        excluded = exclusions.current()
+        excluded = discovery.listed()
         excl_paths = excluded_transcripts(conn, excluded) if excluded else ()
         to_drop = list(dict.fromkeys([*vanished, *stale_failures, *excl_paths]))
         dropped_excluded = bool(
@@ -298,6 +316,7 @@ def refresh(
                 f"the analysis index at {_db_path(conn)} could not finish removing excluded"
                 f" sessions ({error}); the next run will finish it",
                 reason="unwritable",
+                path=Path(_db_path(conn)),
             ) from error
         finally:
             conn.execute(f"PRAGMA busy_timeout = {prev_ms}")
@@ -318,6 +337,7 @@ def refresh(
         stale=False,
         writable=True,
         seconds=time.monotonic() - start,
+        folders=discovery.roots.folders(),
     )
 
 
@@ -333,25 +353,18 @@ def _current(stats: IngestStats) -> bool:
     )
 
 
-def _unreadable(path: Path, error: sqlite3.Error) -> store.IndexUnavailable:
-    return store.IndexUnavailable(
-        f"cannot read the analysis index at {path}: {error}; if the file is damaged, delete it",
-        reason="unreadable",
-    )
-
-
-def _snapshot(path: Path) -> IngestStats | None:
+def _snapshot(path: Path, folders: store.Folders) -> IngestStats | None:
     if not path.is_file():
         return None
     try:
         with closing(store.connect(path, read_only=True)) as conn:
             facts_version, derive_version = store.index_versions(conn)
-            if facts_version is None:
+            if facts_version is None or not store.serves(conn, folders):
                 return None
             transcripts, failed = store.counts(conn)
             complete = store.is_complete(conn)
     except sqlite3.Error as error:
-        raise _unreadable(path, error) from error
+        raise store.unreadable(path, error) from error
     return IngestStats(
         path=str(path),
         facts_version=facts_version,
@@ -367,6 +380,7 @@ def _snapshot(path: Path) -> IngestStats | None:
         stale=False,
         writable=True,
         seconds=0.0,
+        folders=folders,
     )
 
 
@@ -374,6 +388,7 @@ def _mismatch(path: Path) -> store.IndexUnavailable:
     return store.IndexUnavailable(
         f"analysis index {path} was built by a different rl version; run without --no-refresh",
         reason="mismatch",
+        path=path,
     )
 
 
@@ -391,41 +406,42 @@ def _wait_for_writer(lock_path: Path, notice: Notice) -> None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _read_without_refresh(path: Path, lock_path: Path, notice: Notice) -> IngestStats:
-    found = _snapshot(path)
-    if found is None or not found.complete:
-        _wait_for_writer(lock_path, notice)
-        found = _snapshot(path)
-    if found is not None and found.complete and not _current(found):
-        _wait_for_writer(lock_path, notice)
-        found = _snapshot(path)
+def _read_without_refresh(index_dir: Path, notice: Notice, folders: store.Folders) -> IngestStats:
+    path = store.index_path_for(index_dir, folders)
+    found = _snapshot(path, folders)
+    if found is None or not _current(found):
+        _wait_for_writer(store.lock_path_for(path), notice)
+        path = store.index_path_for(index_dir, folders)
+        found = _snapshot(path, folders)
     if found is not None and found.complete:
         if _current(found):
             return found
         raise _mismatch(path)
     raise store.IndexUnavailable(
-        f"no complete analysis index at {path}; run without --no-refresh to build it",
+        f"no complete analysis index of {' and '.join(folders.values())}"
+        f" at {path}; run without --no-refresh to build it",
         reason="missing",
+        path=path,
     )
 
 
-def _read_unwritable(path: Path, error: BaseException) -> IngestStats:
+def _read_unwritable(path: Path, error: BaseException, folders: store.Folders) -> IngestStats:
     try:
-        found = _snapshot(path)
+        found = _snapshot(path, folders)
     except store.IndexUnavailable:
         found = None
     if found is not None and _current(found):
         return replace(found, writable=False)
     raise store.IndexUnavailable(
-        f"cannot write the analysis index at {path}: {error}", reason="unwritable"
+        f"cannot write the analysis index at {path}: {error}", reason="unwritable", path=path
     )
 
 
-def _acquire(stack: ExitStack, index_dir: Path, *, wait: bool) -> bool:
+def _acquire(stack: ExitStack, index_path: Path, *, wait: bool) -> bool:
     try:
-        paths.ensure_analysis_dir(index_dir)
+        paths.ensure_analysis_dir(index_path.parent)
         return stack.enter_context(
-            store.index_write_lock(paths.analysis_lock_path(index_dir), wait=wait)
+            store.index_write_lock(store.lock_path_for(index_path), wait=wait)
         )
     except OSError as error:
         raise _Unwritable(error) from error
@@ -434,6 +450,7 @@ def _acquire(stack: ExitStack, index_dir: Path, *, wait: bool) -> bool:
 @dataclass(frozen=True)
 class _Build:
     index_dir: Path
+    path: Path
     rebuild: bool
     roots: Roots
     now_iso: str
@@ -444,13 +461,11 @@ class _Build:
     def __call__(self) -> IngestStats:
         start = time.monotonic()
         try:
-            conn, _ = store.open_index_for_write(self.index_dir, self.now_iso)
+            conn, _ = store.open_index_for_write(self.index_dir, self.now_iso, self.roots.folders())
         except (OSError, sqlite3.OperationalError) as error:
             raise _Unwritable(error) from error
         except sqlite3.DatabaseError as error:
-            raise _unreadable(
-                paths.analysis_index_path(store.FACTS_VERSION, self.index_dir), error
-            ) from error
+            raise store.unreadable(self.path, error) from error
         with closing(conn):
             if self.rebuild:
                 store.reset_fingerprints(conn)
@@ -459,7 +474,11 @@ class _Build:
                 store.rederive(conn, derive, self.now_iso, self.notice)
             stats = refresh(
                 conn,
-                discover(self.roots, store.known_agents(conn)),
+                discover(
+                    self.roots,
+                    store.known_agents(conn),
+                    listed=partial(exclusions_for, self.index_dir),
+                ),
                 now_iso=self.now_iso,
                 notice=self.notice,
                 extractor=self.extractor,
@@ -523,16 +542,53 @@ def _has_scrub_marker(path: Path) -> bool:
 
 
 def _run_under_write_lock(
-    lock_path: Path, notice: Notice | None, action: Callable[[], None]
+    lock_path: Path, notice: Notice | None, action: Callable[[], None], *, wait: bool
 ) -> None:
     with store.index_write_lock(lock_path, wait=False) as acquired:
         if acquired:
             action()
             return
+    if not wait:
+        raise BlockingIOError("another rl process is updating the analysis index")
     if notice is not None:
         notice(WAITING_NOTICE)
     with store.index_write_lock(lock_path, wait=True):
         action()
+
+
+def forget_command(index_dir: Path) -> str:
+    command = "rl data exclusions --forget"
+    if index_dir.resolve() == paths.analysis_dir().resolve():
+        return command
+    return f"{command} --index {shlex.quote(str(index_dir))}"
+
+
+def _folders_in(path: Path) -> store.Folders:
+    try:
+        with closing(store.connect(path, read_only=True)) as conn:
+            return store.recorded_folders(conn) or {}
+    except sqlite3.Error:
+        return {}
+
+
+def exclusions_for(index_dir: Path) -> exclusions.Exclusions:
+    # every index holds the whole archive, so a fork that only one home recorded concerns all
+    listed = exclusions.current()
+    if not listed:
+        return listed
+    recorded = [_folders_in(path) for path in store.index_files_of_any_version(index_dir)]
+    try:
+        return exclusions.current(
+            extra_homes=[
+                Path(folder).parent for folders in recorded for folder in folders.values()
+            ],
+            extra_codex_dirs=[Path(folders["codex"]) for folders in recorded if "codex" in folders],
+        )
+    except exclusions.ExclusionError as error:
+        raise exclusions.ExclusionError(
+            f"{error}. Homes with an analysis index in {index_dir} are checked too; to leave one"
+            " out, delete its index file"
+        ) from error
 
 
 def leave_out_excluded(
@@ -542,6 +598,7 @@ def leave_out_excluded(
     *,
     always_scrub: bool = False,
     notice: Notice | None = None,
+    wait: bool = True,
 ) -> bool:
     if not path.is_file():
         return False
@@ -549,11 +606,20 @@ def leave_out_excluded(
         if always_scrub:
             raise store.IndexUnavailable(
                 f"the analysis index at {path} is empty (0 bytes);"
-                " delete it or run `rl data exclusions --forget` again",
+                f" delete it or run `{forget_command(index_dir)}` again",
                 reason="unwritable",
+                path=path,
             )
         return False
-    active = exclusions.current() if excluded is None else excluded
+    if excluded is None:
+        try:
+            active = exclusions_for(index_dir)
+        except exclusions.ExclusionError:
+            # what is listed can go even while the forks cannot be told
+            leave_out_excluded(index_dir, path, exclusions.current(), notice=notice, wait=wait)
+            raise
+    else:
+        active = excluded
     if not always_scrub:
         try:
             with closing(store.connect(path, read_only=True)) as conn:
@@ -561,24 +627,54 @@ def leave_out_excluded(
                 if not has_rows and not store.scrub_pending(conn):
                     return False
         except sqlite3.Error as error:
-            raise _unreadable(path, error) from error
+            raise store.unreadable(path, error) from error
+        if notice is not None:
+            notice(f"removing excluded sessions from the analysis index at {path}…")
     try:
         _run_under_write_lock(
-            paths.analysis_lock_path(index_dir),
+            store.lock_path_for(path),
             notice,
             lambda: drop_excluded(path, active, always_scrub=always_scrub),
+            wait=wait,
         )
     except (OSError, sqlite3.Error) as error:
-        if not always_scrub and _has_scrub_marker(path):
+        busy = isinstance(error, BlockingIOError)
+        if busy or (not always_scrub and _has_scrub_marker(path)):
             hint = "the next run will finish it"
         else:
-            hint = "run `rl data exclusions --forget` again"
+            hint = f"run `{forget_command(index_dir)}`{' again' if always_scrub else ''}"
         raise store.IndexUnavailable(
             f"the analysis index at {path} could not finish removing excluded sessions"
             f" ({error}); {hint}",
             reason="unwritable",
+            path=path,
         ) from error
     return True
+
+
+def _leave_out_everywhere(index_dir: Path, folders: store.Folders, notice: Notice) -> Path:
+    """Clean the other homes' indexes first, so that no trouble with this run's own stops it."""
+    try:
+        own = store.index_path_for(index_dir, folders)
+        unusable = None
+    except store.IndexUnavailable as error:
+        own, unusable = error.path, error
+    unclear: exclusions.ExclusionError | None = None
+    for path in store.index_files(index_dir):
+        if path == own:
+            continue
+        try:
+            leave_out_excluded(index_dir, path, notice=notice, wait=False)
+        except store.IndexUnavailable as error:
+            notice(f"rl analyze: {error}")
+        except exclusions.ExclusionError as error:
+            unclear = error
+    if unusable is not None:
+        raise unusable
+    leave_out_excluded(index_dir, own, notice=notice)
+    if unclear is not None:
+        raise unclear
+    return own
 
 
 def prepare_index(  # noqa: PLR0913 -- injection points the suite drives
@@ -592,21 +688,29 @@ def prepare_index(  # noqa: PLR0913 -- injection points the suite drives
     extractor: Extractor | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> IngestStats:
-    path = paths.analysis_index_path(store.FACTS_VERSION, index_dir)
-    leave_out_excluded(index_dir, path, notice=notice)
+    folders = roots.folders()
+    path = _leave_out_everywhere(index_dir, folders, notice)
     if not refresh:
-        return _read_without_refresh(path, paths.analysis_lock_path(index_dir), notice)
-    build = _Build(index_dir, rebuild, roots, now.isoformat(), notice, extractor, progress)
-    try:
-        with ExitStack() as stack:
-            if _acquire(stack, index_dir, wait=False):
-                return build()
-        found = _snapshot(path)
+        return _read_without_refresh(index_dir, notice, folders)
+    wait = False
+    while True:
+        build = _Build(
+            index_dir, path, rebuild, roots, now.isoformat(), notice, extractor, progress
+        )
+        try:
+            with ExitStack() as stack:
+                acquired = _acquire(stack, path, wait=wait)
+                # another home may have taken the first index before this run held its lock
+                chosen = store.index_path_for(index_dir, folders)
+                if acquired and chosen == path:
+                    return build()
+        except _Unwritable as error:
+            return _read_unwritable(path, error.__cause__ or error, folders)
+        if chosen != path:
+            path, wait = chosen, False
+            continue
+        found = _snapshot(path, folders)
         if found is not None and _current(found) and not rebuild:
             return replace(found, stale=True)
         notice(WAITING_NOTICE)
-        with ExitStack() as stack:
-            _acquire(stack, index_dir, wait=True)
-            return build()
-    except _Unwritable as error:
-        return _read_unwritable(path, error.__cause__ or error)
+        wait = True

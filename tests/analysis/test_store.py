@@ -10,6 +10,7 @@ from ringleader.analysis.claude import extract_claude
 from ringleader.analysis.facts import TranscriptRef
 
 from .factories import (
+    FOLDERS,
     SID,
     calls,
     compaction,
@@ -47,7 +48,7 @@ def _rich():
 
 @pytest.fixture
 def conn(tmp_path):
-    opened, cold = store.open_index_for_write(tmp_path / "idx", NOW_ISO)
+    opened, cold = store.open_index_for_write(tmp_path / "idx", NOW_ISO, FOLDERS)
     assert cold is True
     with closing(opened):
         yield opened

@@ -13,12 +13,14 @@ a findings report. It states what went wrong. It does not recommend fixes; that 
 ## Flow
 
 1. **Probe the index.** Run `rl analyze --json --no-refresh`. If it exits 3, read
-   `index.reason`: `missing` means the analysis index has never been built, `mismatch` that a
+   `index.reason`: `missing` means no analysis index has been built for these agent homes, `mismatch` that a
    different rl version built it. Do not build it here: the first run reads every transcript
    and can outlast your tool timeout. Tell the user in one line, then stop: "the analysis index
    isn't built yet — run `rl analyze` in your terminal (first run reads every transcript,
    minutes), then ask again" (for `mismatch`, say it needs rebuilding rather than that it isn't
-   built). If it exits 1 with `index.reason` `unreadable` or `unwritable`, pass the `error` text
+   built).
+   If `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set here, tell them to set the same there: each agent
+   home has its own index. If it exits 1 with `index.reason` `unreadable` or `unwritable`, pass the `error` text
    on to the user and stop.
 2. **Run the window.** Otherwise run `rl analyze --json`. The default window is 7 days;
    widen it with `--days N` or `--all` only if the user asks. If `index.stale` is true,

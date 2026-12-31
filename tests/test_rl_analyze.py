@@ -166,10 +166,14 @@ NO_DATA = (
 )
 
 
-def test_an_unknown_session_is_a_clean_miss_on_stderr(corpus, index_dir, capsys):
+def test_an_unknown_session_is_a_clean_miss_on_stderr(corpus, tmp_path, index_dir, capsys):
     code, out, err = run(["session", "ffff"], index_dir, corpus, capsys)
     assert (code, out) == (1, "")
-    assert err.strip() == NO_DATA
+    miss, folders = err.splitlines()
+    assert miss == NO_DATA
+    assert folders == (
+        f"folders: claude {tmp_path / '_claude'}, codex {tmp_path / '_codex' / 'sessions'}"
+    )
 
 
 def test_no_refresh_without_an_index_exits_three(corpus, index_dir, capsys):
@@ -177,7 +181,17 @@ def test_no_refresh_without_an_index_exits_three(corpus, index_dir, capsys):
     doc = json.loads(out)
     assert code == store.EXIT_NO_INDEX
     assert doc["index"]["reason"] == "missing"
+    assert doc["index"]["folders"] == ingest.default_roots().folders()
     assert doc["error"] in err
+
+
+def test_a_damaged_index_gives_a_json_error_with_its_path(corpus, index_dir, capsys):
+    index_dir.mkdir()
+    damaged = index_dir / f"index-v{store.FACTS_VERSION}.sqlite"
+    damaged.write_bytes(b"not a database" * 100)
+    code, out, _err = run(["--json"], index_dir, corpus, capsys)
+    index = json.loads(out)["index"]
+    assert (code, index["reason"], index["path"]) == (1, "unreadable", str(damaged))
 
 
 def test_no_refresh_without_an_index_prints_the_message_in_text_mode(corpus, index_dir, capsys):

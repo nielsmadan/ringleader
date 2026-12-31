@@ -67,6 +67,31 @@ too, through a private copy (see [the benchmark](#optional-extras-and-the-benchm
 `analysis/index-v{FACTS_VERSION}.sqlite` under the state dir, or under `--index DIR`. The filename
 carries the facts version, so a newer `rl` and an older one never write the same file.
 
+### One index per set of homes
+
+The Claude projects folder and the Codex sessions folder follow `CLAUDE_CONFIG_DIR` and
+`CODEX_HOME`. Each pair of folders has its own index file, so a run under another home neither drops
+what the first one holds nor answers from it, and the readers need no home filter.
+
+- The first pair to run uses `index-v{N}.sqlite`. Every other pair gets `index-v{N}-<hash>.sqlite`
+  beside it, with its own `.lock`, so homes do not wait for each other. `labels.sqlite` is shared.
+  `store.index_path_for()` chooses; a run chooses again once it holds the lock.
+- `meta.folders` records the pair. An index without it, built by 0.12.0 or earlier, belongs to the
+  run whose folders hold all its live rows; the next refresh records them. If it has only archived
+  rows, or none, it fits every home: until a refresh records one, `--no-refresh` reads it under any
+  home, and the first to refresh keeps it.
+- Rows that contradict the record void it. That happens when an `rl` without the record refills the
+  file under another home. If that leaves it with no live rows, nothing contradicts the record, and
+  `--no-refresh` reads it as empty until the next refresh.
+- `index.folders` in the JSON and the `folders:` line in text name the two folders.
+- Folders are compared as absolute paths without following links. A relative path or a trailing slash finds
+  the same index; a symlink, a `..` or a different letter case counts as another home. An
+  index that 0.12.0 or earlier built from a relative home holds relative paths and is built anew.
+- The archive belongs to no home and does not record where a session came from, so every index holds
+  all of it, as `rl usage --archived` counts all of it. Archived files, and Codex sessions shared by
+  two Claude homes, are therefore indexed once per pair.
+- The index of a home that is no longer used stays until its file is deleted or `FACTS_VERSION` moves.
+
 ### Tables
 
 Facts, rebuilt only by re-extracting a transcript:
@@ -80,7 +105,7 @@ Facts, rebuilt only by re-extracting a transcript:
 - `user_messages`, `compactions`, `rewinds`.
 - `failures`: transcripts that could not be extracted, with the fingerprint and `facts_version`
   they failed at.
-- `meta`: `facts_version`, `derive_version`, `created_at`, `complete_at`, and transient `scrub_pending` (set while an excluded-session `VACUUM` and WAL truncation are unfinished; holds no session text, title or ID).
+- `meta`: `facts_version`, `derive_version`, `created_at`, `complete_at`, `folders` (the homes it covers), and transient `scrub_pending` (set while an excluded-session `VACUUM` and WAL truncation are unfinished; holds no session text, title or ID).
 
 Derived, rebuilt from the facts alone:
 
@@ -164,7 +189,8 @@ output is still produced.
 
 ## Locking, WAL and unavailable states
 
-- Writers take `index.lock` with `flock`, non-blocking first. A writer that finds it held and
+- Writers take the lock of their index file (`index.lock`, or `index-v11-<hash>.lock` for a further
+  set of homes) with `flock`, non-blocking first. A writer that finds it held and
   an index that is complete and current returns that index with `stale` set, without waiting,
   and says on stderr that results may be partially refreshed: a warm refresh commits every 200
   transcripts, so a concurrent reader can see a mix of the old and the new build. Otherwise it prints a waiting notice and blocks. `--rebuild` always
@@ -190,16 +216,26 @@ output is still produced.
   build and nothing else.
 - `--index DIR` moves the index, the lock and `labels.sqlite` together. Saved reports and the
   Codex start cache stay under the state dir (see below).
+- Every `rl analyze` run checks all index files of its version for excluded sessions, those of other
+  homes too, and before its own. What the list covers is worked out with the fork records and rollouts of
+  all homes that have an index in the folder (`ingest.exclusions_for`), since each index holds the
+  whole archive; a refresh uses the same set. If one of those fork records cannot be read, listed
+  sessions are still removed, then the run stops. `rl usage` asks only the homes in use and those added
+  with `rl config usage-home`, so an archived fork that another home recorded still counts there. A
+  released index without a record names no homes until its own home refreshes. A file with none is only read,
+  at about 0.4 s per 12,000 transcripts. For another home's file the run does not wait for a lock, and
+  a failure is a notice. For its own file it waits, and a failure is an error. `VACUUM` takes about a
+  minute per GB on a busy machine, so a notice comes first.
 - Removing excluded transcripts (`ingest.drop_excluded`, `ingest.leave_out_excluded`, and
   `ingest.refresh` when dropping newly excluded rows as vanished) sets `meta.scrub_pending` in the
   same transaction as the row deletions, then runs `VACUUM` and checks the result row of
   `PRAGMA wal_checkpoint(TRUNCATE)` (`busy == 0` and `log <= 0`) before clearing the marker.
-  Waiting on our own `index.lock` serializes concurrent `rl` runs with `WAITING_NOTICE` so
-  parallel runs succeed; only a reader or lock outside `index.lock` fails promptly via the short
+  Waiting on the index's own lock serializes concurrent `rl` runs with `WAITING_NOTICE` so
+  parallel runs succeed; only a reader or lock outside it fails promptly via the short
   scrub busy timeout (`SCRUB_BUSY_TIMEOUT_SECONDS`). When a marker is set on the current index,
   the next command that opens it (refresh, `--no-refresh`, or `rl data exclusions --forget`)
   finishes the scrub even if the exclusion list is now empty. `rl data exclusions --forget` always
-  works through every `index-v*.sqlite` file (even if one is corrupt, unreadable, foreign, empty
+  works through every `index-v*.sqlite` file in the state dir and in each `--index DIR` it is given (even if one is corrupt, unreadable, foreign, empty
   or busy) and removes orphan `-wal`/`-shm` sidecars under the write lock, reports removed and
   not-removed counts plus per-file status in both text and `--json`, tells the user to run
   `rl data exclusions --forget` again for any failed file, and exits 1 if any file did not finish.

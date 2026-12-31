@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
 
 from .. import contract_io, exclusions, search, slimetrail, stored_text
+from ..analysis.store import INDEX_FILE
 from . import default_registry
 
 
 def _run_check(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if args.forget:
         ap.error("--check cannot be combined with --forget")
+    if args.index:
+        ap.error("--check cannot be combined with --index")
     if args.path is not None and (not args.path or "\0" in args.path):
         ap.error("--path must be a non-empty path without NUL bytes")
     try:
@@ -115,6 +120,7 @@ def _print_exclusions_report(
     doc: dict[str, Any],
     *,
     forget: bool,
+    index_flags: str = "",
     search_index: slimetrail.SearchIndexCheck | None = None,
 ) -> None:
     remaining = doc.get("remainingIndexTranscripts", 0)
@@ -132,12 +138,24 @@ def _print_exclusions_report(
         if not forget and search_index is not None:
             print(_format_search_index_line(search_index))
             if doc["registryText"] or doc["indexTranscripts"]:
-                print("run `rl data exclusions --forget` to remove it")
+                print(f"run `rl data exclusions --forget{index_flags}` to remove it")
     if forget:
         _print_forget_details(doc)
     else:
         for item in doc.get("failedIndexes", []):
             print(f"unreadable analysis index: {item['path']}: {item['error']}", file=sys.stderr)
+
+
+def _not_an_index_dir(given: str) -> str | None:
+    if not given:
+        return "must name a directory"
+    try:
+        names = os.listdir(given)
+    except OSError as error:
+        return error.strerror or str(error)
+    if not any(INDEX_FILE.match(name) for name in names):
+        return "holds no analysis index"
+    return None
 
 
 def cmd_exclusions(argv: list[str]) -> int:
@@ -149,7 +167,14 @@ def cmd_exclusions(argv: list[str]) -> int:
     ap.add_argument(
         "--forget",
         action="store_true",
-        help="remove their stored titles, prompts and summaries, and scrub them from the analysis and search indexes",
+        help="remove their stored titles, prompts and summaries, and scrub them from the analysis and search indexes; an analysis index kept elsewhere needs --index",
+    )
+    ap.add_argument(
+        "--index",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="also look in this directory, as given to `rl analyze --index` (repeatable)",
     )
     ap.add_argument(
         "--check",
@@ -170,11 +195,16 @@ def cmd_exclusions(argv: list[str]) -> int:
     if args.path is not None:
         ap.error("--path requires --check")
 
+    kept = [Path(index_dir) for index_dir in args.index]
+    for given in args.index:
+        if problem := _not_an_index_dir(given):
+            ap.error(f"--index {given!r}: {problem}")
+
     registry_path = args.registry if args.registry is not None else str(default_registry())
 
     def work() -> tuple[dict[str, Any], slimetrail.SearchIndexCheck | None]:
         path, excluded = exclusions.configured_file(), exclusions.current()
-        stored = (stored_text.forget if args.forget else stored_text.find)(registry_path)
+        stored = (stored_text.forget if args.forget else stored_text.find)(registry_path, kept)
         doc: dict[str, Any] = {
             "version": 1,
             "kind": "session_exclusions",
@@ -222,5 +252,10 @@ def cmd_exclusions(argv: list[str]) -> int:
             file=sys.stderr,
         )
     doc, search_index = work()
-    _print_exclusions_report(doc, forget=args.forget, search_index=search_index)
+    _print_exclusions_report(
+        doc,
+        forget=args.forget,
+        index_flags="".join(f" --index {shlex.quote(given)}" for given in args.index),
+        search_index=search_index,
+    )
     return 1 if doc.get("failedIndexes") else 0

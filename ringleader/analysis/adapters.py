@@ -38,6 +38,13 @@ class Roots:
     codex: Path
     archive: Path
 
+    def hold(self, path: str) -> bool:
+        folders = (*map(Path, self.folders().values()), self.archive)
+        return any(Path(path).is_relative_to(folder) for folder in folders)
+
+    def folders(self) -> dict[Root, str]:
+        return {a.root: str(a.live_dir(self)) for a in ADAPTERS}
+
 
 type Extract = Callable[[TranscriptRef, StartCache | None], TranscriptFacts]
 

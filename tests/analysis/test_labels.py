@@ -10,7 +10,7 @@ from ringleader import enrichment
 from ringleader.analysis import issues, labels, render, rollups, store
 from ringleader.models.base import ModelError
 
-from .factories import bash, fail, message
+from .factories import FOLDERS, bash, fail, index_stats, message
 from .test_rollups import A, B, put, scope, specs
 
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
@@ -19,7 +19,7 @@ LABEL = {"category": "loop", "friction": "wrong_approach", "cause": "re-ran make
 
 @pytest.fixture
 def index(tmp_path):
-    opened, _cold = store.open_index_for_write(tmp_path / "idx", NOW.isoformat())
+    opened, _cold = store.open_index_for_write(tmp_path / "idx", NOW.isoformat(), FOLDERS)
     with closing(opened):
         yield opened
 
@@ -129,7 +129,7 @@ def test_a_planned_episode_is_labelled_and_joined_into_the_session(index, store_
     outcome = run(FakeModel(label_everything), planned, store_)
     assert (outcome.episodes, outcome.failed, outcome.tripped) == (1, 0, None)
     detail = render.session_detail_json(
-        rollups.session_detail(index, "claude-code", A, {}, NOW, None, store_)
+        rollups.session_detail(index, "claude-code", A, {}, NOW, None, store_), index=index_stats()
     )
     assert detail["episodes"][0]["label"] == {**LABEL, "model": "haiku"}
     assert plan(index, store_).calls == 0
@@ -254,7 +254,7 @@ def test_human_messages_without_a_rule_kind_are_planned_for_episode_sessions(ind
     outcome = run(FakeModel(label_everything), planned, store_)
     assert outcome.messages == 1
     detail = render.session_detail_json(
-        rollups.session_detail(index, "claude-code", A, {}, NOW, None, store_)
+        rollups.session_detail(index, "claude-code", A, {}, NOW, None, store_), index=index_stats()
     )
     assert detail["user_messages"]["counts"] == {"correction": 1}
     assert [m["kind"] for m in detail["user_messages"]["notable"]] == ["correction", "interrupt"]

@@ -6,7 +6,7 @@ import pytest
 from ringleader.analysis import ingest, render, rollups, store
 from ringleader.analysis.rollups import Scope
 
-from .factories import claude_records, write_jsonl
+from .factories import claude_records, index_stats, write_jsonl
 
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 SID = "aaaaaaaa-2222-3333-4444-555555555555"
@@ -90,6 +90,7 @@ def test_corpus_json_keys_are_the_documented_set(built):
         "stale",
         "writable",
         "seconds",
+        "folders",
     }
 
 
@@ -139,7 +140,8 @@ def test_worst_session_json_has_the_documented_keys(built):
 
 def test_session_detail_has_the_documented_top_level_keys(built):
     detail = render.session_detail_json(
-        rollups.session_detail(built[1], "claude-code", SID, {}, NOW, None, None)
+        rollups.session_detail(built[1], "claude-code", SID, {}, NOW, None, None),
+        index=index_stats(),
     )
     assert set(detail) == {
         "schema",
@@ -165,6 +167,7 @@ def test_session_detail_has_the_documented_top_level_keys(built):
         "episodes",
         "user_messages",
         "issues",
+        "index",
     }
     assert set(detail["context"]) == {"window", "series", "threads", "compactions"}
 
@@ -178,12 +181,13 @@ def test_corpus_text_names_the_totals_and_the_worst_session(built):
 
 def test_session_text_prints_the_health_episode_and_evidence_lines(built):
     detail = render.session_detail_json(
-        rollups.session_detail(built[1], "claude-code", SID, {}, NOW, None, None)
+        rollups.session_detail(built[1], "claude-code", SID, {}, NOW, None, None),
+        index=index_stats(),
     )
     [episode] = detail["episodes"]
     lines = render.session_text(detail).splitlines()
     assert lines[0] == f"session claude-code:{SID}"
-    assert lines[3:5] == [
+    assert lines[4:6] == [
         "  health 65/100  583.3 points per 100 calls",
         "    -15  tool_error_rate x6",
     ]
@@ -210,11 +214,20 @@ def test_corpus_text_prints_the_worst_session_line_and_caps_a_long_rollup(built)
     assert lines[tool + 2 + render.ROW_LIMIT] == "    ... 2 more"
 
 
+INDEX = {"folders": {"claude": "/h/projects", "codex": "/c/sessions"}}
+
+
 def test_issues_text_lists_each_issue_by_name():
-    doc = {"issues": [{"name": "Flaky make", "sessions": 3, "occurrences": 7, "signatures": ["s"]}]}
+    doc = {
+        "index": INDEX,
+        "issues": [{"name": "Flaky make", "sessions": 3, "occurrences": 7, "signatures": ["s"]}],
+    }
     assert "3 sessions" in render.issues_text(doc)
     assert "Flaky make" in render.issues_text(doc)
-    assert render.issues_text({"issues": []}) == "no recurring issues"
+    assert render.issues_text({"index": INDEX, "issues": []}).splitlines() == [
+        "no recurring issues",
+        "folders: claude /h/projects, codex /c/sessions",
+    ]
 
 
 def test_issues_and_embed_are_always_present(built):
@@ -225,19 +238,22 @@ def test_issues_and_embed_are_always_present(built):
 
 def test_issues_text_prints_the_embed_reason():
     doc = {
+        "index": INDEX,
         "issues": [{"name": None, "sessions": 2, "occurrences": 3, "signatures": ["sig"]}],
         "embed": {"used": False, "reason": "extra not installed"},
     }
     assert render.issues_text(doc).splitlines() == [
         "recurring issues",
         "     2 sessions      3 occurrences  sig",
+        "folders: claude /h/projects, codex /c/sessions",
         "exact signatures only: extra not installed",
     ]
 
 
 def test_session_text_strips_terminal_control_sequences(built):
     detail = render.session_detail_json(
-        rollups.session_detail(built[1], "claude-code", SID, {}, NOW, None, None)
+        rollups.session_detail(built[1], "claude-code", SID, {}, NOW, None, None),
+        index=index_stats(),
     )
     hostile = "\x1b]52;c;cGFzdGU=\x07ls\x9b2J"
     detail["folder"] = hostile

@@ -131,7 +131,7 @@ Native memory curation (see the bundled `ringleader-memory-triage` workflow):
 
 Data subcommands (`rl data <sub>`): `rl data export ID [--out PATH]`, `rl data tokens
 [--days N] [--archived] [--json]`, `rl data migrate [old_dir]`, `rl data exclusions
-[--forget] [--json]`. The last shows the user's list of sessions no command may open
+[--forget] [--index DIR] [--json]`. The last shows the user's list of sessions no command may open
 (`session.exclude_file`), and with `--forget` removes the text stored about them. If a command
 says that a session is excluded, leave that session alone and do not look for another way to it.
 
@@ -189,7 +189,7 @@ from a local index. Used by the `analyze` and `recommend` skills:
 - `rl analyze [selector] [--project X] [--source X] [--days N | --since D [--until D] | --all] [--archived] [--by DIM] [--worst N] [--issues N] [--label recent|all|none] [--yes] [--no-refresh] [--json]`
   — corpus rollup: worst sessions, top recurring issues, token and cache numbers. The first
   run builds the index by reading every transcript, which takes minutes. `--no-refresh`
-  reads the index as it is and exits 3 when none exists yet or a different rl version built
+  reads the index as it is and exits 3 when none exists yet for the agent homes in use or a different rl version built
   it; the `--json` error document's `index.reason` is `missing` or `mismatch` then, and
   `unreadable` or `unwritable` for the exit-1 cases. `index.stale` in the JSON means another process held the lock and the numbers may be
   partially refreshed. A mistyped subcommand or a selector that matches no project exits 2
