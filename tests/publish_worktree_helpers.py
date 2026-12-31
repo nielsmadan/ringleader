@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -38,12 +38,84 @@ def fingerprint(checkout: Path) -> dict[str, tuple[bytes, int]]:
     return {str(p): (p.read_bytes(), p.stat().st_mtime_ns) for p in (*files, *own)}
 
 
+def _contents(root: Path) -> dict[Path, bytes]:
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@dataclass(frozen=True)
+class Start:
+    root: Path
+    files: dict[Path, bytes]
+    harvest: Path
+    publication: dict[str, Any]
+
+    def copy_to(
+        self, root: Path, present: dict[Path, bytes]
+    ) -> tuple[harvests.Harvest, dict[str, Any]]:
+        """Adds what the start has beyond the files already `present` in `root`."""
+        assert present.keys() <= self.files.keys()
+        old, new = os.fsencode(self.root), os.fsencode(root)
+        for folder in (path for path in self.root.rglob("*") if path.is_dir()):
+            (root / folder.relative_to(self.root)).mkdir(exist_ok=True)
+        for path, data in self.files.items():
+            if data != present.get(path):
+                shutil.copy2(self.root / path, root / path)
+                if old in data:
+                    (root / path).write_bytes(data.replace(old, new))
+        # macOS also spells /private/var as /var
+        other_spelling = old.removeprefix(b"/private")
+        left = [str(path) for path, data in _contents(root).items() if other_spelling in data]
+        assert left == [], "a copied file still names the folder it was copied from"
+        publication = json.dumps(self.publication).replace(str(self.root), str(root))
+        return harvests.load_harvest_path(root / self.harvest), json.loads(publication)
+
+
+@dataclass
+class Template:
+    """The repository every test copies, and the states most tests begin from: each made with the
+    real commands once."""
+
+    folder: Path
+    repository: dict[Path, bytes]
+    starts: dict[str, Start] = field(default_factory=dict)
+
+    @classmethod
+    def build(cls, folder: Path) -> Template:
+        return cls(folder, _contents(build_repository(folder / "main")))
+
+    def get(self, name: str, capsys: pytest.CaptureFixture[str]) -> Start:
+        if name not in self.starts:
+            root = self.folder / name
+            shutil.rmtree(root, ignore_errors=True)  # left by a build that failed
+            root.mkdir()
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setenv("XDG_DATA_HOME", str(root / "_data"))
+                world = build_world(root, self, capsys)
+                if name == "begun":
+                    item, publication = write_harvest(), world.begin()["publication"]
+                else:
+                    item, publication = world.copy_begun()
+                    world.edit()
+                    publication = world.commit(publication["receiptId"])["publication"]
+            harvest = item.path.relative_to(root)
+            self.starts[name] = Start(root, _contents(root), harvest, publication)
+        return self.starts[name]
+
+    def check_unchanged(self) -> None:
+        saved = {self.folder / "main": self.repository}
+        saved |= {start.root: start.files for start in self.starts.values()}
+        for root, files in saved.items():
+            assert _contents(root) == files, "a test changed the state others copy"
+
+
 @dataclass
 class World:
     root: Path
     main: Path
     registry: Path
     capsys: pytest.CaptureFixture[str]
+    template: Template
+    untouched: dict[Path, bytes]
 
     @property
     def tree(self) -> Path:
@@ -92,6 +164,18 @@ class World:
         self.edit()
         return self.commit(receipt_id)["publication"]
 
+    def _copy(self, name: str) -> tuple[harvests.Harvest, dict[str, Any]]:
+        assert _contents(self.root) == self.untouched, "copy a start before changing the world"
+        return self.template.get(name, self.capsys).copy_to(self.root, self.untouched)
+
+    def copy_begun(self) -> tuple[harvests.Harvest, dict[str, Any]]:
+        """The state after `write_harvest()` and `begin()`; call it first in a test."""
+        return self._copy("begun")
+
+    def copy_published(self) -> tuple[harvests.Harvest, dict[str, Any]]:
+        """The state after `write_harvest()` and `published()`; call it first in a test."""
+        return self._copy("published")
+
     def merge(self, branch: str) -> None:
         git(self.main, "merge", "-q", "--no-ff", "-m", "merge docs", branch)
 
@@ -134,7 +218,8 @@ def squash(world: World, branch: str, *, extra: str = "") -> str:
 
 def build_repository(main: Path) -> Path:
     main.mkdir()
-    git(main, "init", "-q", "--initial-branch=main")
+    git(main, "init", "-q", "--initial-branch=main", "--template=")
+    (main / ".git" / "info").mkdir()
     git(main, "config", "maintenance.auto", "false")
     git(main, "config", "gc.auto", "0")
     git(main, "config", "user.email", "test@example.com")
@@ -146,10 +231,10 @@ def build_repository(main: Path) -> Path:
     return main
 
 
-def build_world(tmp_path: Path, template: Path, capsys: pytest.CaptureFixture[str]) -> World:
+def build_world(tmp_path: Path, template: Template, capsys: pytest.CaptureFixture[str]) -> World:
     main = tmp_path / "main"
-    shutil.copytree(template, main)
+    shutil.copytree(template.folder / "main", main)
     (tmp_path / "private").mkdir()
     registry_path = tmp_path / "registry.json"
     registry.save_registry(registry_path, registry.empty_registry())
-    return World(tmp_path, main, registry_path, capsys)
+    return World(tmp_path, main, registry_path, capsys, template, _contents(tmp_path))
