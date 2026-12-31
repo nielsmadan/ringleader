@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +15,8 @@ from publish_worktree_helpers import (
     GIT_ENV,
     GITHUB_TOKEN,
     REMOTE,
+    Template,
     World,
-    build_repository,
     build_world,
     fingerprint,
     git,
@@ -26,14 +26,16 @@ from publish_worktree_helpers import (
 
 
 @pytest.fixture(scope="module")
-def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return build_repository(tmp_path_factory.mktemp("template") / "main")
+def template(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Template]:
+    made = Template.build(tmp_path_factory.mktemp("template"))
+    yield made
+    made.check_unchanged()
 
 
 @pytest.fixture
 def world(
     tmp_path: Path,
-    template: Path,
+    template: Template,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> World:
@@ -364,8 +366,7 @@ _INSTRUCTIONS = "integrator changed an agent instruction path"
 
 @pytest.mark.parametrize("path", ("docs/a/guide.rst", "README", "SECURITY.txt", "CHANGELOG.md"))
 def test_documents_can_be_committed(world, path):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit("text\n", path)
     assert world.commit(publication["receiptId"])["publication"]["changedPaths"] == [path]
 
@@ -388,8 +389,7 @@ def test_documents_can_be_committed(world, path):
     ),
 )
 def test_only_reported_documentation_is_committed(world, path, reported, message):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit("text\n", path)
     world.report.write_text(f"{reported}\n")
     refused = world.commit(publication["receiptId"])
@@ -405,8 +405,7 @@ def _hook(world: World, body: str, name: str = "pre-commit") -> None:
 
 
 def test_a_hook_that_refuses_leaves_the_publication_retryable(world):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit()
     _hook(world, "exit 1")
     assert world.commit(publication["receiptId"])["code"] == "commit-failed"
@@ -427,8 +426,7 @@ def test_a_hook_that_refuses_leaves_the_publication_retryable(world):
     ),
 )
 def test_a_hook_that_adds_text_is_not_taken_for_the_checked_commit(world, name, body):
-    item = write_harvest()
-    publication = world.begin()["publication"]
+    item, publication = world.copy_begun()
     world.edit()
     _hook(world, body, name)
     assert world.commit(publication["receiptId"])["code"] == "commit-altered"
@@ -579,8 +577,7 @@ def test_a_failed_begin_keeps_a_worktree_that_a_hook_wrote_into(world):
     ),
 )
 def test_text_that_the_checks_cannot_read_is_refused(world, data, code):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit("", "docs/new.md")
     (world.tree / "docs/new.md").write_bytes(data)
     assert world.commit(publication["receiptId"]).get("code") == code
@@ -599,8 +596,7 @@ def test_a_file_behind_a_git_filter_is_refused(world):
 
 
 def test_a_symlink_is_not_a_document(world):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     (world.tree / "docs").mkdir()
     (world.tree / "docs" / "link.md").symlink_to("../README.md")
     world.report.write_text("docs/link.md\n")
@@ -610,8 +606,7 @@ def test_a_symlink_is_not_a_document(world):
 
 @pytest.mark.parametrize("by_git", (False, True))
 def test_a_renamed_document_is_committed(world, by_git):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     (world.tree / "docs").mkdir()
     if by_git:
         git(world.tree, "mv", "README.md", "docs/guide.md")
@@ -663,8 +658,7 @@ def test_agent_instructions_behind_a_link_are_not_documents(world, path):
 
 
 def test_a_refused_new_file_can_be_dropped_for_the_retry(world):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit(f"{GITHUB_TOKEN}\n", "docs/new.md")
     assert world.commit(publication["receiptId"])["code"] == "secret-found"
     (world.tree / "docs" / "new.md").unlink()

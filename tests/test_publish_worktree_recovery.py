@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from publish_worktree_helpers import (
     GIT_ENV,
     REMOTE,
     Killed,
+    Template,
     World,
     build_repository,
     build_world,
@@ -28,14 +29,16 @@ from publish_worktree_helpers import (
 
 
 @pytest.fixture(scope="module")
-def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return build_repository(tmp_path_factory.mktemp("template") / "main")
+def template(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Template]:
+    made = Template.build(tmp_path_factory.mktemp("template"))
+    yield made
+    made.check_unchanged()
 
 
 @pytest.fixture
 def world(
     tmp_path: Path,
-    template: Path,
+    template: Template,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> World:
@@ -62,8 +65,7 @@ def test_a_harvest_is_consumed_when_its_commit_lands_and_not_before(world):
 
 
 def test_a_harvest_in_review_is_not_published_twice(world):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
 
     again = world.ok(
         *("begin", "--create", str(world.root / "again"), "--repo", str(world.main)),
@@ -80,8 +82,7 @@ def test_a_harvest_in_review_is_not_published_twice(world):
 
 
 def test_a_squashed_branch_lands_even_after_worktree_and_branch_are_gone(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     squash(world, publication["branch"])
     git(world.main, "worktree", "remove", str(world.tree))
     git(world.main, "branch", "-qD", publication["branch"])
@@ -95,8 +96,7 @@ def test_a_squashed_branch_lands_even_after_worktree_and_branch_are_gone(world):
 
 
 def test_the_same_documentation_on_the_target_counts_as_landed(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     (world.main / "README.md").write_text("before\nhalf\n")
     git(world.main, "commit", "-qam", "first half")
     (world.main / "README.md").write_text((world.tree / "README.md").read_text())
@@ -109,8 +109,7 @@ def test_the_same_documentation_on_the_target_counts_as_landed(world):
 
 
 def test_a_merge_that_review_changed_needs_the_merged_commit(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     merged = squash(world, publication["branch"], extra="reviewer's words\n")
     unrelated = git(world.main, "rev-parse", "HEAD~1")
@@ -131,8 +130,7 @@ def test_a_merge_that_review_changed_needs_the_merged_commit(world):
 
 
 def test_a_rejected_branch_gives_its_harvest_back(world):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
 
     released = world.ok("release", publication["receiptId"])
 
@@ -145,8 +143,7 @@ def test_a_rejected_branch_gives_its_harvest_back(world):
 
 
 def test_a_landed_publication_cannot_be_released_and_published_again(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     world.merge(publication["branch"])
 
     refused = world.ok("release", publication["receiptId"], "--not-landed")
@@ -208,8 +205,7 @@ def test_a_begin_killed_around_the_worktree_is_released_and_redone(world, monkey
 
 @pytest.mark.parametrize("step", ("_check_tree", "prepare_publish", "run_unattended"))
 def test_a_commit_killed_before_git_commits_can_be_repeated(world, monkeypatch, step):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit()
     restore = _killed_at(monkeypatch, publish_worktree, step)
     with pytest.raises(Killed):
@@ -223,8 +219,7 @@ def test_a_commit_killed_before_git_commits_can_be_repeated(world, monkeypatch, 
 
 @pytest.mark.parametrize("removed", (False, True))
 def test_a_commit_killed_before_it_was_recorded_is_adopted(world, monkeypatch, removed):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit()
     restore = _killed_at(monkeypatch, publish_worktree, "record_commit")
     with pytest.raises(Killed):
@@ -272,8 +267,7 @@ def test_a_settle_killed_at_any_step_consumes_exactly_once(world, monkeypatch, m
 
 
 def test_a_worktree_removed_before_the_commit_gives_the_harvest_back(world):
-    item = write_harvest()
-    publication = world.begin()["publication"]
+    item, publication = world.copy_begun()
     world.edit()
     shutil.rmtree(world.tree)
 
@@ -310,8 +304,7 @@ def _only_released_on_the_callers_word(world: World, receipt_id: str) -> None:
 
 
 def test_a_vanished_repository_does_not_count_as_a_rejection(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     shutil.rmtree(world.main)
     _only_released_on_the_callers_word(world, publication["receiptId"])
 
@@ -327,8 +320,7 @@ def _collect_garbage(world: World) -> None:
 
 
 def test_a_squashed_commit_that_git_deleted_does_not_count_as_a_rejection(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     squash(world, publication["branch"])
     _drop_branch(world, publication["branch"])
     _collect_garbage(world)
@@ -336,8 +328,7 @@ def test_a_squashed_commit_that_git_deleted_does_not_count_as_a_rejection(world)
 
 
 def test_the_merged_commit_can_be_named_after_git_deleted_the_original(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     merged = squash(world, publication["branch"])
     _drop_branch(world, publication["branch"])
     _collect_garbage(world)
@@ -348,8 +339,7 @@ def test_the_merged_commit_can_be_named_after_git_deleted_the_original(world):
 
 @pytest.mark.parametrize("command", ("merge-base", "cherry", "ls-tree"))
 def test_a_failing_git_does_not_count_as_a_rejection(world, monkeypatch, command):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     real = publish_git._run
 
     def broken(checkout: str, *args: str) -> subprocess.CompletedProcess[bytes]:
@@ -361,16 +351,14 @@ def test_a_failing_git_does_not_count_as_a_rejection(world, monkeypatch, command
 
 
 def test_a_shallow_clone_does_not_count_as_a_rejection(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     head = git(world.main, "rev-parse", "main")
     (world.main / ".git" / "shallow").write_text(f"{head}\n")
     _only_released_on_the_callers_word(world, publication["receiptId"])
 
 
 def test_a_renamed_target_can_be_named(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
     git(world.main, "branch", "-m", "main", "trunk")
@@ -440,8 +428,7 @@ def test_changed_harvests_are_still_reported_after_an_interruption(world, monkey
 
 
 def test_a_half_consumed_publication_is_finished_without_its_repository(world, monkeypatch):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     world.merge(publication["branch"])
     restore = _killed_at(monkeypatch, registry, "commit_registry")
     with pytest.raises(Killed):
@@ -471,8 +458,7 @@ def test_a_squash_beside_another_change_does_not_count_as_a_rejection(world):
 
 
 def test_a_merged_commit_cannot_be_named_when_none_was_made(world, monkeypatch):
-    item = write_harvest()
-    publication = world.begin()["publication"]
+    item, publication = world.copy_begun()
     world.edit()
     restore = _killed_at(monkeypatch, publish_worktree, "run_unattended")
     with pytest.raises(Killed):
@@ -487,8 +473,7 @@ def test_a_merged_commit_cannot_be_named_when_none_was_made(world, monkeypatch):
 
 
 def test_the_publications_own_branch_on_any_remote_is_no_target(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     branch = publication["branch"]
     git(world.main, "remote", "add", "my/fork", "https://github.com/me/fork.git")
     for remote in ("origin", "my/fork", "gone/remote"):
@@ -498,8 +483,7 @@ def test_the_publications_own_branch_on_any_remote_is_no_target(world):
 
 
 def test_an_unreadable_harvest_file_is_not_taken_for_a_changed_one(world, monkeypatch):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
     world.merge(publication["branch"])
     real = harvests.load_harvest_path
 
@@ -514,8 +498,7 @@ def test_an_unreadable_harvest_file_is_not_taken_for_a_changed_one(world, monkey
 
 
 def test_a_harvest_edited_during_review_stays_claimed(world):
-    item = write_harvest()
-    world.published()
+    item, _ = world.copy_published()
     item.path.write_text(item.path.read_text() + "\nmore\n")
     again = world.begin("--create", str(world.root / "again"))
     assert (again["status"], [row["code"] for row in again["retained"]]) == ("empty", ["claimed"])
@@ -533,8 +516,7 @@ def test_a_harvest_edited_during_review_stays_claimed(world):
 
 
 def test_a_commit_merged_before_it_was_recorded_is_consumed(world, monkeypatch):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit()
     restore = _killed_at(monkeypatch, publish_worktree, "record_commit")
     with pytest.raises(Killed):
@@ -550,8 +532,7 @@ def test_a_commit_merged_before_it_was_recorded_is_consumed(world, monkeypatch):
 
 
 def test_an_unrecorded_commit_without_its_branch_needs_the_callers_word(world, monkeypatch):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit()
     restore = _killed_at(monkeypatch, publish_worktree, "record_commit")
     with pytest.raises(Killed):
@@ -568,8 +549,7 @@ def test_an_unrecorded_commit_without_its_branch_needs_the_callers_word(world, m
 
 
 def test_an_unchecked_commit_that_landed_is_not_given_back(world):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     world.edit()
     hook = world.main / ".git" / "hooks" / "pre-commit"
     hook.parent.mkdir(exist_ok=True)
@@ -586,8 +566,7 @@ def test_an_unchecked_commit_that_landed_is_not_given_back(world):
 
 
 def test_a_landed_text_that_was_reverted_stays_published(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     world.merge(publication["branch"])
     git(world.main, "revert", "--no-edit", "-m", "1", "HEAD")
     assert world.settle()[0]["status"] == "published"
@@ -657,8 +636,7 @@ def test_no_step_touches_a_session(world, monkeypatch, decision):
 
 
 def test_an_accepted_no_change_consumes_without_a_commit(world):
-    write_harvest()
-    publication = world.begin()["publication"]
+    _, publication = world.copy_begun()
     receipt_id = publication["receiptId"]
     assert cmd_harvests(["prepare", receipt_id, "--outcome", "no-change"]) == 0
     (settled,) = world.settle()
@@ -668,8 +646,7 @@ def test_an_accepted_no_change_consumes_without_a_commit(world):
 
 
 def test_settle_leaves_another_registrys_publications_alone(world):
-    write_harvest()
-    world.published()
+    world.copy_published()
     foreign = world.root / "foreign.json"
     registry.save_registry(foreign, registry.empty_registry())
     assert world.ok("settle", "--registry", str(foreign))["results"] == []
@@ -727,8 +704,7 @@ def _workspace_move(world: World, old: Path, new: Path, *, retarget: bool = Fals
 
 
 def test_workspace_move_updates_receipt_so_settle_finishes_a_merge(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     world.merge(publication["branch"])
     moved = world.root / "main-moved"
 
@@ -743,8 +719,7 @@ def test_workspace_move_updates_receipt_so_settle_finishes_a_merge(world):
 
 
 def test_workspace_move_updates_receipt_for_a_squash_with_merged_as(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     merged = squash(world, publication["branch"], extra="reviewer's edit\n")
     _drop_branch(world, publication["branch"])
@@ -760,8 +735,7 @@ def test_workspace_move_updates_receipt_for_a_squash_with_merged_as(world):
 
 
 def test_plain_mv_settles_a_merge_with_repo_option(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
     moved = world.root / "main-moved"
@@ -778,8 +752,7 @@ def test_plain_mv_settles_a_merge_with_repo_option(world):
 
 
 def test_plain_mv_settles_a_squash_with_repo_and_merged_as_after_gc(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     merged = squash(world, publication["branch"], extra="reviewer's edit\n")
     _drop_branch(world, publication["branch"])
@@ -795,8 +768,7 @@ def test_plain_mv_settles_a_squash_with_repo_and_merged_as_after_gc(world):
 
 
 def test_plain_mv_with_renamed_target_settles_with_repo_and_target(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
     git(world.main, "branch", "-m", "main", "trunk")
@@ -846,8 +818,7 @@ def test_settle_repo_refuses_missing_non_repo_other_repo_and_clone_without_commi
 
 
 def test_old_path_holding_another_repository_is_never_guessed(world):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
     moved = world.root / "main-moved"
@@ -886,8 +857,7 @@ def test_old_path_holding_another_repository_is_never_guessed(world):
 
 
 def test_second_clone_with_commit_settles_only_when_original_is_gone(world):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
     receipt_id = publication["receiptId"]
 
     open_clone = world.root / "clone-open"
@@ -921,8 +891,7 @@ def test_second_clone_with_commit_settles_only_when_original_is_gone(world):
 
 @pytest.mark.parametrize("merged_in_clone", (True, False))
 def test_settle_repo_refuses_another_clone_while_original_is_still_in_place(world, merged_in_clone):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     branch = publication["branch"]
 
@@ -949,8 +918,7 @@ def test_settle_repo_refuses_another_clone_while_original_is_still_in_place(worl
 
 
 def test_settle_repo_allows_linked_worktree_of_same_repository(world):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
 
@@ -1016,8 +984,7 @@ def test_workspace_move_updates_publication_worktree_inside_moved_folder(world):
     ),
 )
 def test_settle_repo_killed_at_any_step_consumes_once(world, monkeypatch, module, name, after):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
     moved = world.root / "main-moved"
@@ -1049,8 +1016,7 @@ def test_settle_repo_killed_at_any_step_consumes_once(world, monkeypatch, module
 def test_workspace_move_killed_between_steps_recovers_and_consumes_once(
     world, monkeypatch, module, name, after
 ):
-    write_harvest()
-    publication = world.published()
+    _, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
     moved = world.root / "main-moved"
@@ -1072,8 +1038,7 @@ def test_workspace_move_killed_between_steps_recovers_and_consumes_once(
 
 
 def test_old_receipt_written_by_installed_version_settles_after_move(world):
-    item = write_harvest()
-    publication = world.published()
+    item, publication = world.copy_published()
     receipt_id = publication["receiptId"]
     world.merge(publication["branch"])
 
