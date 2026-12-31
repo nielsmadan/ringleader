@@ -56,6 +56,8 @@ _INFORMATIONAL = frozenset(
         "sessions_excluded",
     }
 )
+# from forget, index_clearing would mean the text is not gone yet
+_SEARCH_INFORMATIONAL = _INFORMATIONAL | {"index_clearing"}
 _COMPACT = frozenset({"search_coverage", "coverage_excluded"})
 _SESSIONS_EXCLUDED_MESSAGE = "sessions on the exclusion list were left out"
 _EXCLUSIONS_BUSY = (
@@ -162,7 +164,7 @@ class SearchOutcome:
 
     @property
     def problems(self) -> tuple[Diagnostic, ...]:
-        return tuple(d for d in self.diagnostics if d.code not in _INFORMATIONAL)
+        return tuple(d for d in self.diagnostics if d.code not in _SEARCH_INFORMATIONAL)
 
     @property
     def compact(self) -> bool:

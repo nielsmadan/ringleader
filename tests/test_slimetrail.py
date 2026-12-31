@@ -184,6 +184,12 @@ def test_a_partial_result_keeps_its_hits_and_separates_problems_from_notes():
     assert outcome.compact is True
 
 
+def test_a_search_answered_while_the_index_is_being_cleared_is_complete():
+    stdout = _envelope([_raw_hit()], diagnostics=[_diag("index_clearing")])
+    outcome = slimetrail.parse_search(RunResult(0, stdout), limit=50)
+    assert (len(outcome.hits), outcome.incomplete, outcome.problems) == (1, False, ())
+
+
 def test_hits_and_diagnostics_carry_ringleader_agent_names():
     stdout = _envelope(
         [_raw_hit(agent="claude", ref="claude:t1")],
@@ -1282,6 +1288,17 @@ def test_stale_exclude_file_cleanup_with_pending_start_index_and_dead_pid(tmp_pa
     world.set_config(exclude_file=None)
     assert slimetrail.cleanup_exclude_file() is True
     assert not state_file.exists()
+
+
+def test_forget_fails_while_the_index_is_still_being_cleared():
+    payload = {
+        "version": 1,
+        "incomplete": False,
+        "diagnostics": [_diag("index_clearing", message="still clearing")],
+        "data": {"removed": 1, "indexes_removed": 0, "unrecognized_files": []},
+    }
+    with pytest.raises(SlimetrailError, match="still clearing"):
+        slimetrail.parse_forget(RunResult(0, json.dumps(payload)))
 
 
 def test_forget_and_cli_exclusions_forget_cover_success_failure_and_unrecognized_files(
