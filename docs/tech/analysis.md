@@ -160,6 +160,8 @@ Two integers decide what a run recomputes:
   capture caps (`COMMAND_CHARS`, `ERROR_HEAD_CHARS`, `MESSAGE_CHARS`, `REBUILD_READ_RATIO`, ...)
   needs a bump. The next run builds a new file from scratch and deletes older-version files,
   under the write lock. It never touches a newer file and never unlinks the live one.
+  A bump therefore also prunes the record of the other homes, so an archived fork that only another
+  home recorded can come back: carry the homes over first.
 - **`DERIVE_VERSION`** is stored in `meta`. A mismatch drops and recreates `signals`, `episodes`
   and `thread_stats` and refills them from the stored fact rows in one transaction, with no
   transcript I/O (`store.rederive`). Thresholds, penalties and episode splitting live here.
