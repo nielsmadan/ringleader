@@ -108,6 +108,13 @@ is `missing`, `mismatch`, `unreadable` or `unwritable`.
 `--index DIR` points the index, its lock and the labels at another directory; saved reports and
 the Codex start cache stay under the state dir. For a trial run on real data, pair `--index` with a
 temporary `XDG_DATA_HOME`.
+Each pair of agent homes (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) has its own index in that directory, and
+an answer covers only the homes of the run: the `folders:` line, or `index.folders` in the JSON, names
+their transcript folders. Under a home that has no index yet, `--no-refresh` exits 3; run it once without the flag.
+A symlink to a home counts as another home.
+Each index also holds all archived sessions. When you stop using a home, delete its
+`index-v*-<hash>.*` files while no rl is running; nothing removes them before the next index
+version.
 
 ## `rl usage capture antigravity`
 
@@ -544,7 +551,7 @@ Works only on the sessions named in `--sessions FILE` (`-` for stdin). See
 | `rl data export <id>…` | Render a session to markdown. `--out`. With `--json`, print the end of up to 16 transcripts as one JSON document; `--max-chars` sets the cap per transcript. |
 | `rl data tokens` | Run the local usage summary with `--source claude` preselected. Accepts the local summary flags, including additional `--source` values. |
 | `rl data migrate [<old_dir>]` | One-time move of legacy repo-root state into `~/.local/share/ringleader/`. Safe to re-run. |
-| `rl data exclusions` | Show the [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) in use and the text still stored about its sessions in the registry, analysis index, and (with slimetrail 0.7.0+) search index, without opening them or writing anything. `--forget` removes that text from the registry, analysis index, and (when present) slimetrail's search index. `--check <agent>:<full id>` (optional `--path <transcript>`, `--registry`) asks whether one session is excluded (exits 0 for both answers; callers must refuse if it fails). `--json` |
+| `rl data exclusions` | Show the [exclusion list](unattended-cleanup.md#sessions-that-must-never-be-opened) in use and the text still stored about its sessions in the registry, analysis index, and (with slimetrail 0.7.0+) search index, without opening them or writing anything. `--forget` removes that text from the registry, analysis index, and (when present) slimetrail's search index. `--index DIR` (repeatable) also covers an analysis index kept with `rl analyze --index DIR`; without it only the one in the state dir is looked at. `--check <agent>:<full id>` (optional `--path <transcript>`, `--registry`) asks whether one session is excluded (exits 0 for both answers; callers must refuse if it fails). `--json` |
 | `rl data presence install` | Register Ringleader with Hooklinesinker and install status hooks. Shows the binary it will use, why, and each agent's action, then confirms; `--dry-run` stops after that, and with `--json` prints the plan as one document. `--agent` is repeatable and defaults to detected agents. Hooks another Hooklinesinker installed, and config files loadout generates, are left alone. `--yes`, `--dry-run`, `--json` |
 | `rl data presence status` | Report the binary in use and why, the bundled binary, consumer registration, hooks, running-session count, and problems. `--json` |
 | `rl data presence uninstall` | Remove Ringleader's consumer registration. Hooks and the shared binary remain while other consumers are registered; when Ringleader is the last, it says so and names hook files loadout generates. Confirms first. `--yes`, `--json` |

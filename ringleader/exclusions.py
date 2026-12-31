@@ -467,8 +467,9 @@ def _usage_home_paths(path: Path, _seen: _Stamp) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _known_checkpoint_registries() -> tuple[Path, ...]:
+def _known_checkpoint_registries(extra_homes: Iterable[Path]) -> tuple[Path, ...]:
     homes: list[Path] = [
+        *extra_homes,
         claude_config_dir(),
         Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"),
         Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent"),
@@ -756,6 +757,8 @@ def current(
     registry: str | Path | None = None,
     *,
     codex_dir: Path | None = None,
+    extra_homes: Iterable[Path] = (),
+    extra_codex_dirs: Iterable[Path] = (),
     fresh_rollouts: bool = False,
 ) -> Exclusions:
     path = configured_file()
@@ -769,7 +772,7 @@ def current(
         for place in (default_registry(), *_consulted, *([Path(registry)] if registry else []))
     )
     known_checkpoints: tuple[tuple[Path, bool], ...] = tuple(
-        (place, True) for place in _known_checkpoint_registries()
+        (place, True) for place in _known_checkpoint_registries(extra_homes)
     )
     found: dict[Path, tuple[_Stamp, bool]] = {}
     for place, is_checkpoint in (*primary, *known_checkpoints):
@@ -788,7 +791,7 @@ def current(
     from .paths import archive_root  # noqa: PLC0415
     from .sources.codex import default_codex_dir, include_excluded_rollouts  # noqa: PLC0415
 
-    stores = tuple(dict.fromkeys((default_codex_dir(), *excluded._codex_stores)))
+    stores = tuple(dict.fromkeys((default_codex_dir(), *excluded._codex_stores, *extra_codex_dirs)))
     if codex_dir is not None and codex_dir not in stores:
         stores = (*stores, codex_dir)
     archive = archive_root()

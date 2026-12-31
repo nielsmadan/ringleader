@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ringleader import paths, stateio
 from ringleader.analysis import labels, store
 from ringleader.analysis.episodes import Episode
+from ringleader.analysis.ingest import default_roots
 from ringleader.analysis.taxonomy import printable, printable_lines
 from ringleader.config import load_config
 from ringleader.gitinfo import clean_git_env
@@ -159,7 +160,7 @@ def ensure_sample(
         if recorded != (seed, source):
             raise ValueError(
                 f"{work / 'sample.json'} was drawn with seed {recorded[0]} from {recorded[1]}; "
-                f"pass the same --seed and --index, or delete sample.json and index.sqlite "
+                f"pass the same --seed and --index under the same agent homes, or delete sample.json and index.sqlite "
                 f"in {work} to draw again"
             )
         if not work_index(work).exists():
@@ -548,7 +549,7 @@ def prompt_hash(prompt_fn: PromptFn) -> str:
 
 
 def index_file(path: Path) -> Path:
-    return paths.analysis_index_path(store.FACTS_VERSION, path) if path.is_dir() else path
+    return store.index_path_for(path, default_roots().folders()) if path.is_dir() else path
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -560,7 +561,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--index",
         type=Path,
         default=paths.analysis_dir(),
-        help="the analysis index dir, as rl analyze --index takes, or the index file",
+        help="the analysis index dir, as rl analyze --index takes (the current homes' index), or a file",
     )
     parser.add_argument("--work", type=Path, default=default_work())
     parser.add_argument("--phase", choices=(*PHASES, "all"), default="all")
@@ -587,7 +588,13 @@ def main(
 ) -> int:
     args = parse_args(argv)
     work: Path = args.work
-    index = index_file(args.index)
+    try:
+        index = index_file(args.index)
+    except store.IndexUnavailable as error:
+        if not work_index(work).exists():
+            print(str(error), file=sys.stderr)
+            return 2
+        index = error.path
     moment = now or datetime.now(UTC)
     if not work_index(work).exists() and not index.is_file():
         print(f"no analysis index at {index}; run rl analyze first", file=sys.stderr)

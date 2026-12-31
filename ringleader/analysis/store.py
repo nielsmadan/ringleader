@@ -6,8 +6,8 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +22,7 @@ from .facts import (
     CompactionFact,
     RequestFact,
     RewindFact,
+    Root,
     ToolCallFact,
     TranscriptFacts,
     TranscriptRef,
@@ -35,7 +36,10 @@ DERIVE_VERSION: int = 6
 LABELS_SCHEMA_VERSION: int = 1
 BUSY_TIMEOUT_SECONDS = 30.0
 SCRUB_PENDING_KEY = "scrub_pending"
-INDEX_FILE = re.compile(r"^index-v(\d+)\.sqlite(?:-wal|-shm)?$")
+FOLDERS_KEY = "folders"
+INDEX_FILE = re.compile(r"^index-v(\d+)(?:-([0-9a-f]+))?\.sqlite(?:-wal|-shm)?$")
+
+type Folders = Mapping[Root, str]
 
 FACTS_DDL: tuple[str, ...] = (
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -163,9 +167,10 @@ _NO_INDEX_REASONS: frozenset[UnavailableReason] = frozenset({"missing", "mismatc
 
 
 class IndexUnavailable(RuntimeError):
-    def __init__(self, message: str, *, reason: UnavailableReason) -> None:
+    def __init__(self, message: str, *, reason: UnavailableReason, path: Path) -> None:
         super().__init__(message)
         self.reason: UnavailableReason = reason
+        self.path = path
         self.exit_code = EXIT_NO_INDEX if reason in _NO_INDEX_REASONS else 1
 
 
@@ -305,6 +310,80 @@ def clear_scrub_pending(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = ?", (SCRUB_PENDING_KEY,))
 
 
+def recorded_folders(conn: sqlite3.Connection) -> dict[Root, str] | None:
+    try:
+        found = json.loads(_meta(conn).get(FOLDERS_KEY, "null"))
+    except ValueError:
+        return None
+    usable = isinstance(found, dict) and all(isinstance(v, str) for v in found.values())
+    return found if usable else None
+
+
+def _rows_fit(conn: sqlite3.Connection, folders: Folders) -> bool:
+    return not any(
+        conn.execute(
+            "SELECT 1 FROM transcripts WHERE root = ? AND substr(path, 1, ?) != ? LIMIT 1",
+            (root, len(f"{folder}/"), f"{folder}/"),
+        ).fetchone()
+        for root, folder in folders.items()
+    )
+
+
+def serves(conn: sqlite3.Connection, folders: Folders) -> bool:
+    if not _has(conn, "table", "meta"):
+        return True
+    recorded = recorded_folders(conn)
+    # an rl without the record may have refilled the file from other folders
+    if recorded is not None and _rows_fit(conn, recorded):
+        return recorded == dict(folders)
+    return _rows_fit(conn, folders)
+
+
+def claim(conn: sqlite3.Connection, folders: Folders) -> None:
+    if recorded_folders(conn) != dict(folders):
+        with transaction(conn):
+            _set_meta(conn, FOLDERS_KEY, json.dumps(dict(folders)))
+
+
+def index_files(index_dir: Path) -> list[Path]:
+    first = paths.analysis_index_path(FACTS_VERSION, index_dir)
+    others = sorted(index_dir.glob(paths.analysis_index_path(FACTS_VERSION, key="*").name))
+    return [*([first] if first.is_file() else []), *others]
+
+
+def lock_path_for(index_path: Path) -> Path:
+    match = INDEX_FILE.match(index_path.name)
+    if match is None or match.group(2) is None:
+        return paths.analysis_lock_path(index_path.parent)
+    return index_path.with_suffix(".lock")
+
+
+def index_files_of_any_version(index_dir: Path) -> list[Path]:
+    return sorted(index_dir.glob("index-v*.sqlite"))
+
+
+def index_path_for(index_dir: Path, folders: Folders) -> Path:
+    first = paths.analysis_index_path(FACTS_VERSION, index_dir)
+    own = paths.analysis_index_path(FACTS_VERSION, index_dir, key=_sha256(dict(folders))[:12])
+    if own.is_file():
+        return own
+    if not first.is_file():
+        return first
+    try:
+        with closing(connect(first, read_only=True)) as conn:
+            return first if serves(conn, folders) else own
+    except sqlite3.Error as error:
+        raise unreadable(first, error) from error
+
+
+def unreadable(path: Path, error: sqlite3.Error) -> IndexUnavailable:
+    return IndexUnavailable(
+        f"cannot read the analysis index at {path}: {error}; if the file is damaged, delete it",
+        reason="unreadable",
+        path=path,
+    )
+
+
 def is_cold(conn: sqlite3.Connection) -> bool:
     return not all(_has(conn, "index", name) for name in FACTS_INDEX_NAMES)
 
@@ -322,28 +401,41 @@ def prune_old_versions(index_dir: Path, current: int) -> tuple[Path, ...]:
             key=lambda p: (not p.name.endswith(("-wal", "-shm")), p.name),
         )
     )
+    own_lock = paths.analysis_lock_path(index_dir)
+    removed = []
     for p in old:
-        p.unlink(missing_ok=True)
-    return old
+        lock = lock_path_for(p.with_name(p.name.removesuffix("-wal").removesuffix("-shm")))
+        with nullcontext(True) if lock == own_lock else index_write_lock(lock, wait=False) as free:
+            if free:
+                p.unlink(missing_ok=True)
+                removed.append(p)
+    return tuple(removed)
 
 
-def _create(conn: sqlite3.Connection, now_iso: str) -> None:
+def _create(conn: sqlite3.Connection, now_iso: str, folders: Folders) -> None:
     with transaction(conn):
         for ddl in (*FACTS_DDL, *DERIVED_DDL):
             conn.execute(ddl)
         _set_meta(conn, "facts_version", str(FACTS_VERSION))
         _set_meta(conn, "derive_version", str(DERIVE_VERSION))
         _set_meta(conn, "created_at", now_iso)
+        _set_meta(conn, FOLDERS_KEY, json.dumps(dict(folders)))
 
 
-def open_index_for_write(index_dir: Path, now_iso: str) -> tuple[sqlite3.Connection, bool]:
-    prune_old_versions(index_dir, FACTS_VERSION)
-    path = paths.analysis_index_path(FACTS_VERSION, paths.ensure_analysis_dir(index_dir))
+def open_index_for_write(
+    index_dir: Path, now_iso: str, folders: Folders
+) -> tuple[sqlite3.Connection, bool]:
+    paths.ensure_analysis_dir(index_dir)
+    path = index_path_for(index_dir, folders)
+    if path == paths.analysis_index_path(FACTS_VERSION, index_dir):
+        prune_old_versions(index_dir, FACTS_VERSION)
     os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
     conn = connect(path)
     try:
         if not _has(conn, "table", "meta"):
-            _create(conn, now_iso)
+            _create(conn, now_iso, folders)
+        else:
+            claim(conn, folders)
         return conn, is_cold(conn)
     except BaseException:
         conn.close()

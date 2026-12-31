@@ -18,9 +18,33 @@ from ringleader.analysis.facts import (
     TranscriptRef,
     UserMessageFact,
 )
+from ringleader.analysis.ingest import IngestStats
 
 SID = "11111111-2222-3333-4444-555555555555"
 START = datetime(2026, 10, 1, 10, 0, tzinfo=UTC)
+
+
+FOLDERS = {"claude": "/p", "codex": "/p"}
+
+
+def index_stats() -> IngestStats:
+    return IngestStats(
+        path="/i/index.sqlite",
+        facts_version=1,
+        derive_version=1,
+        transcripts=1,
+        attempted=0,
+        changed=0,
+        removed=0,
+        failed_now=0,
+        failed=0,
+        rederived=False,
+        complete=True,
+        stale=False,
+        writable=True,
+        seconds=0.0,
+        folders=FOLDERS,
+    )
 
 
 def stamp(seconds: int) -> str:

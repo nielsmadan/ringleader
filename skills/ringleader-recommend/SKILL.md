@@ -20,7 +20,9 @@ asks for it explicitly.
    every transcript and can outlast your tool timeout. Tell the user in one line, then stop:
    "the analysis index isn't built yet — run `rl analyze` in your terminal (first run reads
    every transcript, minutes), then ask again" (for `mismatch`, say it needs rebuilding
-   rather than that it isn't built). If it exits 1 with `index.reason`
+   rather than that it isn't built).
+   If `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set here, tell them to set the same there: each agent
+   home has its own index. If it exits 1 with `index.reason`
    `unreadable` or `unwritable`, pass the `error` text on to the user and stop.
 3. **Weigh recurrence.** A pattern that shows up in several reports, or in several
    sessions of one report, outranks a one-off. Use the current numbers to confirm a

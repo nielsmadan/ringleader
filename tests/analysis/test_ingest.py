@@ -256,7 +256,7 @@ def test_held_lock_without_a_complete_index_waits_then_builds(roots, index_dir):
 
 
 def test_no_refresh_waits_for_another_process_to_finish_a_cold_build(roots, index_dir, monkeypatch):
-    writer, _cold = store.open_index_for_write(index_dir, NOW.isoformat())
+    writer, _cold = store.open_index_for_write(index_dir, NOW.isoformat(), roots.folders())
     handle = _hold(index_dir / "index.lock")
     waiting = threading.Event()
 

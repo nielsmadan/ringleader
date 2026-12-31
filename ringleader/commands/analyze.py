@@ -78,14 +78,15 @@ def _progress(done: int, total: int) -> None:
     print(f"\ranalysis: indexed {done} of {total} transcripts", end=end, file=sys.stderr)
 
 
-def _index_error(error: store.IndexUnavailable, index_path: Path, as_json: bool) -> int:
+def _index_error(error: store.IndexUnavailable, as_json: bool) -> int:
     print(str(error), file=sys.stderr)
     if as_json:
         doc = {
             "schema": rollups.SCHEMA_VERSION,
             "index": {
-                "path": str(index_path),
+                "path": str(error.path),
                 "facts_version": store.FACTS_VERSION,
+                "folders": ingest.default_roots().folders(),
                 "reason": error.reason,
             },
             "error": str(error),
@@ -131,10 +132,6 @@ def _failure_note(stats: ingest.IngestStats) -> str | None:
             "failed to parse; see stderr"
         )
     return None
-
-
-def _index_path(args: argparse.Namespace) -> Path:
-    return paths.analysis_index_path(store.FACTS_VERSION, Path(args.index))
 
 
 def _window(
@@ -564,16 +561,20 @@ def _scope_flags(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--archived", action="store_true")
 
 
-def _session_miss(message: str, matches: Sequence[tuple[str, str]], as_json: bool) -> int:
+def _session_miss(
+    message: str, matches: Sequence[tuple[str, str]], stats: ingest.IngestStats, as_json: bool
+) -> int:
     if as_json:
         doc = {
             "schema": rollups.SCHEMA_VERSION,
             "error": message,
+            "index": render.index_json(stats),
             "matches": [{"agent": agent, "session_id": sid} for agent, sid in matches],
         }
         print(json.dumps(doc, indent=2))
     else:
         print(message, file=sys.stderr)
+        print(render.folders_line(stats.folders), file=sys.stderr)
     return 1
 
 
@@ -615,20 +616,22 @@ def _cmd_session(argv: list[str], prog: str) -> int:
     try:
         stats = _prepare(args, now)
     except store.IndexUnavailable as error:
-        return _index_error(error, _index_path(args), args.json)
+        return _index_error(error, args.json)
 
     with closing(store.connect(Path(stats.path), read_only=True)) as conn:
         matches_ = rollups.resolve_session(conn, args.id)
         if not matches_:
-            return _session_miss(_no_data(args.id), [], args.json)
+            return _session_miss(_no_data(args.id), [], stats, args.json)
         if len(matches_) > 1:
             if args.json:
                 return _session_miss(
                     f"ambiguous session id {args.id!r}",
                     matches_[: aggregate.AMBIGUOUS_LIMIT],
+                    stats,
                     True,
                 )
             aggregate.print_ambiguous(args.id, matches_, 11, file=sys.stderr)
+            print(render.folders_line(stats.folders), file=sys.stderr)
             return 1
         agent, session_id = matches_[0]
         projects = rollups.project_map(registry.load_registry(args.registry))
@@ -653,6 +656,7 @@ def _cmd_session(argv: list[str], prog: str) -> int:
             doc = render.session_detail_json(
                 detail,
                 _labels_doc(label_store, conn, scope, ran, projects=projects, session=key),
+                index=stats,
             )
     _emit(doc, render.session_text, args.json)
     return _finish(stats, ran)
@@ -674,7 +678,7 @@ def _cmd_issues(argv: list[str], prog: str) -> int:
     try:
         stats = _prepare(args, now)
     except store.IndexUnavailable as error:
-        return _index_error(error, _index_path(args), args.json)
+        return _index_error(error, args.json)
 
     projects = rollups.project_map(reg)
     unwindowed = _unwindowed(args)
@@ -793,7 +797,7 @@ def cmd_analyze(argv: list[str], prog: str = "rl analyze") -> int:
     try:
         stats = _prepare(args, now)
     except store.IndexUnavailable as error:
-        return _index_error(error, _index_path(args), args.json)
+        return _index_error(error, args.json)
 
     doc, ran = _corpus(args, stats, now, _running(), rollups.project_map(reg))
     _emit(doc, render.corpus_text, args.json)

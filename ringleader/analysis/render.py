@@ -106,7 +106,7 @@ def session_json(s: SessionSummary) -> dict[str, Any]:
     }
 
 
-def _index_json(index: IngestStats) -> dict[str, Any]:
+def index_json(index: IngestStats) -> dict[str, Any]:
     return {
         "path": index.path,
         "facts_version": index.facts_version,
@@ -122,6 +122,7 @@ def _index_json(index: IngestStats) -> dict[str, Any]:
         "stale": index.stale,
         "writable": index.writable,
         "seconds": round(index.seconds, 3),
+        "folders": dict(index.folders),
     }
 
 
@@ -248,7 +249,10 @@ def _messages_json(m: MessageSummary) -> dict[str, Any]:
 
 
 def session_detail_json(
-    d: SessionDetail, labels: Mapping[str, Any] | None = None
+    d: SessionDetail,
+    labels: Mapping[str, Any] | None = None,
+    *,
+    index: IngestStats,
 ) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
@@ -295,6 +299,7 @@ def session_detail_json(
         "episodes": [_episode_json(e) for e in d.episodes],
         "user_messages": _messages_json(d.user_messages),
         "issues": list(d.issues),
+        "index": index_json(index),
     }
     if labels is not None:
         doc["labels"] = dict(labels)
@@ -308,7 +313,7 @@ def issues_json(
         "schema": SCHEMA_VERSION,
         "since": scope.since.isoformat() if scope.since else None,
         "until": scope.until.isoformat() if scope.until else None,
-        "index": _index_json(index),
+        "index": index_json(index),
         "embed": dict(embed),
         "issues": [issue_json(i) for i in issues],
     }
@@ -336,7 +341,7 @@ def corpus_json(  # noqa: PLR0913 -- the shared interface fixes this signature
         "sources": sorted(display_agent(a) for a in scope.agents) or list(SOURCES),
         "selectors": list(scope.selectors),
         "coverage": dict(coverage),
-        "index": _index_json(index),
+        "index": index_json(index),
         "totals": totals_json(totals),
         "cache": cache_json(cache),
         "rollups": {dim: [row_json(r) for r in rows] for dim, rows in rollups.items()},
@@ -415,12 +420,17 @@ def _index_note(index: Mapping[str, Any]) -> str:
     return ", ".join(notes)
 
 
+def folders_line(folders: Mapping[Any, str]) -> str:
+    return f"folders: {', '.join(f'{root} {printable(d)}' for root, d in folders.items())}"
+
+
 def corpus_text(doc: Mapping[str, Any]) -> str:
     totals, cache = doc["totals"], doc["cache"]
     window = f"{doc['since'] or 'start'} .. {doc['until'] or 'latest'}"
     lines = [
         f"analysis - {', '.join(doc['sources'])} - {window}",
         f"  index: {_index_note(doc['index'])}",
+        f"  {folders_line(doc['index']['folders'])}",
         (
             f"  {_count(totals['sessions'])} sessions, {_count(totals['requests'])} requests, "
             f"{_count(totals['calls'])} tool calls, {_count(totals['errors'])} errors "
@@ -488,6 +498,7 @@ def session_text(doc: Mapping[str, Any]) -> str:
             f"  {printable(doc['project'])}  {printable(doc['folder'] or '')}"
             f"  {printable(doc['git_branch'] or '')}"
         ).rstrip(),
+        f"  {folders_line(doc['index']['folders'])}",
         f"  {doc['started_at']} .. {doc['ended_at']}  outcome {doc['outcome']}",
         f"  health {health['score']}/100  {health['per_100_calls']:.1f} points per 100 calls",
         *_penalty_lines(health),
@@ -545,6 +556,6 @@ def _issue_lines(issues: Sequence[Mapping[str, Any]]) -> list[str]:
 def issues_text(doc: Mapping[str, Any]) -> str:
     issues = doc.get("issues") or []
     lines = [line.removeprefix("  ") for line in _issue_lines(issues)] if issues else []
-    body = "\n".join(lines) if lines else "no recurring issues"
+    body = "\n".join([*(lines or ["no recurring issues"]), folders_line(doc["index"]["folders"])])
     reason = (doc.get("embed") or {}).get("reason")
     return f"{body}\nexact signatures only: {printable(reason)}" if reason else body

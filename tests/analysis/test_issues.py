@@ -7,13 +7,15 @@ import pytest
 from ringleader.analysis import embed, issues, store
 from ringleader.commands import analyze
 
-from .factories import bash, fail
+from .factories import FOLDERS, bash, fail
 from .test_rollups import A, B, C, put, scope, specs
 
 
 @pytest.fixture
 def conn(tmp_path):
-    opened, _cold = store.open_index_for_write(tmp_path / "idx", "2026-10-18T12:00:00+00:00")
+    opened, _cold = store.open_index_for_write(
+        tmp_path / "idx", "2026-10-18T12:00:00+00:00", FOLDERS
+    )
     with closing(opened):
         yield opened
 

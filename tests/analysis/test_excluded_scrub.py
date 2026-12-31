@@ -29,7 +29,7 @@ def _seed_index(tmp_path: Path, index_dir: Path) -> tuple[Path, Roots]:
     roots = Roots(tmp_path / "claude", tmp_path / "codex", tmp_path / "archive")
     for folder in (roots.claude, roots.codex, roots.archive):
         folder.mkdir(parents=True, exist_ok=True)
-    conn, _ = store.open_index_for_write(index_dir, NOW.isoformat())
+    conn, _ = store.open_index_for_write(index_dir, NOW.isoformat(), roots.folders())
     hidden_path = roots.claude / "p" / "ses-hidden.jsonl"
     open_path = roots.claude / "p" / "ses-open.jsonl"
     f_hidden = factories.facts(

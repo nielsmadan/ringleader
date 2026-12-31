@@ -22,6 +22,10 @@ transcripts, so the file is a cache: deleting it costs a cold build and nothing 
 - **Versioned filenames.** A change to the facts schema or extractor bumps `FACTS_VERSION` and
   so names a new file. A run deletes only older-version files, and only under the write lock. It
   never touches a newer one and never unlinks or renames the live file.
+- **One file per pair of agent homes.** The first pair has the plain name, others a hash suffix.
+  Rows of several homes in one file would need a home filter in every reader and collide on
+  `episode_id`. The cost is that archived and shared sessions are indexed once per pair, and that
+  the file of an abandoned home stays until it is deleted or the version moves.
 - **A derive layer recomputable from facts.** Signals, episodes and thread stats carry their own
   `DERIVE_VERSION` in `meta`. A mismatch drops and recomputes that layer from the stored fact
   rows in one transaction, with no transcript I/O.
@@ -36,7 +40,7 @@ episode identity, content hash and prompt version. They cost model calls and can
 re-derived, so an index rebuild never touches them, and v1 never garbage-collects them.
 
 **Concurrency without a coordinator.** The index runs in WAL mode with `synchronous=NORMAL`.
-Writers take an fcntl lock (`analysis/index.lock`) and open every transaction with
+Writers take an fcntl lock (`analysis/index.lock`, or one named after the index file of a further set of homes) and open every transaction with
 `BEGIN IMMEDIATE`. Readers open `mode=ro` and never `immutable=1`. A run that finds the lock busy
 reads the existing complete index and marks it stale rather than waiting; it waits only when no
 usable index exists. A transcript that fails to extract or write gets a failure row keyed by

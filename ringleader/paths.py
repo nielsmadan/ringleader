@@ -177,8 +177,9 @@ def ensure_analysis_dir(root: Path | None = None) -> Path:
     return d
 
 
-def analysis_index_path(facts_version: int, root: Path | None = None) -> Path:
-    return (root or analysis_dir()) / f"index-v{facts_version}.sqlite"
+def analysis_index_path(facts_version: int, root: Path | None = None, *, key: str = "") -> Path:
+    suffix = f"-{key}" if key else ""
+    return (root or analysis_dir()) / f"index-v{facts_version}{suffix}.sqlite"
 
 
 def analysis_lock_path(root: Path | None = None) -> Path:

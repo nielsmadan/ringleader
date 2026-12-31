@@ -11,7 +11,7 @@ flagged episodes (category and friction) well enough to be the default for `rl a
 
 [The script](../../../scripts/benchmark_analyze.py) is read-only on live data. It copies the
 analysis index (`--index`, default the live one; it takes the index dir as `rl analyze --index`
-does, or the index file) into the work dir with the SQLite backup API
+does, and picks the index of the current agent homes, or takes an index file) into the work dir with the SQLite backup API
 through a read-only connection, and reads only the copy. The index file is never written; SQLite
 may create its `-wal` and `-shm` sidecars beside it, as any reader of a WAL database does. It
 writes to the work dir (`--work`, default `$TMPDIR/rl-analyze-bench`) and to `--out`. Model calls

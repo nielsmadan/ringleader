@@ -13,7 +13,18 @@ from ringleader.analysis.scoping import scope_filter
 from ringleader.usage.base import UsageRecord
 from ringleader.usage.claude import ClaudeUsageReader
 
-from .factories import bash, calls, claude_records, compaction, fail, message, request, write_jsonl
+from .factories import (
+    FOLDERS,
+    bash,
+    calls,
+    claude_records,
+    compaction,
+    fail,
+    index_stats,
+    message,
+    request,
+    write_jsonl,
+)
 from .factories import facts as make_facts
 
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
@@ -64,7 +75,7 @@ def on_day(req, day, **fields):
 
 @pytest.fixture
 def conn(tmp_path):
-    opened, _cold = store.open_index_for_write(tmp_path / "idx", NOW.isoformat())
+    opened, _cold = store.open_index_for_write(tmp_path / "idx", NOW.isoformat(), FOLDERS)
     with closing(opened):
         yield opened
 
@@ -127,7 +138,7 @@ def test_a_user_message_duplicated_in_a_fork_counts_once(conn):
     put(conn, "primary", user_messages=(kinds,))
     put(conn, "fork", user_messages=(kinds,))
     detail = render.session_detail_json(
-        rollups.session_detail(conn, "claude-code", A, {}, NOW, None, None)
+        rollups.session_detail(conn, "claude-code", A, {}, NOW, None, None), index=index_stats()
     )
     assert detail["user_messages"]["counts"] == {"correction": 1}
 
@@ -369,7 +380,7 @@ def test_detail_lists_subagents_with_their_tokens_and_signals(conn):
         subagent_type="Explore",
     )
     detail = render.session_detail_json(
-        rollups.session_detail(conn, "claude-code", A, {}, NOW, None, None)
+        rollups.session_detail(conn, "claude-code", A, {}, NOW, None, None), index=index_stats()
     )
     [sub] = detail["subagents"]
     assert sub["subagent_type"] == "Explore"
@@ -398,7 +409,8 @@ def test_detail_reports_context_episodes_and_notable_messages(conn):
     with closing(sqlite3.connect(":memory:")) as labels:
         labels.executescript(";".join(store.LABELS_DDL))
         detail = render.session_detail_json(
-            rollups.session_detail(conn, "claude-code", A, {}, NOW, None, labels)
+            rollups.session_detail(conn, "claude-code", A, {}, NOW, None, labels),
+            index=index_stats(),
         )
     context = detail["context"]
     assert context["window"] == rollups.LARGE_CONTEXT_WINDOW
@@ -416,7 +428,7 @@ def test_detail_joins_a_stored_label(conn):
     items = specs("t", *([fail("make")] * 3))
     put(conn, "t", tool_calls=items, requests=(request(1, 100),))
     first = render.session_detail_json(
-        rollups.session_detail(conn, "claude-code", A, {}, NOW, None, None)
+        rollups.session_detail(conn, "claude-code", A, {}, NOW, None, None), index=index_stats()
     )["episodes"][0]
     with closing(sqlite3.connect(":memory:")) as labels:
         labels.executescript(";".join(store.LABELS_DDL))
@@ -429,7 +441,8 @@ def test_detail_joins_a_stored_label(conn):
             (first["episode_id"], digest),
         )
         joined = render.session_detail_json(
-            rollups.session_detail(conn, "claude-code", A, {}, NOW, None, labels)
+            rollups.session_detail(conn, "claude-code", A, {}, NOW, None, labels),
+            index=index_stats(),
         )
     assert joined["episodes"][0]["label"] == {
         "category": "tooling",
@@ -769,7 +782,9 @@ def test_a_non_positive_codex_context_window_leaves_the_fill_unknown(conn):
     assert contexts == {"/zero": (1000, None), "/negative": (1000, None)}
     detail = rollups.session_detail(conn, "codex", A, {}, NOW, None, None)
     assert (detail.context.window, detail.context.threads[0].fill_max) == (None, None)
-    assert "context window unknown" in render.session_text(render.session_detail_json(detail))
+    assert "context window unknown" in render.session_text(
+        render.session_detail_json(detail, index=index_stats())
+    )
 
 
 def test_a_windowed_scan_reads_requests_and_calls_through_the_day_indexes(conn):

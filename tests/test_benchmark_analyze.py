@@ -11,9 +11,10 @@ from pathlib import Path
 import pytest
 from ringleader.analysis import labels, store
 from ringleader.analysis.facts import MAIN_THREAD
+from ringleader.analysis.ingest import default_roots
 from ringleader.models.base import CallStats
 from scripts import benchmark_analyze as bench
-from tests.analysis.factories import fail
+from tests.analysis.factories import FOLDERS, fail
 from tests.analysis.test_rollups import put, specs
 
 NOW = datetime(2026, 10, 19, 12, tzinfo=UTC)
@@ -29,7 +30,7 @@ def failing(name):
 
 
 def build_index(directory, per_combo=15):
-    conn, _cold = store.open_index_for_write(directory, NOW.isoformat())
+    conn, _cold = store.open_index_for_write(directory, NOW.isoformat(), FOLDERS)
     for agent, thread in COMBOS:
         for i in range(per_combo):
             name = f"{agent}-{thread}-{i}"
@@ -408,7 +409,11 @@ def test_a_missing_index_exits_with_a_message(tmp_path, capsys):
     assert "no analysis index at" in capsys.readouterr().err
 
 
-def test_the_index_flag_takes_the_index_dir_like_rl_analyze(tmp_path, index_path, capsys):
+def test_the_index_flag_takes_the_index_dir_like_rl_analyze(
+    tmp_path, index_path, capsys, monkeypatch
+):
+    monkeypatch.setenv("SESSION_TRACKER_PROJECTS_DIR", "/p")
+    monkeypatch.setenv("CODEX_SESSIONS_DIR", "/p")
     work = tmp_path / "w"
     code = bench.main(
         ["--index", str(index_path.parent), "--work", str(work), "--phase", "sample"], now=NOW
@@ -417,3 +422,12 @@ def test_the_index_flag_takes_the_index_dir_like_rl_analyze(tmp_path, index_path
     sample = json.loads((work / "sample.json").read_text(encoding="utf-8"))
     assert code == 0
     assert sample["index"] == str(index_path)
+
+
+def test_an_index_dir_gives_the_index_of_the_current_homes(tmp_path):
+    folders = default_roots().folders()
+    other = {**folders, "claude": str(tmp_path / "other")}
+    for homes in (other, folders):
+        store.open_index_for_write(tmp_path / "idx", NOW.isoformat(), homes)[0].close()
+    with closing(store.connect(bench.index_file(tmp_path / "idx"), read_only=True)) as conn:
+        assert store.recorded_folders(conn) == folders
