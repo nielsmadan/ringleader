@@ -30,9 +30,11 @@ from tests.test_archive_recovery import (
     _sigkill_lifecycle,
 )
 
+WORKER = "worker-" + "a" * 32
+
 
 @pytest.fixture
-def rollouts():
+def rollouts(request):
     first = add("codex", "three-rollouts")
     thread_id = session_id("codex", "three-rollouts")
     root = Path(os.environ["CODEX_SESSIONS_DIR"])
@@ -51,7 +53,18 @@ def rollouts():
             zstandard.ZstdCompressor().compress(payload) if path == second else payload
         )
         age(path, 30)
-    return f"codex:{thread_id}", (first, second, third)
+    files = (first, second, third)
+    if getattr(request, "param", False):
+        nested = tuple(root / WORKER / path.relative_to(root) for path in files)
+        for part, destination in zip(files, nested, strict=True):
+            _move_rollout(part, destination)
+        files = nested
+    return f"codex:{thread_id}", files
+
+
+def _move_rollout(part, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    part.rename(destination)
 
 
 def _ok(capsys, *args):
@@ -102,6 +115,7 @@ def test_archive_moves_every_part_and_hides_the_rollout_in_sqlite(capsys, rollou
     assert _refresh(capsys, selector) is None
 
 
+@pytest.mark.parametrize("rollouts", [False, True], ids=["flat", "nested"], indirect=True)
 def test_unarchive_restores_original_directories_and_contents(capsys, rollouts):
     selector, files = rollouts
     before = {path: path.read_bytes() for path in files}
@@ -112,6 +126,106 @@ def test_unarchive_restores_original_directories_and_contents(capsys, rollouts):
     assert {path: path.read_bytes() for path in files if path.exists()} == before
     assert list(paths.archive_root().rglob("*.jsonl*")) == []
     assert _codex_archived_flag(db_path, sid) == 0
+
+
+@pytest.mark.parametrize(
+    ("relative", "message"),
+    [
+        ("other", "outside its dated directory"),
+        ("2026/09/04", "outside its dated directory"),
+        (f"{WORKER}/2026/09/03", "split across"),
+    ],
+    ids=["undated-primary", "mismatched-primary-date", "split-folders"],
+)
+def test_archive_refuses_invalid_group_without_moving_rollouts(capsys, rollouts, relative, message):
+    selector, files = rollouts
+    root = Path(os.environ["CODEX_SESSIONS_DIR"])
+    misplaced = root / relative / files[-1].name
+    _move_rollout(files[-1], misplaced)
+    parts = (*files[:-1], misplaced)
+    before = {part: part.read_bytes() for part in parts}
+    sid = selector.partition(":")[2]
+    db = _add_codex_state_row(sid, misplaced)
+    assert _refresh(capsys, selector)["file"] == str(misplaced)
+
+    code, _, err = rl(capsys, "session", "archive", selector)
+
+    assert code == 1 and message in err
+    assert {part: part.read_bytes() for part in parts} == before
+    assert _codex_archived_flag(db, sid) == 0
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["other", "2026/09/03", f"{WORKER}/2026/09/02"],
+    ids=["undated", "mismatched-date", "other-folder"],
+)
+def test_picker_refuses_rollout_outside_the_sessions_dated_folder(rollouts, relative):
+    selector, files = rollouts
+    root = Path(os.environ["CODEX_SESSIONS_DIR"])
+    sid = selector.partition(":")[2]
+    other = root / relative / files[1].name
+    _move_rollout(files[1], other)
+    db = _add_codex_state_row(sid, other)
+
+    with pytest.raises(codex.CodexStateError, match="picker path is outside"):
+        codex.CodexSource(root).hide_from_picker(sid, str(files[-1]))
+
+    assert _codex_archived_flag(db, sid) == 0
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["origins", "interrupted-archive"])
+def test_unarchive_refuses_a_legacy_archive_with_rollouts_from_different_folders(
+    capsys, rollouts, recorded
+):
+    selector, files = rollouts
+    folder = _put_in_archive(capsys, selector, files)
+    root = Path(os.environ["CODEX_SESSIONS_DIR"])
+    nested_primary = root / WORKER / files[-1].relative_to(root)
+    reg = registry.load_registry(paths.default_registry())
+    record = registry.find_session(reg, selector, bucket="archived")
+    assert record["originalPath"] == str(files[-1])
+    record["originalPath"] = record["thread"]["file"] = str(nested_primary)
+    originals = [*map(str, files[:-1]), str(nested_primary)]
+    if recorded:
+        record["originalRolloutPaths"] = originals
+    else:
+        del record["originalRolloutPaths"]
+        stamps = record["thread"]["rolloutStamps"]
+        stamps[str(nested_primary)] = stamps.pop(str(files[-1]))
+    registry.commit_registry(paths.default_registry(), reg)
+    before = {part: part.read_bytes() for part in folder.glob("*.jsonl*")}
+
+    code, _, err = rl(capsys, "session", "unarchive", selector)
+
+    assert code == 1 and "split across session folders" in err
+    assert {part: part.read_bytes() for part in folder.glob("*.jsonl*")} == before
+
+
+@pytest.mark.parametrize("rollouts", [True], ids=["nested"], indirect=True)
+@pytest.mark.parametrize("command", ["delete", "prune"])
+def test_removing_rollouts_refuses_a_companion_outside_the_session_folder(
+    capsys, monkeypatch, rollouts, command
+):
+    selector, files = rollouts
+    root = Path(os.environ["CODEX_SESSIONS_DIR"])
+    flat = root / files[0].relative_to(root / WORKER)
+    _move_rollout(files[0], flat)
+    sid = selector.partition(":")[2]
+    db = _add_codex_state_row(sid, files[1].with_suffix(""))
+    before = {part: part.read_bytes() for part in (flat, *files[1:])}
+    _refresh(capsys, selector)
+
+    if command == "delete":
+        code, _, err = rl(capsys, "session", "delete", selector)
+        assert code == 1
+    else:
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        _, err = _ok(capsys, "prune", "--delete")
+
+    assert "split across session folders" in err
+    assert {part: part.read_bytes() for part in before} == before
+    assert _codex_archived_flag(db, sid) == 0
 
 
 @pytest.mark.parametrize("verb", ["archive", "unarchive"])
@@ -140,9 +254,12 @@ def test_retry_completes_after_sigkill_between_rollouts(capsys, rollouts, verb):
         assert not origin.exists()
 
 
+@pytest.mark.parametrize("rollouts", [False, True], ids=["flat", "nested"], indirect=True)
 @pytest.mark.parametrize("command", ["delete", "prune", "retention"])
 def test_delete_prune_and_retention_remove_every_part(capsys, monkeypatch, rollouts, command):
     selector, files = rollouts
+    sid = selector.partition(":")[2]
+    db = _add_codex_state_row(sid, files[1].with_suffix(""))
     if command == "retention":
         _put_in_archive(capsys, selector, files)
         _expire(selector)
@@ -154,6 +271,7 @@ def test_delete_prune_and_retention_remove_every_part(capsys, monkeypatch, rollo
         else:
             monkeypatch.setattr("builtins.input", lambda _: "y")
             _ok(capsys, "prune", "--delete")
+    assert _codex_archived_flag(db, sid) == 1
     assert not any(path.exists() for path in files)
     assert list(paths.archive_root().rglob("*.jsonl*")) == []
     assert _refresh(capsys, selector) is None
@@ -367,6 +485,7 @@ def test_prune_keeps_a_sibling_changed_since_the_scan(capsys, monkeypatch, rollo
     assert files[0].read_bytes().endswith(b"{}\n")
 
 
+@pytest.mark.parametrize("rollouts", [False, True], ids=["flat", "nested"], indirect=True)
 def test_unattended_cleanup_skips_multipart_judgment_without_opening_it(capsys, tmp_path, rollouts):
     selector, files = rollouts
     set_presence()
@@ -378,6 +497,37 @@ def test_unattended_cleanup_skips_multipart_judgment_without_opening_it(capsys, 
         {"id": selector, "outcome": None, "result": "skipped", "reason": "multiple_rollouts"}
     ]
     assert set(map(str, files)).isdisjoint(opened)
+
+
+def test_cleanup_archives_both_forms_of_a_nested_rollout(capsys, tmp_path):
+    flat = add("codex", "both-forms")
+    sid = session_id("codex", "both-forms")
+    root = Path(os.environ["CODEX_SESSIONS_DIR"])
+    live = root / WORKER / flat.relative_to(root)
+    _move_rollout(flat, live)
+    compressed = live.with_suffix(".jsonl.zst")
+    compressed.write_bytes(zstandard.ZstdCompressor().compress(live.read_bytes()))
+    age(compressed, 30)
+    set_presence()
+    listed = allow(tmp_path, ("codex", sid))
+
+    selector = f"codex:{sid}"
+    code, doc = rl_json(capsys, "cleanup", "read", selector, "--sessions", listed)
+    assert code == 0, doc
+    code, doc = rl_json(
+        capsys, "cleanup", "record", selector, "--sessions", listed,
+        "--outcome", "nothing", "--if-fingerprint", doc["fingerprint"],
+    )  # fmt: skip
+    assert code == 0, doc
+
+    code, result = rl_json(capsys, "cleanup", "apply", "--sessions", listed)
+
+    assert code == 0 and result["sessions"][0]["result"] == "archived", result
+    assert {path.name for path in paths.archive_root().rglob("*.jsonl*")} == {
+        live.name,
+        compressed.name,
+    }
+    assert not live.exists() and not compressed.exists()
 
 
 def test_unarchive_refuses_an_independent_alternate_form(capsys, rollouts):

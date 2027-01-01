@@ -1216,3 +1216,57 @@ def test_missing_workflow_file_makes_day_incomplete(tmp_path, relative):
         excluded=(Exclusions(), frozenset()),
     )
     assert (coverage.day_complete, coverage.undated_gaps) == (False, 1)
+
+
+@pytest.mark.parametrize(
+    ("folder", "complete"),
+    [
+        ("sessions/worker-" + "a" * 32, False),
+        ("sessions/worker-" + "A" * 32, True),
+        ("sessions/worker-" + "a" * 31, True),
+        ("sessions/worker-" + "a" * 32 + "/extra", True),
+        ("archived_sessions/worker-" + "a" * 32, True),
+    ],
+    ids=["worker", "uppercase", "short", "deeper", "archived"],
+)
+def test_missing_codex_session_file_marks_only_supported_folders_incomplete(
+    tmp_path, folder, complete
+):
+    from zoneinfo import ZoneInfo
+
+    from ringleader.exclusions import Exclusions
+
+    root = tmp_path.resolve() / "codex"
+    path = (
+        root
+        / folder
+        / "2026/07/02"
+        / "rollout-2026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
+    )
+    path.parent.mkdir(parents=True)
+    coverage = daily_cli._classify_diagnostics(
+        UsageSource(Agent.CODEX, root, UsageAdmission.EXCLUSIVE),
+        [UsageDiagnostic(UsageCode.SOURCE_UNAVAILABLE, path, None, None)],
+        complete=False,
+        day=date(2026, 7, 2),
+        zone=ZoneInfo("UTC"),
+        excluded=(Exclusions(), frozenset()),
+    )
+    assert (coverage.day_complete, coverage.undated_gaps) == (complete, 1)
+
+
+def test_codex_worker_symlink_is_outside_daily_scan(tmp_path):
+    root = tmp_path / "codex"
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    folder = root / "sessions" / ("worker-" + "a" * 32)
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(target, target_is_directory=True)
+    path = (
+        folder
+        / "2026/07/02"
+        / "rollout-2026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
+    )
+
+    source = UsageSource(Agent.CODEX, root, UsageAdmission.EXCLUSIVE)
+    assert not daily_cli._is_session_file(source, path)

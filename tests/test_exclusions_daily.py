@@ -1372,6 +1372,63 @@ def _workflow_store(tmp_path: Path) -> tuple[Path, str, str]:
     return root, parent, orphan_parent
 
 
+def test_excluded_codex_root_counts_sessions_in_real_worker_folders(tmp_path, capsys):
+    root = tmp_path.resolve() / "codex"
+    worker = "worker-" + "a" * 32
+    for folder, sid in [
+        (f"sessions/{worker}", CODEX_HIDDEN),
+        (f"sessions/{worker}/extra", CODEX_OPEN),
+        (f"archived_sessions/{worker}", CODEX_OPEN),
+        ("sessions/worker-" + "C" * 32, CODEX_OPEN),
+    ]:
+        _jsonl(
+            root / folder / "2026/07/01" / f"rollout-2026-07-01T22-00-00-{sid}.jsonl",
+            *_codex_rows(sid, 10),
+        )
+    _jsonl(
+        root
+        / "sessions"
+        / worker
+        / "2026/07/02"
+        / f"rollout-2026-07-02T22-00-00-{CODEX_HIDDEN}_{CODEX_OPEN}.jsonl",
+        *_codex_rows(CODEX_HIDDEN, 10),
+    )
+    (root / "sessions" / ("worker-" + "b" * 32)).symlink_to(
+        root / "archived_sessions" / worker, target_is_directory=True
+    )
+    world.exclude(tmp_path, folders=[root])
+
+    code, doc, _out, err = _daily(capsys, "--source", "codex", "exclusive", str(root), *DAY_ARGS)
+
+    assert (code, err, doc["day_complete"]) == (0, "", True)
+    assert (doc["excluded_sessions"], doc["coverage"][0]["excluded_sessions"]) == (1, 1)
+
+
+def test_excluded_codex_worker_rollout_diagnostics_count_the_thread_once(
+    tmp_path, capsys, monkeypatch
+):
+    root = tmp_path.resolve() / "codex"
+    folder = root / "sessions" / ("worker-" + "a" * 32)
+    files = [
+        _jsonl(folder / "2026/07/01" / name, *_codex_rows(CODEX_HIDDEN, 10))
+        for name in (
+            f"rollout-2026-07-01T22-00-00-{CODEX_HIDDEN}.jsonl",
+            f"rollout-2026-07-01T22-01-00-{CODEX_HIDDEN}_{CODEX_OPEN}.jsonl",
+        )
+    ]
+    world.exclude(tmp_path, sessions=[("codex", CODEX_HIDDEN)])
+
+    def worker_exclusions(batch, *, exclude_file=None):
+        diagnostics = tuple(UsageDiagnostic(UsageCode.EXCLUDED, path, None, None) for path in files)
+        return UsageRead((), (UsageCoverage(batch[0].agent, root, True, diagnostics),), True)
+
+    monkeypatch.setattr(daily_cli, "read_usage", worker_exclusions)
+    code, doc, _out, err = _daily(capsys, "--source", "codex", "exclusive", str(root), *DAY_ARGS)
+
+    assert (code, err, doc["day_complete"]) == (0, "", True)
+    assert (doc["excluded_sessions"], doc["coverage"][0]["excluded_sessions"]) == (1, 1)
+
+
 def test_claude_workflow_agents_count_once_under_their_parent(tmp_path, capsys):
     root, parent, orphan_parent = _workflow_store(tmp_path)
     code, doc, _out, err = _daily(capsys, "--source", "claude", "exclusive", str(root), *DAY_ARGS)

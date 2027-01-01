@@ -249,6 +249,8 @@ def filesystem_path(
                 source.root,
                 excluded=checked,
             )
+            if companions and operation in ("delete", "prune", "unarchive"):
+                source.check_rollout_layout(path, companions)
     check_companions(companions)
     if (
         operation in _CONFINED_OPERATIONS

@@ -130,7 +130,7 @@ def archive_thread(  # noqa: PLR0913 -- the summary, index and last look are opt
     moves = [(part, landing) for part, landing in moves if part.exists()]
     if grouped:
         assert isinstance(source, CodexSource)
-        source.check_archive_layout(part for part, _ in companions)
+        source.check_rollout_layout(src, (part for part, _ in companions))
         _check_rollout_moves(moves, root)
     if root.resolve() != archive_root().resolve():
         scanner.codex_archive_parts(thread, dest, archive_root())
@@ -217,6 +217,26 @@ def _restore_files(moves: list[tuple[Path, Path]], codex_root: Path | None) -> N
             shutil.move(str(part), str(landing))
 
 
+def _check_recorded_rollout_layout(
+    source: CodexSource, dest: Path, record: dict[str, Any], thread: dict[str, Any]
+) -> None:
+    originals = record.get("originalRolloutPaths")
+    stamps = thread.get("rolloutStamps")
+    if not isinstance(originals, list):
+        originals = list(stamps) if isinstance(stamps, dict) and len(stamps) > 1 else []
+    if not originals:
+        return
+    try:
+        source.check_rollout_layout(
+            dest, (Path(part) for part in originals if isinstance(part, str))
+        )
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"{error}. See Restoring an archived session by hand in "
+            "docs/user/archives-and-retention.md"
+        ) from error
+
+
 def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
     """Put an archived transcript back and clear its archived record.
 
@@ -256,6 +276,8 @@ def restore(reg: dict[str, Any], ts: dict[str, Any]) -> tuple[str, IndexUpdate]:
     scanner.codex_archive_parts(thread, src, root)
     codex = isinstance(source, CodexSource) and parse_codex_rollout(src) is not None
     if codex:
+        assert isinstance(source, CodexSource)
+        _check_recorded_rollout_layout(source, dest, ts, thread)
         dest = uncompressed_path(dest)
         if is_zstd(src):
             dest = dest.with_name(dest.name + ".zst")
