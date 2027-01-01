@@ -1227,6 +1227,7 @@ def test_missing_workflow_file_makes_day_incomplete(tmp_path, relative):
         ("sessions/worker-" + "a" * 31 + "/2026/07/02", False, True),
         ("sessions/worker-" + "a" * 32 + "/extra/2026/07/02", False, True),
         ("sessions/worker-" + "a" * 32, False, True),
+        ("sessions/worker-" + "a" * 32 + "/2026/07/xx", False, True),
         ("archived_sessions/worker-" + "a" * 32, False, False),
         ("archived_sessions/worker-" + "A" * 32, False, True),
         ("archived_sessions/worker-" + "a" * 32 + "/2026/07/02", False, True),
@@ -1238,6 +1239,7 @@ def test_missing_workflow_file_makes_day_incomplete(tmp_path, relative):
         "short",
         "deeper",
         "undated",
+        "not-a-date",
         "archived",
         "archived-uppercase",
         "archived-dated",
@@ -1264,6 +1266,20 @@ def test_missing_codex_session_file_marks_only_supported_folders_incomplete(
         excluded=(Exclusions(), frozenset()),
     )
     assert (coverage.day_complete, coverage.undated_gaps) == (complete, 1)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "rollout-bad.jsonl",
+        "rollout-\uff12026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+    ],
+    ids=["no-thread-id", "non-ascii-digit"],
+)
+def test_codex_worker_file_needs_a_native_rollout_name(tmp_path, name):
+    source = UsageSource(Agent.CODEX, tmp_path, UsageAdmission.EXCLUSIVE)
+    path = tmp_path / "sessions" / ("worker-" + "a" * 32) / "2026/07/02" / name
+    assert not daily_cli._is_session_file(source, path)
 
 
 @pytest.mark.parametrize(
