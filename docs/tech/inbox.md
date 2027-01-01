@@ -70,6 +70,7 @@ active screen's `sync` only when the version changed since the app last synced t
 Otherwise a screen with `render_status` (Home's status line, Roundup's run) redraws just that,
 so roundup, enrich and prune progress never rebuild a list. Prune progress goes straight to the
 Prune screen's bar through `op_progress`.
+A screen that is still mounting is left alone: its `on_mount` and resume handler draw it.
 
 The view is memoized: `InboxApp.view()` and `view_threads()` are rebuilt only when the adopted
 snapshot object or the set of hidden identities changes, and each rebuild gets a new serial.
