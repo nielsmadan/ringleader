@@ -1221,14 +1221,29 @@ def test_missing_workflow_file_makes_day_incomplete(tmp_path, relative):
 @pytest.mark.parametrize(
     ("folder", "vanished", "complete"),
     [
-        ("sessions/worker-" + "a" * 32, False, False),
-        ("sessions/worker-" + "a" * 32, True, False),
-        ("sessions/worker-" + "A" * 32, False, True),
-        ("sessions/worker-" + "a" * 31, False, True),
-        ("sessions/worker-" + "a" * 32 + "/extra", False, True),
-        ("archived_sessions/worker-" + "a" * 32, False, True),
+        ("sessions/worker-" + "a" * 32 + "/2026/07/02", False, False),
+        ("sessions/worker-" + "a" * 32 + "/2026/07/02", True, False),
+        ("sessions/worker-" + "A" * 32 + "/2026/07/02", False, True),
+        ("sessions/worker-" + "a" * 31 + "/2026/07/02", False, True),
+        ("sessions/worker-" + "a" * 32 + "/extra/2026/07/02", False, True),
+        ("sessions/worker-" + "a" * 32, False, True),
+        ("sessions/worker-" + "a" * 32 + "/2026/07/xx", False, True),
+        ("archived_sessions/worker-" + "a" * 32, False, False),
+        ("archived_sessions/worker-" + "A" * 32, False, True),
+        ("archived_sessions/worker-" + "a" * 32 + "/2026/07/02", False, True),
     ],
-    ids=["worker", "vanished-worker", "uppercase", "short", "deeper", "archived"],
+    ids=[
+        "worker",
+        "vanished-worker",
+        "uppercase",
+        "short",
+        "deeper",
+        "undated",
+        "not-a-date",
+        "archived",
+        "archived-uppercase",
+        "archived-dated",
+    ],
 )
 def test_missing_codex_session_file_marks_only_supported_folders_incomplete(
     tmp_path, folder, vanished, complete
@@ -1238,15 +1253,10 @@ def test_missing_codex_session_file_marks_only_supported_folders_incomplete(
     from ringleader.exclusions import Exclusions
 
     root = tmp_path.resolve() / "codex"
-    path = (
-        root
-        / folder
-        / "2026/07/02"
-        / "rollout-2026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
-    )
+    path = root / folder / "rollout-2026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
     path.parent.mkdir(parents=True)
     if vanished:
-        (root / folder).rename(tmp_path / "vanished-worker")
+        (root / "sessions").rename(tmp_path / "vanished-sessions")
     coverage = daily_cli._classify_diagnostics(
         UsageSource(Agent.CODEX, root, UsageAdmission.EXCLUSIVE),
         [UsageDiagnostic(UsageCode.SOURCE_UNAVAILABLE, path, None, None)],
@@ -1258,18 +1268,33 @@ def test_missing_codex_session_file_marks_only_supported_folders_incomplete(
     assert (coverage.day_complete, coverage.undated_gaps) == (complete, 1)
 
 
-def test_codex_worker_symlink_is_outside_daily_scan(tmp_path):
+@pytest.mark.parametrize(
+    "name",
+    [
+        "rollout-bad.jsonl",
+        "rollout-\uff12026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+    ],
+    ids=["no-thread-id", "non-ascii-digit"],
+)
+def test_codex_worker_file_needs_a_native_rollout_name(tmp_path, name):
+    source = UsageSource(Agent.CODEX, tmp_path, UsageAdmission.EXCLUSIVE)
+    path = tmp_path / "sessions" / ("worker-" + "a" * 32) / "2026/07/02" / name
+    assert not daily_cli._is_session_file(source, path)
+
+
+@pytest.mark.parametrize(
+    ("store", "dated"),
+    [("sessions", "2026/07/02"), ("archived_sessions", "")],
+    ids=["live", "archived"],
+)
+def test_codex_worker_symlink_is_outside_daily_scan(tmp_path, store, dated):
     root = tmp_path / "codex"
     target = tmp_path / "elsewhere"
     target.mkdir()
-    folder = root / "sessions" / ("worker-" + "a" * 32)
+    folder = root / store / ("worker-" + "a" * 32)
     folder.parent.mkdir(parents=True)
     folder.symlink_to(target, target_is_directory=True)
-    path = (
-        folder
-        / "2026/07/02"
-        / "rollout-2026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
-    )
+    path = folder / dated / "rollout-2026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
 
     source = UsageSource(Agent.CODEX, root, UsageAdmission.EXCLUSIVE)
     assert not daily_cli._is_session_file(source, path)

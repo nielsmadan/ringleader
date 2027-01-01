@@ -31,7 +31,7 @@ its reader, and is the authority for `--source`'s valid values.
 `daily_cli.py` expands the configured exclusion list (including registry forks, moved archives and
 known transcript paths) plus any `--exclude-id` entries via `exclusions.full_list()`, writes it to
 a temporary mode `0600` JSON file (unlinked on exit, error, `KeyboardInterrupt` and `SIGTERM`), and
-sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.5.0`)
+sends every declared source together with `exclude_file` to the pinned Slugline reader (`>=0.9.0`)
 in one call. Entries rejected by Slugline's stricter format stop the run without echoing configured
 paths or IDs. It adapts native facts (including `parent_session_id` and resolved `root_session_id`) to the day partition in
 `export_core.py`, drops any fact whose session ID or source path is covered by the configured
