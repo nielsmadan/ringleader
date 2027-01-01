@@ -29,6 +29,7 @@ _PROVIDER_NAMES = {
     "antigravity": "Antigravity",
     "droid": "Droid",
     "opencode-go": "OpenCode Go",
+    "vercel-token-pass": "Vercel Token Pass",
     "openrouter": "OpenRouter",
 }
 INBOX_ACTIVITY_ROWS = 30

@@ -20,6 +20,7 @@ from . import (
     opencode_go,
     openrouter,
     remote_http,
+    vercel_token_pass,
 )
 from .accounts import Account, AccountError, Context
 from .key_http import KeyHttpError
@@ -690,6 +691,11 @@ def _subscription_key(run: _Run) -> ProviderResult:
                     secret, transport=run.transport, clock=run.clock, deadline=deadline
                 )
                 return opencode_go.parse(body, secrets=(secret,))
+            if provider == "vercel-token-pass":
+                body = vercel_token_pass.fetch(
+                    secret, transport=run.transport, clock=run.clock, deadline=deadline
+                )
+                return vercel_token_pass.parse(body, secrets=(secret,))
             raise InvalidPayload
         except KeyHttpError as exc:
             raise _ProviderError(exc.diagnostic) from None

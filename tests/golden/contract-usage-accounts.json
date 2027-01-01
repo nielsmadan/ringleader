@@ -85,6 +85,20 @@
     },
     {
       "credential": "token",
+      "display_name": "Vercel Token Pass",
+      "fields": [
+        {
+          "label": "Vercel AI Gateway API key",
+          "name": "api_key",
+          "optional": false
+        }
+      ],
+      "provider": "vercel-token-pass",
+      "scope": "subscription",
+      "url": "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys"
+    },
+    {
+      "credential": "token",
       "display_name": "OpenRouter",
       "fields": [
         {

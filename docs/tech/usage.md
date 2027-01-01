@@ -474,9 +474,9 @@ An added account is a key account (keys in the credential store) or a Codex prof
 `usage/codex-homes/<id>`. Detected accounts are computed on every call and never stored: the
 default Claude Code profile when anything is at `claude-limits.json`, the default Codex home when it holds
 `auth.json`, Antigravity when anything is at its capture path, and one account per provider whose key
-variable is set in rl's environment — or, for environment subscription providers (`droid`, `opencode-go`)
-whose variable is unset, when `usage/remote-v2.json` already holds a saved successful subscription report
-for that account (an unreadable cache is ignored during detection so other accounts remain intact). A
+variable is set in rl's environment — or, for environment subscription providers (`droid`, `opencode-go`,
+`vercel-token-pass`) whose variable is unset, when `usage/remote-v2.json` already holds a saved
+successful subscription report for that account (an unreadable cache is ignored during detection so other accounts remain intact). A
 capture that is not a readable regular file therefore stays
 listed, and its report is `capture_invalid`. Only hidden detected ids are stored. Detected ids hash what was detected, so they are stable without a
 write.
@@ -550,10 +550,11 @@ the wrong kind. The commands without `--account` are unchanged and keep `remote-
 
 ### Key subscription providers
 
-`factory.py` (droid) and `opencode_go.py` (opencode-go) each make one bearer-key GET through
+`factory.py` (droid), `opencode_go.py` (opencode-go) and `vercel_token_pass.py`
+(vercel-token-pass) each make one bearer-key GET through
 `key_http.get_json`, which maps 401, 403, 429 and 503 to `auth_denied`, `scope_denied`,
 `rate_limited` and `service_unavailable` (with `retry_at` from `Retry-After`) and never puts the key
-in a message. Both endpoints are in `remote_http`'s allowlist, so they go through the same worker
+in a message. The endpoints are in `remote_http`'s allowlist, so they go through the same worker
 as the other providers. A response that contains the key is rejected as invalid. They run only
 for usage accounts, through `account_reports._keyed`, with endpoint backoff under the
 `subscription` endpoint name. See the [provider reference](../reference/provider-usage.md) for

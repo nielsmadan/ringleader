@@ -20,7 +20,15 @@ from ..stateio import atomic_write_bytes, sigterm_deferred
 from .remote_types import fingerprint
 from .secret_store import SecretStore, SecretStoreError, valid_secret
 
-Provider = Literal["claude", "codex", "antigravity", "droid", "opencode-go", "openrouter"]
+Provider = Literal[
+    "claude",
+    "codex",
+    "antigravity",
+    "droid",
+    "opencode-go",
+    "vercel-token-pass",
+    "openrouter",
+]
 Origin = Literal["added", "detected"]
 CredentialKind = Literal[
     "claude_profile", "codex_home", "antigravity_capture", "token", "environment"
@@ -32,6 +40,7 @@ PROVIDERS: tuple[Provider, ...] = (
     "antigravity",
     "droid",
     "opencode-go",
+    "vercel-token-pass",
     "openrouter",
 )
 ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -89,6 +98,14 @@ SETUPS: dict[Provider, ProviderSetup] = {
         "token",
         (SecretField("api_key", "OpenCode API key", False, "OPENCODE_API_KEY"),),
         "https://opencode.ai/auth",
+    ),
+    "vercel-token-pass": ProviderSetup(
+        "vercel-token-pass",
+        "subscription",
+        "Vercel Token Pass",
+        "token",
+        (SecretField("api_key", "Vercel AI Gateway API key", False, "AI_GATEWAY_API_KEY"),),
+        "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys",
     ),
     "openrouter": ProviderSetup(
         "openrouter",
@@ -673,7 +690,8 @@ def _setup(provider: str) -> ProviderSetup:
     if setup is None:
         raise AccountError(
             "unknown_provider",
-            "Accounts can be added for codex, droid, opencode-go and openrouter; "
+            "Accounts can be added for codex, droid, opencode-go, vercel-token-pass and "
+            "openrouter; "
             "Claude Code and Antigravity are detected, not added.",
         )
     return setup
