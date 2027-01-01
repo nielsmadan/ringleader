@@ -226,8 +226,8 @@ metadata to work around an uncertain declaration. The command also accepts repea
 list and echoes the requested IDs in `excluded_ids`.
 
 The supported plain JSONL roots are Antigravity's CLI app data directory (`brain/<uuid>`), Claude
-Code's `projects` directory, the Codex home (`sessions` and `archived_sessions`), and the Pi
-sessions directory. Cursor, Devin, Droid and OpenCode are reported as unsupported. Compressed or
+Code's `projects` directory, the Codex home (`sessions` and `archived_sessions`, each
+also with `worker-<32 lowercase hex digits>` folders directly inside), and the Pi sessions directory. Cursor, Devin, Droid and OpenCode are reported as unsupported. Compressed or
 custom layouts are not covered.
 
 Optional filters use only the recorded working directory: `--folder PATH` matches exactly;

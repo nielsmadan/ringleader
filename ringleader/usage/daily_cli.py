@@ -306,11 +306,15 @@ def _is_claude_session_file(parts: tuple[str, ...]) -> bool:
 
 
 def _is_codex_worker_file(root: Path, parts: tuple[str, ...]) -> bool:
+    live = (
+        len(parts) == _CODEX_WORKER_DEPTH
+        and parts[0] == "sessions"
+        and _CODEX_DATE.fullmatch("/".join(parts[2:5])) is not None
+    )
+    archived = len(parts) == _CODEX_ARCHIVE_DEPTH + 1 and parts[0] == "archived_sessions"
     if (
-        len(parts) != _CODEX_WORKER_DEPTH
-        or parts[0] != "sessions"
+        not (live or archived)
         or not _CODEX_WORKER.fullmatch(parts[1])
-        or not _CODEX_DATE.fullmatch("/".join(parts[2:5]))
         or not parts[-1].isascii()
         or not _CODEX_ROLLOUT_UUID.fullmatch(parts[-1])
     ):

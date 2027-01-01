@@ -1404,6 +1404,44 @@ def test_excluded_codex_root_counts_sessions_in_real_worker_folders(tmp_path, ca
     assert (doc["excluded_sessions"], doc["coverage"][0]["excluded_sessions"]) == (1, 1)
 
 
+def _codex_worker_store(tmp_path: Path, store: str) -> tuple[Path, Path]:
+    root = tmp_path.resolve() / "codex"
+    worker = root / store / ("worker-" + "a" * 32)
+    dated = "2026/07/01" if store == "sessions" else ""
+    (root / "sessions").mkdir(parents=True)
+    for folder, sid, tokens in (
+        (root / store, CODEX_OPEN, 100),
+        (worker, CODEX_HIDDEN, 7),
+    ):
+        _jsonl(
+            folder / dated / f"rollout-2026-07-01T22-00-00-{sid}.jsonl",
+            *_codex_rows(sid, tokens),
+        )
+    return root, worker
+
+
+@pytest.mark.parametrize("store", ["sessions", "archived_sessions"])
+def test_codex_worker_session_counts_beside_a_flat_one(tmp_path, capsys, store):
+    root, _worker = _codex_worker_store(tmp_path, store)
+    code, doc, _out, err = _daily(capsys, "--source", "codex", "exclusive", str(root), *DAY_ARGS)
+    assert (code, err, doc["day_complete"]) == (0, "", True)
+    assert sorted((r["session_id"], r["tokens"]["input_tokens"]) for r in doc["increments"]) == [
+        (CODEX_OPEN, 100),
+        (CODEX_HIDDEN, 7),
+    ]
+
+
+@pytest.mark.parametrize("store", ["sessions", "archived_sessions"])
+@pytest.mark.parametrize("by", ["id", "folder"])
+def test_excluded_codex_worker_session_leaves_the_flat_one(tmp_path, capsys, store, by):
+    root, worker = _codex_worker_store(tmp_path, store)
+    listed = {"sessions": [("codex", CODEX_HIDDEN)]} if by == "id" else {"folders": [worker]}
+    world.exclude(tmp_path, **listed)
+    code, doc, _out, err = _daily(capsys, "--source", "codex", "exclusive", str(root), *DAY_ARGS)
+    assert (code, err, doc["day_complete"], doc["excluded_sessions"]) == (0, "", True, 1)
+    assert {r["session_id"] for r in doc["increments"]} == {CODEX_OPEN}
+
+
 def test_excluded_codex_worker_rollout_diagnostics_count_the_thread_once(
     tmp_path, capsys, monkeypatch
 ):
