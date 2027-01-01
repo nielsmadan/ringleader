@@ -6,6 +6,19 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.13.0 - 2027-01-01
+
+### Features
+
+- Show Vercel Token Pass usage in usage limits (#117)
+
+### Fixes
+
+- Keep the analysis index of each agent home when rl analyze runs under another (#111)
+- Prune shows the expired-archive line when it opens during a redraw (#114)
+- Preserve nested Codex rollout paths (#115)
+- Rl usage daily counts Codex sessions in worker folders, live and archived (#116)
+
 ## 0.12.0 - 2026-12-30
 
 ### Features
