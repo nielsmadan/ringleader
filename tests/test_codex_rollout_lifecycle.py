@@ -204,17 +204,49 @@ def test_unarchive_refuses_a_legacy_archive_with_rollouts_from_different_folders
 
 @pytest.mark.parametrize("rollouts", [True], ids=["nested"], indirect=True)
 @pytest.mark.parametrize("command", ["delete", "prune"])
-def test_removing_rollouts_refuses_a_companion_outside_the_session_folder(
+@pytest.mark.parametrize("layout", ["stray-copy", "split-folders"])
+def test_remove_rollouts_across_folders_with_a_valid_picker(
+    capsys, monkeypatch, rollouts, command, layout
+):
+    selector, files = rollouts
+    root = Path(os.environ["CODEX_SESSIONS_DIR"])
+    if layout == "stray-copy":
+        stray = root / "backup" / files[0].name
+        stray.parent.mkdir()
+        shutil.copy2(files[0], stray)
+        parts = (*files, stray)
+    else:
+        flat = root / files[0].relative_to(root / WORKER)
+        _move_rollout(files[0], flat)
+        parts = (flat, *files[1:])
+
+    sid = selector.partition(":")[2]
+    db = _add_codex_state_row(sid, files[1].with_suffix(""))
+    assert _refresh(capsys, selector)["file"] == str(files[-1])
+
+    if command == "delete":
+        _ok(capsys, "session", "delete", selector)
+    else:
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        _ok(capsys, "prune", "--delete")
+
+    assert not any(part.exists() for part in parts)
+    assert _codex_archived_flag(db, sid) == 1
+
+
+@pytest.mark.parametrize("rollouts", [True], ids=["nested"], indirect=True)
+@pytest.mark.parametrize("command", ["delete", "prune"])
+def test_remove_rollouts_keeps_every_part_when_picker_refuses(
     capsys, monkeypatch, rollouts, command
 ):
     selector, files = rollouts
     root = Path(os.environ["CODEX_SESSIONS_DIR"])
-    flat = root / files[0].relative_to(root / WORKER)
-    _move_rollout(files[0], flat)
+    misplaced = root / "backup" / files[1].name
+    _move_rollout(files[1], misplaced)
     sid = selector.partition(":")[2]
-    db = _add_codex_state_row(sid, files[1].with_suffix(""))
-    before = {part: part.read_bytes() for part in (flat, *files[1:])}
-    _refresh(capsys, selector)
+    db = _add_codex_state_row(sid, misplaced.with_suffix(""))
+    before = {part: part.read_bytes() for part in (files[0], misplaced, files[2])}
+    assert _refresh(capsys, selector)["file"] == str(files[-1])
 
     if command == "delete":
         code, _, err = rl(capsys, "session", "delete", selector)
@@ -223,7 +255,7 @@ def test_removing_rollouts_refuses_a_companion_outside_the_session_folder(
         monkeypatch.setattr("builtins.input", lambda _: "y")
         _, err = _ok(capsys, "prune", "--delete")
 
-    assert "split across session folders" in err
+    assert "Codex picker path is outside" in err
     assert {part: part.read_bytes() for part in before} == before
     assert _codex_archived_flag(db, sid) == 0
 

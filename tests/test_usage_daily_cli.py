@@ -1219,18 +1219,19 @@ def test_missing_workflow_file_makes_day_incomplete(tmp_path, relative):
 
 
 @pytest.mark.parametrize(
-    ("folder", "complete"),
+    ("folder", "vanished", "complete"),
     [
-        ("sessions/worker-" + "a" * 32, False),
-        ("sessions/worker-" + "A" * 32, True),
-        ("sessions/worker-" + "a" * 31, True),
-        ("sessions/worker-" + "a" * 32 + "/extra", True),
-        ("archived_sessions/worker-" + "a" * 32, True),
+        ("sessions/worker-" + "a" * 32, False, False),
+        ("sessions/worker-" + "a" * 32, True, False),
+        ("sessions/worker-" + "A" * 32, False, True),
+        ("sessions/worker-" + "a" * 31, False, True),
+        ("sessions/worker-" + "a" * 32 + "/extra", False, True),
+        ("archived_sessions/worker-" + "a" * 32, False, True),
     ],
-    ids=["worker", "uppercase", "short", "deeper", "archived"],
+    ids=["worker", "vanished-worker", "uppercase", "short", "deeper", "archived"],
 )
 def test_missing_codex_session_file_marks_only_supported_folders_incomplete(
-    tmp_path, folder, complete
+    tmp_path, folder, vanished, complete
 ):
     from zoneinfo import ZoneInfo
 
@@ -1244,6 +1245,8 @@ def test_missing_codex_session_file_marks_only_supported_folders_incomplete(
         / "rollout-2026-07-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
     )
     path.parent.mkdir(parents=True)
+    if vanished:
+        (root / folder).rename(tmp_path / "vanished-worker")
     coverage = daily_cli._classify_diagnostics(
         UsageSource(Agent.CODEX, root, UsageAdmission.EXCLUSIVE),
         [UsageDiagnostic(UsageCode.SOURCE_UNAVAILABLE, path, None, None)],

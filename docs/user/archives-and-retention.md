@@ -18,9 +18,9 @@ archived transcript and verifying a byte-for-byte archive copy of each live comp
 
 A Codex thread can have several rollouts. After a revert, the replacement rollout can reference
 earlier turns through `history_base`, so older rollouts can still be needed to read the conversation.
-Ringleader moves the rollouts together and restores each to its original path. All rollouts of a
-thread must be in dated directories directly under `sessions/` or within the same immediate
-subfolder of `sessions/`. Both the plain and compressed copies travel with the rollout when both
+Ringleader moves the rollouts together and restores each to its original path. Archive and restore
+require all rollouts of a thread to be in dated directories directly under `sessions/` or within
+the same immediate subfolder of `sessions/`. Both the plain and compressed copies travel when both
 exist. An exclusion on any part protects the whole thread. Multi-file moves require the live and
 archive directories to share a filesystem that supports hard links.
 

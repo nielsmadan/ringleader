@@ -316,7 +316,7 @@ def _is_codex_worker_file(root: Path, parts: tuple[str, ...]) -> bool:
     ):
         return False
     try:
-        return root.joinpath(*parts[:2]).is_dir(follow_symlinks=False)
+        return not root.joinpath(*parts[:2]).is_symlink()
     except OSError:
         return False
 
