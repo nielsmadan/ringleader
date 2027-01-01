@@ -32,8 +32,6 @@ class CheckoutState:
     branch: str
     head: str
     status: bytes
-    upstream: str | None
-    push_remote: str | None
 
 
 class PublishGitError(RuntimeError):
@@ -134,19 +132,6 @@ def operation_in_progress(checkout: str | Path) -> bool:
     )
 
 
-def _push_remote(checkout: str | Path, branch: str) -> str | None:
-    short_branch = branch.removeprefix("refs/heads/")
-    for key in (
-        f"branch.{short_branch}.pushRemote",
-        "remote.pushDefault",
-        f"branch.{short_branch}.remote",
-    ):
-        remote = optional_git_text(checkout, "config", "--get", key)
-        if remote:
-            return remote
-    return None
-
-
 def read_status(checkout: str | Path) -> bytes:
     try:
         return _git_bytes(
@@ -178,14 +163,6 @@ def inspect_checkout(checkout: str | Path) -> CheckoutState:
         branch=branch,
         head=head,
         status=status,
-        upstream=optional_git_text(
-            checkout,
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ),
-        push_remote=_push_remote(checkout, branch),
     )
 
 
