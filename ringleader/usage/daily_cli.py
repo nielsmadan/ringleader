@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import stat
 import sys
@@ -32,6 +33,7 @@ from slugline.usage import UsageFact as NativeFact
 
 from .. import exclusions as exclusion_list
 from ..agents import canonical_agent
+from ..sources.codex import parse_codex_rollout
 from .claude import is_copied_row
 from .claude import norm_id as _norm_id
 from .codex import is_fork_seed_usage
@@ -247,7 +249,13 @@ _CLAUDE_SUBAGENT_DEPTH = 4
 _CLAUDE_WORKFLOW_STEP_DEPTH = 5
 _CLAUDE_WORKFLOW_AGENT_DEPTH = 6
 _CODEX_LIVE_DEPTH = 5
+_CODEX_WORKER_DEPTH = _CODEX_LIVE_DEPTH + 1
 _CODEX_ARCHIVE_DEPTH = 2
+_CODEX_WORKER = re.compile(r"worker-[0-9a-f]{32}")
+_CODEX_DATE = re.compile(r"[0-9]{4}/[0-9]{2}/[0-9]{2}")
+_CODEX_ROLLOUT_UUID = re.compile(
+    r"rollout-.{2,}[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.jsonl"
+)
 _PI_SUBAGENT_DEPTH = 3
 _ANTIGRAVITY_LOG_DEPTH = 5
 _ANTIGRAVITY_LOGS = frozenset({"transcript_full.jsonl", "transcript.jsonl"})
@@ -273,6 +281,8 @@ def _excluded_session_key(source: UsageSource, path: Path) -> ExcludedKey:
             return (harness, "session", _norm_id(rel.parts[1]))
         if rel.parent == Path("conversations") and rel.suffix == ".db":
             return (harness, "session", _norm_id(rel.stem))
+    if source.agent == Agent.CODEX and (rollout := parse_codex_rollout(path)):
+        return (harness, "session", _norm_id(rollout.thread_id))
     if (
         source.agent == Agent.CODEX or (source.agent == Agent.PI and path.name.endswith(".jsonl"))
     ) and (ids := exclusion_list.ids_in_names((path,))):
@@ -293,6 +303,22 @@ def _is_claude_session_file(parts: tuple[str, ...]) -> bool:
     return (len(parts) == _CLAUDE_WORKFLOW_STEP_DEPTH and name == "step.jsonl") or (
         len(parts) == _CLAUDE_WORKFLOW_AGENT_DEPTH and name.startswith("agent-")
     )
+
+
+def _is_codex_worker_file(root: Path, parts: tuple[str, ...]) -> bool:
+    if (
+        len(parts) != _CODEX_WORKER_DEPTH
+        or parts[0] != "sessions"
+        or not _CODEX_WORKER.fullmatch(parts[1])
+        or not _CODEX_DATE.fullmatch("/".join(parts[2:5]))
+        or not parts[-1].isascii()
+        or not _CODEX_ROLLOUT_UUID.fullmatch(parts[-1])
+    ):
+        return False
+    try:
+        return not root.joinpath(*parts[:2]).is_symlink()
+    except OSError:
+        return False
 
 
 def _is_session_file(source: UsageSource, path: Path) -> bool:
@@ -318,6 +344,7 @@ def _is_session_file(source: UsageSource, path: Path) -> bool:
             and (
                 (len(parts) == _CODEX_LIVE_DEPTH and parts[0] == "sessions")
                 or (len(parts) == _CODEX_ARCHIVE_DEPTH and parts[0] == "archived_sessions")
+                or _is_codex_worker_file(source.root, parts)
             )
         )
     if source.agent == Agent.PI:

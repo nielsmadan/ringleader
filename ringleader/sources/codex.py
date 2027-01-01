@@ -259,6 +259,17 @@ def _live_path(root: Path, part: Path) -> Path:
     return root.joinpath(*name.timestamp[:10].split("-"), part.name)
 
 
+def _dated_rollout_root(root: Path, part: Path) -> Path | None:
+    name = parse_codex_rollout(part)
+    if name is None or not part.is_relative_to(root):
+        return None
+    parts = part.relative_to(root).parts
+    folders = parts[:-4]
+    if len(folders) > 1 or ".." in folders or parts[-4:-1] != tuple(name.timestamp[:10].split("-")):
+        return None
+    return root.joinpath(*folders)
+
+
 def _forms(path: Path) -> Iterator[Path]:
     """The path, then its other form: built only if the first is gone."""
     yield path
@@ -492,12 +503,20 @@ class CodexSource:
             or uncompressed_path(companion).name == uncompressed_path(path).name
         ):
             return path.with_name(companion.name)
-        return _live_path(self.root, companion)
+        dated_root = _dated_rollout_root(self.root, path)
+        if dated_root is None:
+            raise RuntimeError(f"kept {path}: Codex rollout is outside its dated directory")
+        return _live_path(dated_root, companion)
 
-    def check_archive_layout(self, companions: Iterable[Path]) -> None:
-        for part in companions:
-            if part != _live_path(self.root, part):
+    def check_rollout_layout(self, primary: Path, companions: Iterable[Path]) -> None:
+        roots: set[Path] = set()
+        for part in (primary, *companions):
+            dated_root = _dated_rollout_root(self.root, part)
+            if dated_root is None:
                 raise RuntimeError(f"kept {part}: Codex rollout is outside its dated directory")
+            roots.add(dated_root)
+        if len(roots) > 1:
+            raise RuntimeError("kept Codex rollouts split across session folders")
 
     def discover_files(self, files: Iterable[Path]) -> Iterator[RawRef]:
         headers = dict(self._headers)
@@ -718,7 +737,13 @@ class CodexSource:
             return None
         path = Path(row[0])
         name = parse_codex_rollout(path)
-        if name is None or name.thread_id != session_id or path != _live_path(self.root, path):
+        dated_root = _dated_rollout_root(self.root, path)
+        if (
+            name is None
+            or name.thread_id != session_id
+            or dated_root is None
+            or dated_root != _dated_rollout_root(self.root, Path(file_path))
+        ):
             raise CodexStateError(
                 f"Codex picker path is outside the rollouts for {session_id}: {path}"
             )

@@ -18,10 +18,11 @@ archived transcript and verifying a byte-for-byte archive copy of each live comp
 
 A Codex thread can have several rollouts. After a revert, the replacement rollout can reference
 earlier turns through `history_base`, so older rollouts can still be needed to read the conversation.
-Ringleader moves the rollouts together and restores each to its original date directory. Both the
-plain and compressed copies travel with the rollout when both exist. An exclusion on any part
-protects the whole thread. Multi-file moves require the live and archive directories to share a
-filesystem that supports hard links.
+Ringleader moves the rollouts together and restores each to its original path. Archive and restore
+require all rollouts of a thread to be in dated directories directly under `sessions/` or within
+the same immediate subfolder of `sessions/`. Both the plain and compressed copies travel when both
+exist. An exclusion on any part protects the whole thread. Multi-file moves require the live and
+archive directories to share a filesystem that supports hard links.
 
 If a Codex archive or unarchive stops between rollouts, run the same command again. Prune and
 retention keep any thread split across the live store and archive. For a split left by an older
@@ -148,7 +149,11 @@ already compacted are skipped and the rest continue.
 
 ## Restoring an archived session by hand
 
-`rl session unarchive <id>` is the supported path. If you need to do it manually — say the
+If unarchive reports a Codex archive with rollouts split across session folders, its registry
+entry lists where each file came from under `originalRolloutPaths`. Use those paths to locate
+each file's original directory. Check for collisions before restoring files by hand.
+
+`rl session unarchive <id>` is the supported path. For a manual Claude Code restore — say the
 registry record is gone — here is the full procedure. `<slug>` is the encoded-cwd directory name
 (e.g. `-Users-you-wrksp-oss-Foo`), identical on both sides.
 
