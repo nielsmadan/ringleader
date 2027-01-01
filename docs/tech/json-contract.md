@@ -601,9 +601,9 @@ The world also seeds the Usage tab: a fresh Claude status-line capture (so the d
 account reports), one added OpenRouter key account named `Team key` whose keys live in the
 world's `usage-secrets.json` file store (`RINGLEADER_USAGE_SECRET_FILE`, honoured only under the
 `.gui-world` marker), and cached `key` and `credits` reports for it. The build drops
-`CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`, `OPENROUTER_MANAGEMENT_KEY`, `FACTORY_API_KEY`
-and `OPENCODE_API_KEY` from its environment, and `--exports` starts with an `unset` of the same
-five, so a world never reaches the Keychain or a provider.
+`CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`, `OPENROUTER_MANAGEMENT_KEY`, `FACTORY_API_KEY`,
+`OPENCODE_API_KEY` and `AI_GATEWAY_API_KEY` from its environment, and `--exports` starts with an
+`unset` of the same six, so a world never reaches the Keychain or a provider.
 The module ships in the wheel with `devtools/tui_fixture.py`, so a venv holding only a release
 wheel runs it with that venv's `python`.
 
@@ -766,11 +766,11 @@ with `--source` or `--home` (usage error).
 An account is `{id, label, provider, origin}` (an `AccountRef`) plus `scope`, `credential`,
 `signed_in`, `hidden` and `created_at`.
 
-- `provider`: `claude`, `codex`, `antigravity`, `droid`, `opencode-go` or `openrouter`. A client renders an
-  unknown provider or credential as a neutral card.
+- `provider`: `claude`, `codex`, `antigravity`, `droid`, `opencode-go`, `vercel-token-pass` or
+  `openrouter`. A client renders an unknown provider or credential as a neutral card.
 - `origin`: `added` (made by `account add`) or `detected` (found on this machine; never stored).
-- `scope`: `subscription` for claude, codex, antigravity, droid and opencode-go; `token` for
-  openrouter.
+- `scope`: `subscription` for claude, codex, antigravity, droid, opencode-go and
+  vercel-token-pass; `token` for openrouter.
 - `credential`: `claude_profile` (the default Claude Code profile, reported from its status-line
   capture), `codex_home` (a Codex profile folder), `antigravity_capture` (the default Antigravity
   login and/or status-line capture, or a configured `usage.homes` Antigravity home), `token` (keys in the credential store) or
@@ -795,7 +795,7 @@ Detection:
 | Claude Code (`claude_profile`) | anything is at `claude-limits.json` under the state dir |
 | Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
 | Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir, `~/.gemini/antigravity-cli` exists, or `usage.homes` configures an Antigravity home |
-| `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank; for `droid` and `opencode-go`, also when the variable is unset if `usage/remote-v2.json` already holds a saved successful subscription report for that account |
+| `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), `AI_GATEWAY_API_KEY` (vercel-token-pass), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank; for `droid`, `opencode-go` and `vercel-token-pass`, also when the variable is unset if `usage/remote-v2.json` already holds a saved successful subscription report for that account |
 
 ### `usage_accounts`
 
@@ -803,9 +803,9 @@ Detection:
 {"version": 1, "kind": "usage_accounts", "accounts": [Account, ...], "providers": [ProviderSetup, ...]}
 ```
 
-Accounts come in provider order (claude, codex, antigravity, droid, opencode-go, openrouter),
-detected before added, then by label. `providers` lists what `add` accepts, with no Claude or
-Antigravity entry:
+Accounts come in provider order (claude, codex, antigravity, droid, opencode-go,
+vercel-token-pass, openrouter), detected before added, then by label. `providers` lists what
+`add` accepts, with no Claude or Antigravity entry:
 
 ```json
 {"provider": "droid", "scope": "subscription", "display_name": "Droid (Factory)",
@@ -909,7 +909,7 @@ identity. A subscription account yields one result; an OpenRouter account yields
 | `antigravity_capture` | Combines the [Antigravity capture](#antigravity-status-line-capture) and saved `agy usage --json` snapshots (newer timestamp wins; its age decides `stale`). Reading the capture needs no opt-in; on-demand `agy` fetch requires `usage.antigravity_auth agent`. Configured `usage.homes` Antigravity accounts have no capture and report their own `HOME` only. |
 | `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. A folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex. The detected default home needs `usage.codex_auth agent`, else `not_configured`, `opt_in_required`. |
 | `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`, except that in `--cached` mode (and `usage limits`) an `environment` subscription account without its variable returns the newest saved successful report for that account regardless of which key fetched it. |
-| droid, opencode-go | One `subscription` result: Factory's Standard and Droid Core windows (keys `standard:fiveHour` … `core:monthly`), or OpenCode Go's `rolling`, `weekly` and `monthly` meters (plan `Go`). A monthly window has `duration_minutes: null`. |
+| droid, opencode-go, vercel-token-pass | One `subscription` result: Factory's Standard and Droid Core windows (keys `standard:fiveHour` … `core:monthly`), OpenCode Go's `rolling`, `weekly` and `monthly` meters (plan `Go`), or Vercel Token Pass's `rolling` (5-hour, only on plans that have it) and `monthly` limits (plan `Token Pass`; `monthly` has `used_percent: null` when the provider does not give the granted amount; an account without the pass is `ok` with `plan: null` and no windows). A monthly window has `duration_minutes: null`. |
 
 Modes: `--cached` reads the saved report only (`uncached`, `cache_miss` when there is none) and
 never reads a stored key; the default reuses a saved report younger than `usage.cache_seconds`;

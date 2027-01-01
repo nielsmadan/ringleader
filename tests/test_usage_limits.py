@@ -760,6 +760,23 @@ _ENV_PROVIDERS = [
             ("standard:monthly", 10.0),
         ],
     ),
+    (
+        "vercel-token-pass",
+        "AI_GATEWAY_API_KEY",
+        "Vercel Token Pass (environment)",
+        "https://ai-gateway.vercel.sh/v1/credits",
+        {
+            "balance": "3",
+            "token_pass": {
+                "granted": "80",
+                "remaining": "64",
+                "resets_at": "2027-02-01T00:00:00.000Z",
+                "window": None,
+            },
+            "total_used": "7.5",
+        },
+        [("monthly", 20.0)],
+    ),
 ]
 
 _FETCH_PROCESS = """
@@ -801,6 +818,7 @@ def _subprocess_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict
         not in (
             "FACTORY_API_KEY",
             "OPENCODE_API_KEY",
+            "AI_GATEWAY_API_KEY",
             "OPENROUTER_API_KEY",
             "OPENROUTER_MANAGEMENT_KEY",
         )
@@ -813,7 +831,7 @@ def _subprocess_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict
     return env
 
 
-@pytest.mark.parametrize("case", _ENV_PROVIDERS, ids=["opencode-go", "droid"])
+@pytest.mark.parametrize("case", _ENV_PROVIDERS, ids=["opencode-go", "droid", "vercel-token-pass"])
 def test_environment_account_saved_in_one_process_shows_in_another_without_key(tmp_path, case):
     provider, env_var, label, url, body, expected_windows = case
     account_id = detected_id(provider, "environment")

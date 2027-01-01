@@ -12,13 +12,22 @@ from typing import Literal, Protocol, cast
 
 from .homes import HOME_LABEL
 
-Provider = Literal["claude", "codex", "antigravity", "droid", "opencode-go", "openrouter"]
+Provider = Literal[
+    "claude",
+    "codex",
+    "antigravity",
+    "droid",
+    "opencode-go",
+    "vercel-token-pass",
+    "openrouter",
+]
 PROVIDERS: tuple[Provider, ...] = (
     "claude",
     "codex",
     "antigravity",
     "droid",
     "opencode-go",
+    "vercel-token-pass",
     "openrouter",
 )
 ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")

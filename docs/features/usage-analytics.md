@@ -57,7 +57,8 @@ windows` likewise does not cover droid: those figures exist only behind Factory'
 - Usage accounts (`rl usage account`) give each provider login or key its own reports:
   detected ones (the Claude and Antigravity captures, the default Codex login, keys in the
   environment) and added
-  ones (Codex profile folders, Factory, OpenCode Go and OpenRouter keys in the Keychain).
+  ones (Codex profile folders, Factory, OpenCode Go, Vercel AI Gateway and OpenRouter keys in
+  the Keychain).
   `--account=<id>` reads one; the circus app shows them as cards.
 - `rl usage limits` shows every subscription account's saved usage and reset times together,
   offline. Antigravity's figures come from a capture its status line writes, set up by

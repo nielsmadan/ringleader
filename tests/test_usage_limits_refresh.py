@@ -660,6 +660,7 @@ def test_keys_and_environment_stay_isolated_per_provider(
 
     monkeypatch.setenv("FACTORY_API_KEY", "fk-env-secret")
     monkeypatch.setenv("OPENCODE_API_KEY", "oc-env-secret")
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "vck-env-secret")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-env-secret")
     monkeypatch.setenv("OPENROUTER_MANAGEMENT_KEY", "orm-env-secret")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "claude-env-secret")
@@ -681,6 +682,8 @@ def test_keys_and_environment_stay_isolated_per_provider(
             seen_http.append((url, headers.get("Authorization", "")))
         if "factory.ai" in url:
             return HttpReply(200, {}, _factory_body())
+        if "vercel.sh" in url:
+            return HttpReply(200, {}, b'{"token_pass": null}')
         return HttpReply(200, {}, _opencode_body())
 
     monkeypatch.setattr(remote_http, "get", recording_get)
@@ -700,6 +703,7 @@ def test_keys_and_environment_stay_isolated_per_provider(
             "oc-secret-opencode-only",
             "fk-env-secret",
             "oc-env-secret",
+            "vck-env-secret",
             "or-env-secret",
             "orm-env-secret",
             "claude-env-secret",
@@ -710,6 +714,7 @@ def test_keys_and_environment_stay_isolated_per_provider(
     opencode_auths = {auth for url, auth in seen_http if "opencode.ai" in url}
     assert factory_auths == {"Bearer fk-secret-droid-only", "Bearer fk-env-secret"}
     assert opencode_auths == {"Bearer oc-secret-opencode-only", "Bearer oc-env-secret"}
+    assert ("https://ai-gateway.vercel.sh/v1/credits", "Bearer vck-env-secret") in seen_http
 
 
 def test_parallel_refresh_saves_all_accounts_and_respects_profile_lock(

@@ -186,6 +186,7 @@ def isolate_agent_environment(monkeypatch, tmp_path, tmp_path_factory, path_with
         "OPENROUTER_MANAGEMENT_KEY",
         "FACTORY_API_KEY",
         "OPENCODE_API_KEY",
+        "AI_GATEWAY_API_KEY",
         "CODEX_HOME",
         "OPENCODE_DB",
         "RINGLEADER_USAGE_SECRET_FILE",

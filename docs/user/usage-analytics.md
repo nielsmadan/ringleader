@@ -22,16 +22,17 @@ full report.
 
 An account is one place usage is read from. Some are detected: Claude Code (from the status-line
 capture), Antigravity (via `agy` or [its capture](#antigravity)), your default Codex login, and
-`FACTORY_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or
+`FACTORY_API_KEY`, `OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`, `OPENROUTER_API_KEY` or
 `OPENROUTER_MANAGEMENT_KEY` in your environment. Add
 more with `rl usage account add`: a Codex profile (`--provider codex`, which on a terminal signs in
 through `codex login` and prints the account's allowance; use `--device-auth` or
 `--no-device-auth`, defaulting to `--device-auth` over SSH, or `rl usage account sign-in <id>`
-later to finish or renew a login), or a Factory, OpenCode Go or OpenRouter key, which
+later to finish or renew a login), or a Factory, OpenCode Go, Vercel AI Gateway
+(`--provider vercel-token-pass`) or OpenRouter key, which
 rl prompts for and keeps in the macOS Keychain. `rl usage account remove <id>` deletes an added
 account and its key, or hides a detected one (`unhide` brings it back). Once a subscription report
-has been saved for `FACTORY_API_KEY` or `OPENCODE_API_KEY`, that detected account stays visible in
-`rl usage account list`, `rl usage limits`, `rl usage subscription --account=<id> --cached` and the
+has been saved for `FACTORY_API_KEY`, `OPENCODE_API_KEY` or `AI_GATEWAY_API_KEY`,
+that detected account stays visible in `rl usage account list`, `rl usage limits`, `rl usage subscription --account=<id> --cached` and the
 inbox even in processes without the variable, and can still be hidden or unhidden with `remove` and
 `unhide`; online fetches (`rl usage subscription --account=<id>` or `--refresh`, and `r` in the
 inbox) still report `missing_key` when the variable is unset. Read one account with
@@ -81,8 +82,8 @@ Each account's figures are the ones `rl usage subscription --account=<id> --cach
 - Codex and key accounts show the last report fetched for that account. Fetch one with
   `rl usage subscription --account=<id> --refresh`, or press `r` in the inbox. A figure saved by
   `rl usage subscription` without `--account` does not appear here for Codex. For an environment
-  subscription account (`FACTORY_API_KEY`, `OPENCODE_API_KEY`), setting the variable shows only
-  figures fetched with that key; without the variable, `rl usage limits` shows the newest saved
+  subscription account (`FACTORY_API_KEY`, `OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`), setting
+  the variable shows only figures fetched with that key; without the variable, `rl usage limits` shows the newest saved
   successful report for the account (whichever key fetched it), with its age and staleness, while
   an account that was never fetched stays absent. Hide it with `rl usage account remove <id>` when
   you no longer want it shown.

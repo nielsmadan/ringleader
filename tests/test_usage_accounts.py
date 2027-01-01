@@ -88,6 +88,7 @@ def test_empty_list_offers_every_addable_provider(capsys, monkeypatch):
         "codex",
         "droid",
         "opencode-go",
+        "vercel-token-pass",
         "openrouter",
     ]
 

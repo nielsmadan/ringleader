@@ -48,6 +48,7 @@ _ENDPOINTS = frozenset(
         ("openrouter.ai", "/api/v1/credits"),
         ("api.factory.ai", "/api/billing/limits"),
         ("opencode.ai", "/inference/go/v1/usage"),
+        ("ai-gateway.vercel.sh", "/v1/credits"),
     }
 )
 

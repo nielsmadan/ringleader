@@ -107,6 +107,28 @@ and “The response has one meter for each limit: `rolling` for the 5-hour limit
 `monthly`.” Each meter has `status` (`ok` or `rate-limited`), `percent` (0 to 100) and
 `resetsAt` (ISO 8601). The `/zen/go/v1/usage` path some tools use is not allowlisted.
 
+## Vercel Token Pass
+
+`GET https://ai-gateway.vercel.sh/v1/credits` with `Authorization: Bearer <AI Gateway key>`, read
+by `ringleader/usage/vercel_token_pass.py` for vercel-token-pass accounts. Checked on 2027-01-01.
+Vercel's [REST reference](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#check-credit-balance)
+describes `token_pass` as “The team's Token Pass credit, or `null` if the team has no active Token
+Pass”, with `remaining`, `resets_at` and `window`. Amounts are decimal strings.
+
+- `monthly`: the percent used is `(granted - remaining) / granted`, kept between 0 and 100. `granted`
+  was seen in real answers but is not documented. Without it the percent is unknown
+  (`used_percent: null`) and the reset time stays.
+- `remaining` is `null` “if AI Gateway can't read the balance right now”. That reply is
+  `invalid_payload`, so the last saved figure stays.
+- `rolling`: `window` is the “Fixed 5-hour window state for Token Pass ($5 per month), or `null` for
+  Token Pass Plus, legacy plans, or when no window limit is active”. The percent used is
+  `used / limit`. With `null` or no `window` only `monthly` is reported.
+- Without `token_pass`, or with `null`, the report is `ok` with no plan and no windows.
+- An amount that is present but not a number, a `granted` or `limit` of zero or less, or any other
+  form is `invalid_payload`.
+- `balance` (“It doesn't include Token Pass credit”) and `total_used` (“Total credits used to
+  date”) are not reported.
+
 ## Manual checks with configured credentials
 
 Use a terminal with the intended profile and credentials supplied by your environment or
@@ -167,6 +189,7 @@ yourself, not through an agent:
 ```sh
 rl usage account add --provider droid --label Factory        # prompts for the fk- key
 rl usage account add --provider opencode-go --label Go       # prompts for the Go key
+rl usage account add --provider vercel-token-pass --label Vercel  # prompts for the AI Gateway key
 rl usage account list --json
 rl usage subscription --account=<id> --refresh --json
 ```
