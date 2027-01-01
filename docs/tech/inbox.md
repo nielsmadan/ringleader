@@ -67,6 +67,7 @@ another decision's reload.
 Every change to `AppState` bumps its `version`. Writer events, scans, harvest and enrich
 messages, and roundup state call `_rerender`, which runs at most once per refresh: it calls the
 active screen's `sync` only when the version changed since the app last synced that screen.
+A screen that is still mounting is left alone: its `on_mount` and resume handler draw it.
 Otherwise a screen with `render_status` (Home's status line, Roundup's run) redraws just that,
 so roundup, enrich and prune progress never rebuild a list. Prune progress goes straight to the
 Prune screen's bar through `op_progress`.
