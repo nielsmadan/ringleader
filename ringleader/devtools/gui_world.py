@@ -186,6 +186,7 @@ def build_world(root: Path, *, now: datetime, threads: int = 80) -> World:
     (root / "claude-settings.json").write_text(
         json.dumps({"cleanupPeriodDays": 30}), encoding="utf-8"
     )
+    (root / "antigravity-home").mkdir(exist_ok=True)
     bin_dir = root / "bin"
     _write_executable(bin_dir / "claude", CLAUDE_STUB)
     _write_executable(
@@ -213,6 +214,7 @@ def build_world(root: Path, *, now: datetime, threads: int = 80) -> World:
         **secrets_env,
         "RINGLEADER_CLAUDE_SETTINGS": str(root / "claude-settings.json"),
         "RINGLEADER_ANTIGRAVITY_SETTINGS": str(root / "antigravity-cli" / "settings.json"),
+        "RINGLEADER_ANTIGRAVITY_HOME": str(root / "antigravity-home"),
     }
     return World(
         root=root,

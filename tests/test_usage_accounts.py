@@ -114,6 +114,30 @@ def test_detected_accounts_are_stable_ordinary_entries(capsys, monkeypatch, tmp_
     assert first[0]["scope"] == "subscription" and first[3]["scope"] == "token"
 
 
+def test_default_context_takes_the_antigravity_home_from_its_variable(tmp_path):
+    ctx = accounts.default_context(
+        {"HOME": str(tmp_path / "home"), "RINGLEADER_ANTIGRAVITY_HOME": str(tmp_path / "ag")}
+    )
+    assert ctx.default_antigravity_home == tmp_path / "ag"
+    assert ctx.default_codex_home == tmp_path / "home" / ".codex"
+
+
+@pytest.mark.parametrize("given", [{}, {"RINGLEADER_ANTIGRAVITY_HOME": ""}])
+def test_default_context_without_the_variable_takes_the_antigravity_home_from_home(tmp_path, given):
+    ctx = accounts.default_context({"HOME": str(tmp_path / "home"), **given})
+    assert ctx.default_antigravity_home == tmp_path / "home"
+
+
+def test_codex_capture_still_counts_for_the_home_codex_folder_with_the_variable_set(tmp_path):
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (state_dir() / "codex-limits.json").write_text("{}", encoding="utf-8")
+    ctx = accounts.default_context(
+        {"HOME": str(tmp_path / "home"), "RINGLEADER_ANTIGRAVITY_HOME": str(tmp_path / "ag")}
+    )
+    found = accounts.detect(ctx)
+    assert [(a.provider, a.signed_in) for a in found] == [("codex", False)]
+
+
 def test_add_stores_the_secret_and_lists_the_account(capsys, monkeypatch, world):
     outcome = _add_droid(capsys, monkeypatch)
     account = outcome["account"]

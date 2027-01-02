@@ -229,6 +229,26 @@ def test_the_world_seeds_usage_accounts_and_cached_reports(tmp_path, monkeypatch
     assert world.env["RINGLEADER_USAGE_SECRET_FILE"] == str(root.resolve() / "usage-secrets.json")
 
 
+def test_the_world_hides_the_host_antigravity_account(tmp_path, monkeypatch, capsys):
+    from ringleader.cli import main
+
+    host = tmp_path / "host"
+    (host / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(host))
+    world = gui_world.build_world(tmp_path / "w", now=datetime.now(UTC), threads=40)
+    for name, value in world.env.items():
+        monkeypatch.setenv(name, value)
+    assert main(["usage", "account", "list", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)["accounts"]
+    assert [(a["provider"], a["origin"]) for a in listed] == [
+        ("claude", "detected"),
+        ("openrouter", "added"),
+    ]
+    ag_home = Path(world.env["RINGLEADER_ANTIGRAVITY_HOME"])
+    assert ag_home == (tmp_path / "w").resolve() / "antigravity-home"
+    assert ag_home.is_dir()
+
+
 def test_exports_unset_provider_credentials_first(tmp_path, capsys):
     assert gui_world.main(["--root", str(tmp_path / "w"), "--threads", "40", "--exports"]) == 0
     first = capsys.readouterr().out.splitlines()[0]

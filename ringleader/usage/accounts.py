@@ -215,6 +215,7 @@ class Context:
     default_antigravity_home: Path = field(default_factory=Path.home)
     antigravity_homes: tuple[tuple[str, Path], ...] = ()
     codex_capture_path: Path | None = None
+    default_home: Path = field(default_factory=Path.home)
 
 
 def default_context(environment: Mapping[str, str] | None = None) -> Context:
@@ -231,6 +232,7 @@ def default_context(environment: Mapping[str, str] | None = None) -> Context:
     except (OSError, ValueError, TypeError, RecursionError):
         pass
     default_home = Path(os.path.abspath(env.get("HOME") or Path.home()))
+    antigravity_home = Path(os.path.abspath(env.get("RINGLEADER_ANTIGRAVITY_HOME") or default_home))
     return Context(
         store_path=root / "accounts.json",
         codex_homes=root / "codex-homes",
@@ -240,9 +242,10 @@ def default_context(environment: Mapping[str, str] | None = None) -> Context:
         capture_path=claude_limits.default_capture_path(),
         antigravity_capture_path=antigravity_limits.default_capture_path(),
         default_codex_home=Path(os.path.abspath(env.get("CODEX_HOME") or default_home / ".codex")),
-        default_antigravity_home=default_home,
+        default_antigravity_home=antigravity_home,
         antigravity_homes=tuple(antigravity_homes),
         codex_capture_path=codex_limits.default_capture_path(),
+        default_home=default_home,
     )
 
 
@@ -458,7 +461,7 @@ def detect(context: Context) -> list[Account]:
             )
         )
     codex_home = str(context.default_codex_home)
-    home_codex = Path(os.path.realpath(context.default_antigravity_home / ".codex"))
+    home_codex = Path(os.path.realpath(context.default_home / ".codex"))
     codex_capture = (
         context.codex_capture_path
         if context.codex_capture_path is not None

@@ -595,7 +595,9 @@ empty for any project directory ending in `/proj-00`), plus a fake `hooklinesink
 one running session. Its config points `ai_command_prefix` at `fake-harvest`. It refuses to build
 inside `~/.local/share`, `~/.claude`, `~/.codex`, `~/.factory`, `~/.pi` or `~/.cursor`, and refuses to replace
 any existing directory without a `.gui-world` marker, and any path that is not a directory. `--exports` prints `export KEY=value` lines
-for every agent's store override and the XDG data variables, `RINGLEADER_CLAUDE_SETTINGS`, and a `PATH` that puts `bin/` first.
+for every agent's store override and the XDG data variables, `RINGLEADER_CLAUDE_SETTINGS`,
+`RINGLEADER_ANTIGRAVITY_HOME` (an empty Antigravity home inside the world, so a `usage account list`
+never reports the host's Antigravity account from `~/.gemini/antigravity-cli`), and a `PATH` that puts `bin/` first.
 Source them (and `unset OPENCODE_DB`) before running `rl`; `--registry` alone is not isolation.
 The world also seeds the Usage tab: a fresh Claude status-line capture (so the detected Claude
 account reports), one added OpenRouter key account named `Team key` whose keys live in the
