@@ -303,8 +303,9 @@ builds its argv from the request, parses only its CLI JSON protocol 1 (envelope 
   text of a deleted session from its index files. A successful search is therefore no proof that
   those files are clean; `slimetrail forget --check` is.
   `rl data exclusions --forget` runs `slimetrail forget` when the search index directory exists.
-  Its time limit grows with the index (`forget_timeout()`), because a killed scrub starts over; the
-  timeout error names the direct command, which reads the list file left in the state directory.
+  Its time limit grows with the index (`forget_timeout()`), since scrubbing a large index takes
+  time (and slimetrail versions before 0.8.0 start over if killed); the timeout error names the
+  direct command, which reads the list file left in the state directory.
 - **Killing a search:** `KillableRunner` is the runner a caller can stop from another thread.
   `kill()` SIGKILLs the command it is running and every later command returns at once with
   `-SIGKILL`, so a kill that lands before the spawn still stops it. `killed` lets the caller

@@ -222,7 +222,7 @@ An analysis index you keep elsewhere with `rl analyze --index DIR` is reached on
 add `--index DIR` to either command. The next `rl analyze --index DIR` also cleans it. The indexes of
 all your agent homes in one directory are cleaned together.
 
-The read-only check asks slimetrail 0.7.0 or newer (`slimetrail forget --check`) whether its search index still holds text of listed sessions without writing anything, and reports `clear`, how many listed sessions it holds, or `not checked` with the reason (for example with an older or missing slimetrail). Run `rl data exclusions --forget` to scrub it.
+The read-only check asks slimetrail 0.7.0 or newer (`slimetrail forget --check`) whether its search index still holds text of listed sessions without writing anything, and reports `clear`, how many listed sessions it holds, or `not checked` with the reason (for example with an older or missing slimetrail). Run `rl data exclusions --forget` to scrub it; if it still reports `not checked` (not cleared) afterwards — which can happen when Antigravity sessions were indexed directly by slimetrail without an exclusion list — run the `slimetrail index --agent antigravity` command that `rl data exclusions` prints so slimetrail reads their parent links and clears any excluded descendants.
 
 A later scan does not bring the text back while the exclusion stands. Run `rl data exclusions --forget`
 once after adding an exclusion so any text already copied into the registry, analysis index
@@ -236,6 +236,6 @@ version of `rl` that already removed excluded rows without recording an unfinish
 `rl data exclusions --forget` once to vacuum and truncate the WAL of every analysis index file.
 When a slimetrail search index exists, `--forget` runs `slimetrail forget` with the expanded
 exclusion list (requiring slimetrail 0.5.0 or newer).
-This can take several minutes on an index of a few gigabytes. Let it finish: a stopped run starts over.
+This can take several minutes on an index of a few gigabytes. Slimetrail 0.8.0 and newer keep progress if a run is stopped; older versions from `PATH` start over.
 This does not delete a saved harvest or a handoff export (remove its file), and does not reach the
 summaries `rl analyze` generated for issues that span sessions.

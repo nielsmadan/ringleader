@@ -108,6 +108,11 @@ def _format_search_index_line(check: slimetrail.SearchIndexCheck) -> str:
             f"search index: holds {check.sessions} listed {noun} "
             "(run `rl data exclusions --forget` to scrub it)"
         )
+    if check.reason == "not_cleared":
+        base = _SEARCH_INDEX_REASONS["not_cleared"]
+        if (cmd := slimetrail.antigravity_index_command()) is not None:
+            return f"search index: not checked ({base}; if it stays not cleared, run `{cmd}`)"
+        return f"search index: not checked ({base})"
     detail = (
         _SEARCH_INDEX_REASONS.get(check.reason, "reason unknown")
         if check.reason is not None
@@ -247,8 +252,7 @@ def cmd_exclusions(argv: list[str]) -> int:
         return 1 if emitted and emitted[0].get("failedIndexes") else 0
     if args.forget and sys.stderr.isatty():
         print(
-            "scrubbing the indexes; on a large search index this can take several minutes, "
-            "and stopping it starts over",
+            "scrubbing the indexes; on a large search index this can take several minutes",
             file=sys.stderr,
         )
     doc, search_index = work()
