@@ -775,6 +775,66 @@ def test_exclusions_readonly_not_checked_reasons(
     assert f"search index: not checked ({expected_text})" in out_text
 
 
+def test_exclusions_not_cleared_prints_index_command_when_state_file_current(
+    tmp_path, capsys, monkeypatch
+):
+    world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
+    slimetrail.prepare_exclude_file(exclusions.current())
+    fake_bin = tmp_path / "slimetrail"
+    monkeypatch.setattr(
+        slimetrail,
+        "resolve_binary",
+        lambda: slimetrail.BinaryChoice(fake_bin, "bundled"),
+    )
+    monkeypatch.setattr(
+        slimetrail,
+        "check_forget",
+        lambda **_kw: slimetrail.SearchIndexCheck("not_checked", None, "not_cleared"),
+    )
+
+    code, out, err = rl(capsys, "data", "exclusions")
+    assert code == 0
+    assert err == ""
+    expected_cmd = (
+        f"{fake_bin} index --format json --exclude-file "
+        f"{paths.slimetrail_exclusions_path()} --agent antigravity"
+    )
+    assert f"if it stays not cleared, run `{expected_cmd}`" in out
+
+
+def test_exclusions_not_cleared_omits_index_command_when_state_file_stale(
+    tmp_path, capsys, monkeypatch
+):
+    world.exclude(tmp_path, sessions=[("codex", session_id("codex", "hidden"))])
+    slimetrail.prepare_exclude_file(exclusions.current())
+    world.exclude(
+        tmp_path,
+        sessions=[
+            ("codex", session_id("codex", "hidden")),
+            ("codex", session_id("codex", "other")),
+        ],
+    )
+    fake_bin = tmp_path / "slimetrail"
+    monkeypatch.setattr(
+        slimetrail,
+        "resolve_binary",
+        lambda: slimetrail.BinaryChoice(fake_bin, "bundled"),
+    )
+    monkeypatch.setattr(
+        slimetrail,
+        "check_forget",
+        lambda **_kw: slimetrail.SearchIndexCheck("not_checked", None, "not_cleared"),
+    )
+
+    code, out, err = rl(capsys, "data", "exclusions")
+    assert code == 0
+    assert err == ""
+    assert (
+        "search index: not checked (no listed session was found, but earlier text is not "
+        "confirmed gone; run `rl data exclusions --forget` to settle it)"
+    ) in out
+
+
 def test_slimetrail_check_forget_older_missing_timeout_and_bad_output(tmp_path, monkeypatch):
     import subprocess
 

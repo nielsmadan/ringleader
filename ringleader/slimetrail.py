@@ -369,6 +369,27 @@ def forget_check_argv(binary: Path | str, *, exclude_file: Path) -> list[str]:
     return _argv(binary, "forget", ("--check",), exclude_file=exclude_file)
 
 
+def antigravity_index_command(excluded: exclusions.Exclusions | None = None) -> str | None:
+    if exclusions.has_consulted_registries():
+        return None
+    active = exclusions.current() if excluded is None else excluded
+    if not active:
+        return None
+    exclude_file = paths.slimetrail_exclusions_path()
+    try:
+        stored = json.loads(exclude_file.read_text(encoding="utf-8"))
+        expected = exclusions.expand_for_tool(exclusions.full_list(excluded=active))
+    except (OSError, ValueError, exclusions.ExclusionError):
+        return None
+    if stored != expected:
+        return None
+    try:
+        binary = resolve_binary().path
+    except SlimetrailUnavailable:
+        return None
+    return shlex.join(index_argv(binary, ("antigravity",), exclude_file=exclude_file))
+
+
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
@@ -998,8 +1019,8 @@ def start_index(
 
 
 def forget_timeout(size: int | None) -> int:
-    """Seconds a scrub may take. It rewrites the index, and a killed one starts over, so the
-    limit only ends a hung process."""
+    """Seconds a scrub may take. It can rewrite a large index (and older slimetrail versions
+    start over if killed), so the limit only ends a hung process."""
     if size is None:
         return FORGET_UNSIZED_SECONDS
     return FORGET_BASE_SECONDS + math.ceil(size / 1e9 * FORGET_SECONDS_PER_GB)
@@ -1030,10 +1051,7 @@ def forget(
     except SlimetrailTimeout as e:
         if prepared.ephemeral:
             raise
-        raise SlimetrailTimeout(
-            f"{e}; running it again starts over, so finish it without a time limit: "
-            f"{shlex.join(argv)}"
-        ) from e
+        raise SlimetrailTimeout(f"{e}; finish it without a time limit: {shlex.join(argv)}") from e
     finally:
         if prepared.ephemeral:
             with contextlib.suppress(OSError):

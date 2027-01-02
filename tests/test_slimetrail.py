@@ -1392,7 +1392,7 @@ def test_forget_and_cli_exclusions_forget_cover_success_failure_and_unrecognized
     monkeypatch.setattr("sys.stderr.isatty", lambda: True)
     code, out, err = rl(capsys, "data", "exclusions", "--forget")
     assert code == 0
-    assert "stopping it starts over" in err
+    assert "on a large search index this can take several minutes" in err
     assert f"scrubbed search index: {idx_dir} (1 session removed)" in out
     assert "no analysis index to scrub" not in out
     assert "secret-1" not in out and "secret-1" not in err
