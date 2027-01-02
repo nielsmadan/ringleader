@@ -45,6 +45,7 @@ rl usage limits
 rl usage limits --json
 rl usage limits --refresh --older-than 9m
 rl usage limits --refresh --older-than 9m --timeout 60s --json
+rl usage limits --refresh --strict
 ```
 
 One block for each subscription account: how much of each window is used and when it resets.
@@ -73,6 +74,15 @@ fetched, and then prints all accounts:
   are not failures) and exit code `1` means at least one account failed or the account list/config
   could not be read, in both text and `--json` output. `--json` adds a `refresh` array describing
   what the call did for each account (`refreshed`, `fresh`, `failed`, or `not_fetchable`).
+- For scheduled runs, `--strict` (requires `--refresh`) also exits `1` when an account cannot be
+  fetched because a program, login or key is missing (`not_configured`, `not_signed_in`,
+  `missing_key`). Capture-only (`capture_only`) and opted-out (`opt_in_required`) accounts still
+  exit `0`. The output is the same as without it. `--strict` cannot detect an account that is not
+  listed (an environment-key account that was never fetched and has no key set, or the default
+  Codex login once it is signed out and has no session-end capture) or a login reading you turned
+  off by accident. A missing program, login or key also goes unnoticed while the saved figure is
+  still fresh under `--older-than`. If you expect particular accounts or ages, check the `--json`
+  output for them.
 
 Each account's figures are the ones `rl usage subscription --account=<id> --cached` shows:
 

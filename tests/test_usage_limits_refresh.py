@@ -15,6 +15,7 @@ from ringleader.config import Config, save_config
 from ringleader.paths import state_dir
 from ringleader.usage import (
     account_refresh,
+    account_reports,
     accounts,
     remote_cache,
     remote_http,
@@ -24,6 +25,7 @@ from ringleader.usage.accounts import detected_id
 from ringleader.usage.provider_environment import REPORT_CREDENTIALS
 from ringleader.usage.remote_cache import CacheKey, RemoteCache
 from ringleader.usage.remote_types import (
+    AccountRef,
     HttpReply,
     ProviderResult,
     QuotaWindow,
@@ -304,6 +306,8 @@ def test_flag_validation_and_plain_limits_unchanged(capsys: pytest.CaptureFixtur
     for bad_args in (
         ("limits", "--older-than", "9m"),
         ("limits", "--timeout", "30s"),
+        ("limits", "--strict"),
+        ("limits", "--strict", "--json"),
         ("limits", "--refresh", "--older-than", "9"),
         ("limits", "--refresh", "--older-than", "-5m"),
         ("limits", "--refresh", "--older-than", "abc"),
@@ -491,6 +495,90 @@ def test_not_fetchable_and_hidden_accounts_exit_zero(
     code, out, _ = _run(capsys, "limits", "--refresh", "--json")
     assert code == 0
     assert ANTIGRAVITY_ID not in [e["account"]["id"] for e in json.loads(out)["refresh"]]
+
+
+@pytest.mark.parametrize(
+    ("code", "strict_failure"),
+    [
+        ("capture_only", False),
+        ("opt_in_required", False),
+        ("not_configured", True),
+        ("not_signed_in", True),
+        ("missing_key", True),
+        ("some_new_code", True),
+    ],
+)
+def test_strict_failures_by_not_fetchable_code(code: str, strict_failure: bool) -> None:
+    ref = AccountRef(CODEX_A, "Codex", "codex", "added")
+    entries = (
+        account_refresh.RefreshEntry(ref, "refreshed"),
+        account_refresh.RefreshEntry(ref, "fresh"),
+        account_refresh.RefreshEntry(ref, "not_fetchable", code),
+    )
+    doc = account_refresh.RefreshLimitsDocument((), entries)
+    assert (doc.has_failures, doc.has_strict_failures) == (False, strict_failure)
+
+
+def test_strict_keeps_failed_entry() -> None:
+    ref = AccountRef(CODEX_A, "Codex", "codex", "added")
+    entries = (account_refresh.RefreshEntry(ref, "failed", "timeout"),)
+    assert account_refresh.RefreshLimitsDocument((), entries).has_strict_failures
+
+
+def test_strict_keeps_top_level_diagnostic() -> None:
+    doc = account_refresh.RefreshLimitsDocument((), (), account_reports.INVALID_CONFIG)
+    assert doc.has_strict_failures
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+@pytest.mark.parametrize("missing", ["not_configured", "not_signed_in", "missing_key"])
+def test_strict_exits_one_for_unfetchable_account_with_same_output(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str,
+    output: tuple[str, ...],
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path / "no-programs"))
+    _write_claude_capture()
+    if missing == "missing_key":
+        _save_snapshot(
+            "opencode-go",
+            detected_id("opencode-go", "environment"),
+            accounts.environment_fingerprint("OPENCODE_API_KEY", "oc-old"),
+            percent=42.0,
+            age=timedelta(minutes=30),
+        )
+    else:
+        _add_account(capsys, monkeypatch, account_id=CODEX_A, provider="codex", label="Codex")
+    if missing == "not_configured":
+        _sign_in_codex(CODEX_A)
+    argv = ("limits", "--refresh", *output)
+    plain = _run(capsys, *argv)
+    strict = _run(capsys, *argv, "--strict")
+    assert (plain[0], strict[0]) == (0, 1)
+    assert strict[1:] == plain[1:]
+
+
+def test_strict_exits_zero_when_fresh_figure_covers_a_missing_key(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write_claude_capture()
+    _make_antigravity_home(Path.home())
+    _save_snapshot(
+        "opencode-go",
+        detected_id("opencode-go", "environment"),
+        accounts.environment_fingerprint("OPENCODE_API_KEY", "oc-old"),
+        percent=42.0,
+        age=timedelta(minutes=5),
+    )
+    code, out, _ = _run(capsys, "limits", "--refresh", "--strict", "--older-than", "9m", "--json")
+    assert code == 0
+    assert sorted((e["outcome"], e["code"] or "") for e in json.loads(out)["refresh"]) == [
+        ("fresh", ""),
+        ("not_fetchable", "capture_only"),
+        ("not_fetchable", "opt_in_required"),
+    ]
 
 
 def test_hanging_and_failing_beside_good_reaps_children_and_preserves_stale(

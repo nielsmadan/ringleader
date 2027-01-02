@@ -973,7 +973,7 @@ only the account list, the config file, the saved captures (`claude-limits.json`
 starts no process. A figure saved by `rl usage subscription` without `--account` lives in
 `usage/remote-v1.json` and does not appear.
 
-With `--refresh` (and optional `--older-than DURATION` and `--timeout DURATION`), the document
+With `--refresh` (and optional `--older-than DURATION`, `--timeout DURATION` and `--strict`), the document
 keeps `"version": 1`, `"kind": "usage_limits"`, `"diagnostic"` and `"results"`, and adds a
 `"refresh"` array in account order with one entry per visible subscription account:
 
@@ -997,6 +997,14 @@ In `--refresh` mode, exit code `0` means no account failed (`fresh` and `not_fet
 failures) and exit code `1` means at least one account failed or a top-level `diagnostic` is set,
 in both text and `--json` modes. Plain `rl usage limits --json` omits `"refresh"` and stays
 unchanged.
+
+`--strict` (requires `--refresh`, else exit `2`) changes only the exit code: a `not_fetchable`
+entry with any `code` other than `capture_only` or `opt_in_required` also gives `1`. It cannot
+detect an account that is not listed (an environment-key account never saved and with no key set,
+or the signed-out default Codex login with no session-end capture), or a login reading turned off
+by accident (`opt_in_required`). A missing program, login or key is also masked by a figure still
+`fresh` under `--older-than`. A caller that expects specific accounts or ages checks the document
+for them.
 
 A top-level `diagnostic` (`list_unreadable` or `invalid_config`) means `results` is `[]` (and
 `refresh` is `[]` in `--refresh` mode). An account whose saved data cannot be read gives an

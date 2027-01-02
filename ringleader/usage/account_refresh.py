@@ -54,6 +54,7 @@ CAPTURE_ONLY = Diagnostic("capture_only", "Claude usage comes from the status-li
 DEFAULT_REFRESH_TIMEOUT = 60.0
 _REAP_GRACE = 1.0
 _POLL_SLICE = 0.05
+_STRICT_NONFATAL_CODES = (CAPTURE_ONLY.code, "opt_in_required")
 _MAX_WORKERS = 32
 _AGE_UNITS: dict[str, int] = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 _AGE_PATTERN = re.compile(r"([0-9]+)(s|m|h|d|w)")
@@ -103,6 +104,13 @@ class RefreshLimitsDocument:
     def has_failures(self) -> bool:
         return self.diagnostic is not None or any(
             entry.outcome == "failed" for entry in self.refresh
+        )
+
+    @property
+    def has_strict_failures(self) -> bool:
+        return self.has_failures or any(
+            entry.outcome == "not_fetchable" and entry.code not in _STRICT_NONFATAL_CODES
+            for entry in self.refresh
         )
 
     def to_json(self) -> str:
