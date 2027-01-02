@@ -150,10 +150,10 @@ interactive terminal outside an agent session; elsewhere it prints usage.
 
 ## Releases
 
-The user cuts releases with `just release`. Never tag by hand and never re-tag: a failed publish is
-retried with `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. The circus app pins a release by
-version and wheel hash, so anything it should pick up needs a release. See "Releasing" in
-`README.md`.
+Release only when asked to, or when releasing is your role, and only with `just release`. Never tag
+by hand and never re-tag: a failed publish is retried with
+`gh workflow run release.yml --ref main -f tag=vX.Y.Z`. The circus app pins a release by version and
+wheel hash, so anything it should pick up needs a release. See "Releasing" in `README.md`.
 
 ## Reference
 
