@@ -140,11 +140,13 @@ takes `--sessions FILE|-`, a list of exact session IDs from the caller, and touc
 
 - `rl cleanup list [--limit N] [--json]` — which listed sessions to judge now, and why the others
   are skipped.
-- `rl cleanup read ID [--max-chars N] [--json]` — one session's text and fingerprint.
-- `rl cleanup record ID --outcome harvested|nothing|unfinished --if-fingerprint FP
-  [--from-file FILE|-] [--json]` — save the outcome for exactly that content.
+- `rl cleanup read ID [--max-chars N] [--again] [--json]` — one session's text and fingerprint.
+  `--again` re-reads a session whose outcome is `nothing`, `worthless` or `unfinished`.
+- `rl cleanup record ID --outcome harvested|nothing|unfinished|worthless --if-fingerprint FP
+  [--from-file FILE|-] [--repo PATH] [--json]` — save the outcome for exactly that content.
+  `--from-file` and `--repo` go only with `harvested`.
 - `rl cleanup apply [--limit N] [--dry-run] [--json]` — archive what has an outcome, and report.
-  Deletes only if the user has set `cleanup.delete on`.
+  Deletes only `worthless` sessions, and only if the user has set `cleanup.delete on`.
 
 Usage subcommands (`rl usage`) cover local token accounting, subscription quotas and
 OpenRouter reports. The `usage` skill uses them to inspect usage:

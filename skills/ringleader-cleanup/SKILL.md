@@ -75,12 +75,22 @@ or `apply` itself fails, stop and report it. A run that is cut short needs no re
 |---|---|
 | `unfinished` | Work was started and its end is not shown: an open question, a failing check, a plan not carried out, changes neither committed nor dropped, or an agent stopped mid-task |
 | `harvested` | The work is done, and the session holds something from the list below |
-| `nothing` | The work is done and its result is kept elsewhere (merged, committed, answered), or the session is a dead end: opened and abandoned, a test prompt, a failed start |
+| `nothing` | The work is done and its result is kept elsewhere (merged, committed, answered), or the session is a dead end. `rl cleanup` may archive it but never deletes it |
+| `worthless` | A dead end with nothing anyone would want to read again: opened and abandoned, a test prompt, a failed start. It may be deleted for good |
 
 **When in doubt, leave the session.** Record `unfinished` if you cannot tell whether the work is
 done. If text was left out (`leftOutChars` above 0) and you need it, read again with a larger
-`--max-chars`. If you still cannot judge it, record nothing and go on. Do not use `nothing` as a
-way out: it is the one outcome that can lead to deletion.
+`--max-chars`. If you still cannot judge it, record no outcome and go on. Do not use `worthless`
+as a way out: it is the one outcome that can lead to deletion. If you cannot tell whether a
+finished session is `nothing` or `worthless`, record `nothing`.
+
+Record `worthless` only if `read` showed all conversation text (`leftOutChars` and `leftOutItems`
+both `0`), the session has under 12 messages and it has no companion files with content
+(`companionFiles` is `0`). If `rl` refuses `worthless` for any reason other than a changed session,
+record `nothing`. Tool calls are not shown: if `omittedToolItems` is not `0`, something was run, so
+record `worthless` only if the text shows that nothing came of it. A `worthless`
+session is deleted only if the user has turned deleting on and every other condition holds;
+otherwise `rl` archives it, lists it under `would_delete` or leaves it for now.
 
 ### What to harvest
 
