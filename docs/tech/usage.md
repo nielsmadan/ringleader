@@ -544,7 +544,8 @@ thread pool under one shared monotonic deadline (`--timeout`, default `60s`). Th
 shared cancellation event propagate into `codex_subscription`, `antigravity_subscription`,
 `remote_http`, `KeychainStore` and `RemoteCache._lock`; the main thread handles `SIGINT`/`SIGTERM`
 to cancel all workers and reap every child process before exiting, and cache writes are serialized
-so parallel saves lose no result.
+so parallel saves lose no result. The exit code comes from `RefreshLimitsDocument.has_failures`, or
+from `has_strict_failures` with `--strict`.
 
 `--cached` uses the fingerprint stored in the list (or derived from the environment value), so
 an offline read never touches the Keychain. When an environment subscription account's variable is

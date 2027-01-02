@@ -620,7 +620,17 @@ def _cmd_limits(argv: list[str], prog: str) -> int:
         metavar="DURATION",
         help=f"with --refresh, overall deadline for all fetches (default {int(DEFAULT_REFRESH_TIMEOUT)}s)",
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "with --refresh, also exit 1 when an account cannot be fetched for want of a "
+            "program, login or key (capture-only and opted-out accounts still exit 0)"
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.strict and not args.refresh:
+        parser.error("--strict requires --refresh")
     if args.older_than is not None and not args.refresh:
         parser.error("--older-than requires --refresh")
     if args.timeout is not None and not args.refresh:
@@ -639,7 +649,8 @@ def _cmd_limits(argv: list[str], prog: str) -> int:
             parser.error(str(exc))
     if args.refresh:
         refreshed = refresh_limits(clock=utc_now, older_than=older_than, timeout=timeout)
-        exit_code = 1 if refreshed.has_failures else 0
+        failed = refreshed.has_strict_failures if args.strict else refreshed.has_failures
+        exit_code = 1 if failed else 0
         if args.json:
             print(refreshed.to_json())
             return exit_code
