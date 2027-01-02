@@ -1,7 +1,6 @@
 import os
 import signal
 import stat
-import subprocess
 import sys
 import threading
 import time
@@ -195,10 +194,10 @@ def _zombie(pid_file):
     text = pid_file.read_text().strip() if pid_file.exists() else ""
     if not text:
         return False
-    state = subprocess.run(
-        ["ps", "-o", "stat=", "-p", text], capture_output=True, text=True, check=False
-    ).stdout
-    return state.strip().startswith("Z")
+    try:
+        return os.waitid(os.P_PID, int(text), os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return False
 
 
 def test_cancelling_a_child_that_already_exited_still_reaps_it(tmp_path):
