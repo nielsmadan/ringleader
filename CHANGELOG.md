@@ -6,6 +6,12 @@ User-facing changes to ringleader. While it is on `0.x`, a minor release may bre
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.14.0 - 2027-01-02
+
+### Features
+
+- Show Codex limits in usage limits without the login opt-in (#118)
+
 ## 0.13.0 - 2027-01-01
 
 ### Features
