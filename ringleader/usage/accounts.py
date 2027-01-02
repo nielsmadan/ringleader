@@ -214,11 +214,12 @@ class Context:
     default_codex_home: Path
     default_antigravity_home: Path = field(default_factory=Path.home)
     antigravity_homes: tuple[tuple[str, Path], ...] = ()
+    codex_capture_path: Path | None = None
 
 
 def default_context(environment: Mapping[str, str] | None = None) -> Context:
     from ..config import load_config  # noqa: PLC0415
-    from . import antigravity_limits, claude_limits, homes  # noqa: PLC0415
+    from . import antigravity_limits, claude_limits, codex_limits, homes  # noqa: PLC0415
 
     env = dict(os.environ if environment is None else environment)
     root = state_dir() / "usage"
@@ -238,9 +239,10 @@ def default_context(environment: Mapping[str, str] | None = None) -> Context:
         claude_profile=claude_config_dir(),
         capture_path=claude_limits.default_capture_path(),
         antigravity_capture_path=antigravity_limits.default_capture_path(),
-        default_codex_home=Path(os.path.abspath(env.get("CODEX_HOME") or Path.home() / ".codex")),
+        default_codex_home=Path(os.path.abspath(env.get("CODEX_HOME") or default_home / ".codex")),
         default_antigravity_home=default_home,
         antigravity_homes=tuple(antigravity_homes),
+        codex_capture_path=codex_limits.default_capture_path(),
     )
 
 
@@ -456,7 +458,16 @@ def detect(context: Context) -> list[Account]:
             )
         )
     codex_home = str(context.default_codex_home)
-    if os.path.isfile(context.default_codex_home / "auth.json"):
+    home_codex = Path(os.path.realpath(context.default_antigravity_home / ".codex"))
+    codex_capture = (
+        context.codex_capture_path
+        if context.codex_capture_path is not None
+        and Path(os.path.realpath(context.default_codex_home)) == home_codex
+        else None
+    )
+    has_codex_auth = os.path.isfile(context.default_codex_home / "auth.json")
+    has_codex_capture = codex_capture is not None and os.path.lexists(codex_capture)
+    if has_codex_auth or has_codex_capture:
         found.append(
             Account(
                 id=detected_id("codex", codex_home),
@@ -465,7 +476,8 @@ def detect(context: Context) -> list[Account]:
                 origin="detected",
                 credential="codex_home",
                 home=codex_home,
-                signed_in=True,
+                signed_in=has_codex_auth,
+                capture=None if codex_capture is None else str(codex_capture),
             )
         )
     if os.path.lexists(context.antigravity_capture_path) or os.path.isdir(

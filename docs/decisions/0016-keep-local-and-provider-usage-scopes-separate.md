@@ -18,6 +18,10 @@ or start an authenticated app-server.
   token, and OpenRouter takes each key from the environment. Ringleader stores preferences
   and normalized reports with opaque scope fingerprints. The [model authentication
   decision](0009-reuse-agent-cli-auth-and-store-no-secrets.md) still governs inference.
+- Passive captures written by agent hooks (`claude-limits.json`, `antigravity-limits.json`,
+  `codex-limits.json`) stay separate from provider fetches and let offline views (`rl usage limits`)
+  show the newer figure without opening transcripts or enabling agent login reuse. Codex captures
+  cover only the default home (`~/.codex`) because rollouts name no account.
 - Remote cache entries track successful snapshots separately from attempts and retry times.
   Online reuse needs a verified scope match. Offline reads show the last fetched scope
   and timestamp. Codex establishes identity through its app-server response, so an online

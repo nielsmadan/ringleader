@@ -417,6 +417,7 @@ def test_the_combined_report_opens_only_saved_usage(capsys, monkeypatch, tmp_pat
     assert under_world == {
         ("open", f"{saved}/usage/accounts.json"),
         ("open", f"{saved}/claude-limits.json"),
+        ("open", f"{saved}/codex-limits.json"),
         ("open", f"{saved}/antigravity-limits.json"),
         ("open", f"{saved}/usage/remote-v2.json"),
     }

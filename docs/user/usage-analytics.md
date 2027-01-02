@@ -62,6 +62,9 @@ fetched, and then prints all accounts:
   `--refresh`). Fetches run side by side; at the deadline, any running child process is ended and
   reaped, results already fetched are kept, and unfinished accounts are reported as timed out.
 - Claude Code is never fetched here; its figure comes from the status-line capture.
+- Codex compares its session-end capture (for `~/.codex`) and its last fetched report and uses the
+  newer time to decide whether it is due when `usage.codex_auth` is `agent`. With `usage.codex_auth`
+  disabled, it shows the capture (if any) and reports `not_fetchable` (`opt_in_required`).
 - Antigravity compares its status-line capture and its last fetch and uses the newer time to
   decide whether it is due.
 - An account that fails keeps its last saved figure with its original fetch time and does not
@@ -79,16 +82,22 @@ Each account's figures are the ones `rl usage subscription --account=<id> --cach
   (`rl usage subscription --source antigravity` or `--account=<id> --refresh`, or `r` in the
   inbox), and its age decides whether it is stale. Reading the capture works without
   `usage.antigravity_auth agent`.
-- Codex and key accounts show the last report fetched for that account. Fetch one with
-  `rl usage subscription --account=<id> --refresh`, or press `r` in the inbox. A figure saved by
-  `rl usage subscription` without `--account` does not appear here for Codex. For an environment
+- Codex shows whichever is newer of the session-end capture for your default Codex home
+  (`~/.codex`) and the last report fetched for that account (`rl usage subscription --account=<id>
+  --refresh`, or `r` in the inbox). Because Codex rollouts name no account, the capture only covers
+  `~/.codex` and ignores sessions from another `CODEX_HOME`. Added Codex profiles show only their
+  own fetched report. Reading the capture works without `usage.codex_auth agent`; fetching live
+  from the default login still needs `rl config set usage.codex_auth agent`. A figure saved by
+  `rl usage subscription` without `--account` does not appear here for Codex.
+- Key accounts show the last report fetched for that account. Fetch one with
+  `rl usage subscription --account=<id> --refresh`, or press `r` in the inbox. For an environment
   subscription account (`FACTORY_API_KEY`, `OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`), setting
   the variable shows only figures fetched with that key; without the variable, `rl usage limits` shows the newest saved
   successful report for the account (whichever key fetched it), with its age and staleness, while
   an account that was never fetched stays absent. Hide it with `rl usage account remove <id>` when
   you no longer want it shown.
-- Your default Codex login also needs `rl config set usage.codex_auth agent`, and on-demand
-  Antigravity fetches need `rl config set usage.antigravity_auth agent`.
+- On-demand fetches of your default Codex login need `rl config set usage.codex_auth agent`, and
+  on-demand Antigravity fetches need `rl config set usage.antigravity_auth agent`.
 
 An account with no saved figures, or with saved data that can't be read, says so. A reset time
 that has passed reads as expired.
