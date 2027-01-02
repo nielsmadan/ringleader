@@ -19,6 +19,7 @@ from typing import Any
 from .. import codex_history, errorlog, lifecycle, registry, scanner, stateio
 from ..paths import archive_root
 from ..session_env import current_session
+from ..usage import codex_capture
 from . import default_registry
 
 QUIET_TIMEOUT = 3.0
@@ -124,7 +125,16 @@ def _sweep_from_hook(args: argparse.Namespace) -> int:
         contextlib.redirect_stderr(sink),
     ):
         try:
-            session_id = _session_id_from_hook_payload(sys.stdin.read())
+            raw = sys.stdin.read()
+        except Exception as error:  # noqa: BLE001 -- the hook exits 0 whatever the sweep does
+            errorlog.record("sweep: session-end hook", error)
+            return 0
+        try:
+            codex_capture.capture_from_hook_payload(raw)
+        except Exception as error:  # noqa: BLE001 -- capture failure must never skip the sweep
+            errorlog.record("sweep: codex limits capture", error)
+        try:
+            session_id = _session_id_from_hook_payload(raw)
             if session_id is not None:
                 _sweep(args, session_id)
         except Exception as error:  # noqa: BLE001 -- the hook exits 0 whatever the sweep does

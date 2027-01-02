@@ -725,9 +725,17 @@ def _cmd_capture(argv: list[str], prog: str) -> int:
         from ..usage.antigravity_capture import main  # noqa: PLC0415
 
         return main(argv[1:])
+    if argv[:1] == ["codex"]:
+        from ..usage.codex_capture import main  # noqa: PLC0415
+
+        return main(argv[1:])
     help_asked = argv[:1] in (["-h"], ["--help"])
     stream = sys.stdout if help_asked else sys.stderr
-    print(f"usage: {prog} capture antigravity [--state-dir DIR]", file=stream)
+    print(
+        f"usage: {prog} capture antigravity [--state-dir DIR]\n"
+        f"       {prog} capture codex [--state-dir DIR]",
+        file=stream,
+    )
     return 0 if help_asked else 2
 
 

@@ -25,8 +25,10 @@ from .account_reports import (
     _antigravity_cached,
     _antigravity_capture,
     _claude,
+    _codex_cached,
+    _codex_capture,
     _known_fingerprint,
-    _newer_antigravity,
+    _newer_result,
     _open_store,
     _result,
     _results,
@@ -186,7 +188,7 @@ def _plan_antigravity(run: _Run, *, now: datetime, older_than: float | None) -> 
     except CacheError as exc:
         cache_error = _result(run, "subscription", "error", diagnostic=exc.diagnostic)
     capture_result, capture_error = _antigravity_capture(run, now)
-    best = _newer_antigravity(snapshot, capture_result)
+    best = _newer_result(snapshot, capture_result)
     if _is_fresh(best, now=now, older_than=older_than):
         assert best is not None
         return _PlannedRefresh((best, RefreshEntry(ref, "fresh")), False, None)
@@ -228,6 +230,17 @@ def _plan_codex(run: _Run, *, now: datetime, older_than: float | None) -> _Plann
             False,
             None,
         )
+    query = AccountQuery(account.id, "codex", "subscription")
+    snapshot: ProviderResult | None = None
+    cache_error: ProviderResult | None = None
+    try:
+        found = run.cache.latest_for(query, now=now, cache_seconds=run.config.usage_cache_seconds)
+        if found is not None:
+            snapshot = _with_account(run, found)
+    except CacheError as exc:
+        cache_error = _result(run, "subscription", "error", diagnostic=exc.diagnostic)
+    capture_result, capture_error = _codex_capture(run, now)
+    best = _newer_result(snapshot, capture_result)
     if account.origin == "detected" and run.config.usage_codex_auth != "agent":
         opt_in = Diagnostic(
             "opt_in_required",
@@ -235,35 +248,26 @@ def _plan_codex(run: _Run, *, now: datetime, older_than: float | None) -> _Plann
         )
         return _PlannedRefresh(
             (
-                _result(run, "subscription", "not_configured", diagnostic=opt_in),
+                _codex_cached(run, best, capture_error, cache_error, opt_in),
                 RefreshEntry(ref, "not_fetchable", opt_in.code, opt_in.message),
             ),
             False,
             None,
         )
-    query = AccountQuery(account.id, "codex", "subscription")
-    try:
-        snapshot = run.cache.latest_for(
-            query, now=now, cache_seconds=run.config.usage_cache_seconds
-        )
-    except CacheError:
-        snapshot = None
-    if _is_fresh(snapshot, now=now, older_than=older_than):
-        assert snapshot is not None
-        return _PlannedRefresh(
-            (_with_account(run, snapshot), RefreshEntry(ref, "fresh")), False, None
-        )
+    if _is_fresh(best, now=now, older_than=older_than):
+        assert best is not None
+        return _PlannedRefresh((best, RefreshEntry(ref, "fresh")), False, None)
     if not (Path(home) / "auth.json").is_file():
         diag = Diagnostic("not_signed_in", "This Codex profile is not signed in.")
         shown = (
-            _with_account(run, snapshot)
-            if snapshot is not None
+            best
+            if best is not None
             else _result(run, "subscription", "not_configured", diagnostic=diag)
         )
         return _PlannedRefresh(
             (shown, RefreshEntry(ref, "not_fetchable", diag.code, diag.message)), False, None
         )
-    return _PlannedRefresh(None, True, snapshot)
+    return _PlannedRefresh(None, True, best)
 
 
 def _plan_keyed(run: _Run, *, now: datetime, older_than: float | None) -> _PlannedRefresh:

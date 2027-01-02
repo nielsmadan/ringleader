@@ -193,9 +193,12 @@ def _named_registry(argv: list[str]) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:3] == ["usage", "capture", "antigravity"]:
-        # runs on every status-line redraw, so it skips the imports below
-        from .usage.antigravity_capture import main as capture  # noqa: PLC0415
+    if argv[:3] in (["usage", "capture", "antigravity"], ["usage", "capture", "codex"]):
+        # hook paths skip the imports below so they stay fast inside tight timeouts
+        if argv[2] == "antigravity":
+            from .usage.antigravity_capture import main as capture  # noqa: PLC0415
+        else:
+            from .usage.codex_capture import main as capture  # noqa: PLC0415
 
         return capture(argv[3:])
     from . import errorlog  # noqa: PLC0415

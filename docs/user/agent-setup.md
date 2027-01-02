@@ -157,7 +157,11 @@ OpenRouter accepts `OPENROUTER_API_KEY` for key spend and `OPENROUTER_MANAGEMENT
 and credits. Supply these through the environment of the terminal that runs `rl` or opens the
 inbox. Ringleader's config holds the auth preferences.
 
-To reuse a signed-in agent profile, choose the provider you want to enable.
+To reuse a signed-in agent profile for on-demand fetches, choose the provider you want to enable.
+For the default Codex home (`~/.codex`), the session-end hook (`rl install hooks`) also saves the
+limits Codex writes to its rollouts into `codex-limits.json` automatically without enabling
+`usage.codex_auth` (sessions under another `CODEX_HOME` are ignored because rollouts name no
+account).
 
 ```sh
 rl config set usage.claude_auth agent

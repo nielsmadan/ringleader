@@ -366,6 +366,8 @@ twice. `rl usage --merge <dir>` is the consumer.
 - `usage/pricing.py` — `PRICES`, `estimate()`.
 - `usage/capture.py` — shared status-line capture reader (`read_capture_json()`, `parse_captured_at()`, `CaptureError`, 64 KiB cap, non-blocking regular-file check, 60s future-timestamp tolerance).
 - `usage/claude_limits.py` — `read_windows()`, `read_windows_report()`, `read_capture()`, `default_capture_path()`.
+- `usage/codex_capture.py` — `capture_from_hook_payload()` and `rl usage capture codex`, capturing rate limits from one ended default-home Codex rollout (backward chunk scan on `.jsonl`).
+- `usage/codex_limits.py` — `read_capture()`, `read_capture_report()`, `default_capture_path()`.
 - `usage/antigravity_limits.py` — `read_capture()`, `default_capture_path()`.
 - `usage/antigravity_subscription.py` — `read_usage()`, `parse_usage()`, bounded `agy usage --json` runner.
 - `usage/antigravity_capture.py` — `rl usage capture antigravity`, the capture's writer. `cli.main`
@@ -473,7 +475,7 @@ for adding, updating, removing and hiding accounts; `account_cli.py` is `rl usag
 An added account is a key account (keys in the credential store) or a Codex profile folder under
 `usage/codex-homes/<id>`. Detected accounts are computed on every call and never stored: the
 default Claude Code profile when anything is at `claude-limits.json`, the default Codex home when it holds
-`auth.json`, Antigravity when anything is at its capture path, and one account per provider whose key
+`auth.json` or anything is at `codex-limits.json`, Antigravity when anything is at its capture path, and one account per provider whose key
 variable is set in rl's environment — or, for environment subscription providers (`droid`, `opencode-go`,
 `vercel-token-pass`) whose variable is unset, when `usage/remote-v2.json` already holds a saved
 successful subscription report for that account (an unreadable cache is ignored during detection so other accounts remain intact). A
@@ -513,6 +515,15 @@ app-server client as the legacy report with `CODEX_HOME` passed explicitly, whil
 folder's lock from `accounts.home_lock`, so two rl processes never share one profile's refresh
 token. Key accounts go through `_keyed`, which mirrors the legacy OpenRouter flow (snapshot reuse,
 endpoint backoff, stale data after a failure, secret scrubbing) but keys the cache by account.
+The detected default Codex account combines on-demand `codex app-server` fetches (when
+`usage.codex_auth` is `agent`) with `codex_limits.read_capture_report()`, picking whichever figure
+is newer and deriving staleness from its age. Because rollouts name no account, `codex-limits.json`
+is only written for and attached to `~/.codex` (never another `CODEX_HOME` or an added profile
+account). In `codex_capture.py`, `rl session sweep --from-hook` captures every ended session (not
+only `finishOnExit`) within a 0.5 s deadline and a 0.25 s lock wait so the sweep keeps its budget
+inside Codex's 3 s hook timeout. Captured windows keep Codex's `limit_id:slot` keys and real
+`window_minutes` so they match `codex app-server` results. See the
+[capture contract](json-contract.md#codex-session-end-capture).
 The Antigravity account combines on-demand `agy usage --json` fetches (when
 `usage.antigravity_auth` is `agent`) with `antigravity_limits.read_capture()`, picking whichever
 figure is newer and deriving staleness from its age. Its detected id

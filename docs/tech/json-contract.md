@@ -793,7 +793,7 @@ Detection:
 | Account | Detected when |
 |---|---|
 | Claude Code (`claude_profile`) | anything is at `claude-limits.json` under the state dir |
-| Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists |
+| Codex (`codex_home`) | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` exists, or anything is at `codex-limits.json` under the state dir when the Codex home resolves to `~/.codex` |
 | Antigravity (`antigravity_capture`) | anything is at `antigravity-limits.json` under the state dir, `~/.gemini/antigravity-cli` exists, or `usage.homes` configures an Antigravity home |
 | `<provider> (environment)` | `FACTORY_API_KEY` (droid), `OPENCODE_API_KEY` (opencode-go), `AI_GATEWAY_API_KEY` (vercel-token-pass), or `OPENROUTER_API_KEY` / `OPENROUTER_MANAGEMENT_KEY` (openrouter) is set and not blank; for `droid`, `opencode-go` and `vercel-token-pass`, also when the variable is unset if `usage/remote-v2.json` already holds a saved successful subscription report for that account |
 
@@ -907,7 +907,7 @@ identity. A subscription account yields one result; an OpenRouter account yields
 |---|---|
 | `claude_profile` | The status-line capture: `status: "ok"`, `cached: true`, `fetched_at` = capture time, `stale` once the capture is over 600 s old. Windows keep their values; a `resets_at` in the past marks an elapsed window. No capture file: `not_configured`, `no_capture`. `--refresh` reads the capture too; nothing is fetched. |
 | `antigravity_capture` | Combines the [Antigravity capture](#antigravity-status-line-capture) and saved `agy usage --json` snapshots (newer timestamp wins; its age decides `stale`). Reading the capture needs no opt-in; on-demand `agy` fetch requires `usage.antigravity_auth agent`. Configured `usage.homes` Antigravity accounts have no capture and report their own `HOME` only. |
-| `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. A folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex. The detected default home needs `usage.codex_auth agent`, else `not_configured`, `opt_in_required`. |
+| `codex_home` | `codex app-server` with `CODEX_HOME` set to the account's folder, under that folder's lock. For the detected default home (`~/.codex`), combines the [Codex session-end capture](#codex-session-end-capture) and saved `codex app-server` snapshots (newer timestamp wins; its age decides `stale`). Reading the capture needs no opt-in; with `usage.codex_auth` disabled, `--refresh` still reports `not_fetchable`, `opt_in_required` while returning the capture (or `capture_invalid`). Without a capture or saved snapshot, a folder without `auth.json` is `not_configured`, `not_signed_in`, without starting Codex; the detected default home without `usage.codex_auth agent` is `not_configured`, `opt_in_required`. |
 | `token`, `environment` | The provider API with the stored or environment key. A report whose key the account lacks is `not_configured`, `missing_key`, except that in `--cached` mode (and `usage limits`) an `environment` subscription account without its variable returns the newest saved successful report for that account regardless of which key fetched it. |
 | droid, opencode-go, vercel-token-pass | One `subscription` result: Factory's Standard and Droid Core windows (keys `standard:fiveHour` … `core:monthly`), OpenCode Go's `rolling`, `weekly` and `monthly` meters (plan `Go`), or Vercel Token Pass's `rolling` (5-hour, only on plans that have it) and `monthly` limits (plan `Token Pass`; `monthly` has `used_percent: null` when the provider does not give the granted amount; an account without the pass is `ok` with `plan: null` and no windows). A monthly window has `duration_minutes: null`. |
 
@@ -922,8 +922,8 @@ Result diagnostic codes (closed list):
 |---|---|---|
 | `cache_miss` | `uncached` | no saved report for this account |
 | `no_capture` | `not_configured` | Claude has written no status-line capture yet |
-| `capture_invalid` | `error` | the capture file is unreadable or invalid |
-| `capture_partial` | `ok` | a readable capture has one or more windows with an unusable percentage or reset time (absent or `null` values stay quiet) |
+| `capture_invalid` | `error` | the capture file (Claude, Codex, or Antigravity) is unreadable or invalid |
+| `capture_partial` | `ok` | a readable capture has one or more windows with an unusable percentage, reset time or duration (absent or `null` values stay quiet) |
 | `report_failed` | `error` | `usage limits` only: the account's saved data could not be read for another reason |
 | `not_signed_in` | `not_configured` | the Codex profile has no login, or Codex rejected it |
 | `opt_in_required` | `not_configured` | the Codex or Antigravity login is not enabled (`usage.codex_auth` / `usage.antigravity_auth`) |
@@ -968,7 +968,8 @@ the new one.
 Each result carries its `account`, and is the result `rl usage subscription --account=ID --cached`
 gives for it. Results come in account order. Without `--refresh`, it is always offline and writes
 nothing: unlike `account list`, it leaves an interrupted `add` or `remove` for later. It opens
-only the account list, the config file, the status-line captures and `usage/remote-v2.json`, and
+only the account list, the config file, the saved captures (`claude-limits.json`,
+`codex-limits.json`, `antigravity-limits.json`) and `usage/remote-v2.json`, and
 starts no process. A figure saved by `rl usage subscription` without `--account` lives in
 `usage/remote-v1.json` and does not appear.
 
@@ -1051,6 +1052,54 @@ Each bucket is one window: `key` is the bucket name, `label` is "Gemini weekly" 
 `gemini-weekly`, "Third-party weekly" for `3p-weekly` and otherwise the name, `used_percent` is
 `100 × (1 − remaining_fraction)` to two decimals, and `duration_minutes` is 10080 for a
 `-weekly` name, else `null`.
+
+### Codex session-end capture
+
+Ringleader reads this file. It is written when a Codex session ends by `rl session sweep
+--from-hook` (and the legacy `session_end.sh`, which runs it), or directly by
+[`rl usage capture codex`](../user/cli.md#rl-usage-capture-codex). It lives at
+`${XDG_DATA_HOME:-$HOME/.local/share}/ringleader/codex-limits.json` (an empty `XDG_DATA_HOME`
+counts as unset), with mode 0600.
+
+```json
+{"version": 1, "captured_at": 1798113600.123, "plan_type": "pro",
+ "limits": {"codex": {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 1798131600},
+                      "secondary": {"used_percent": 47.0, "window_minutes": 10080, "resets_at": 1798718400}}}}
+```
+
+| Field | Value |
+|---|---|
+| `version` | the integer 1 |
+| `captured_at` | Unix seconds (integer or float) of the newest `token_count` event in the capture |
+| `plan_type` | printable plan string (at most 64 chars) when all captured limit buckets agree, else `null` |
+| `limits` | object keyed by `limit_id` (`"codex"` when absent, matching `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, at most 32) |
+| `limit_name` | optional printable label (only when present and different from `limit_id`) |
+| `primary`, `secondary` | slot objects holding `used_percent` (`0..1000`), `window_minutes` (integer or `null`), and `resets_at` (Unix seconds or `null`) |
+
+The file holds nothing else from the rollout or hook payload: no path, prompt, model or session ID.
+Because a rollout names no account, the capture counts only for the default Codex home (`~/.codex`);
+both the writer and reader ignore sessions or profiles under any other `CODEX_HOME`.
+
+The writer:
+
+- runs for every ended Codex session, not only those marked `finishOnExit`;
+- reads only the rollout named by `transcript_path` (uncompressed `.jsonl` files are scanned
+  backward from the end; `.jsonl.zst` files stream forward);
+- ignores sessions excluded by `session.exclude_file` (and fails closed without opening the rollout
+  if the exclusion list cannot be read);
+- keeps distinct `limit_id` values separate and preserves Codex's own `primary`/`secondary` slot
+  and `window_minutes` (including weekly-only `primary` plans);
+- serializes writes under `codex-limits.lock` (bounded wait so sweep still gets its time when the
+  lock is held) and replaces the file atomically via `.codex-limits.*` only when the new
+  `captured_at` is strictly newer (overwriting a corrupt file or one over 60 s in the future);
+- prints nothing, stops within about 0.5 s inside the hook, and always exits 0.
+
+The reader treats the file as untrusted: at most 64 KiB from a regular file without following a
+symlink. Wrong version, bad `captured_at`, bad `limits`, more than 32 buckets, non-string/non-null
+`plan_type` or `limit_name`, or `captured_at` over 60 s in the future yields `capture_invalid`. Each slot becomes a
+`QuotaWindow` with key `<limit_id>:<slot>` and label `<limit_name or limit_id> <slot>`, matching
+the fetched `codex app-server` report. A bad field inside a slot yields `capture_partial` and keeps
+the sibling window.
 
 ### `usage_local`
 

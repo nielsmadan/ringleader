@@ -15,6 +15,7 @@ from . import (
     antigravity_limits,
     antigravity_subscription,
     claude_limits,
+    codex_limits,
     codex_subscription,
     factory,
     opencode_go,
@@ -246,7 +247,7 @@ def _antigravity_capture(
     )
 
 
-def _newer_antigravity(
+def _newer_result(
     snapshot: ProviderResult | None, capture_result: ProviderResult | None
 ) -> ProviderResult | None:
     if (
@@ -353,7 +354,7 @@ def _antigravity(run: _Run) -> ProviderResult:
     except CacheError as exc:
         cache_error = _result(run, "subscription", "error", diagnostic=exc.diagnostic)
     capture_result, capture_error = _antigravity_capture(run, now)
-    best = _newer_antigravity(snapshot, capture_result)
+    best = _newer_result(snapshot, capture_result)
     opt_in = Diagnostic(
         "opt_in_required",
         "Reading the Antigravity login needs rl config set usage.antigravity_auth agent.",
@@ -390,45 +391,100 @@ def _antigravity(run: _Run) -> ProviderResult:
 # Codex: one app-server per profile folder, under that folder's lock
 
 
-def _codex(run: _Run) -> ProviderResult:
-    account, home = run.account, run.account.home
-    query = AccountQuery(account.id, "codex", "subscription")
-    if home is None:
-        return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
-    if account.origin == "detected" and run.config.usage_codex_auth != "agent":
-        return _result(
+def _codex_capture(run: _Run, now: datetime) -> tuple[ProviderResult | None, ProviderResult | None]:
+    if run.account.capture is None:
+        return None, None
+    try:
+        capture = codex_limits.read_capture_report(Path(run.account.capture), now)
+    except codex_limits.CaptureError as exc:
+        return None, _result(
             run,
             "subscription",
-            "not_configured",
+            "error",
             diagnostic=Diagnostic(
-                "opt_in_required",
-                "Reading the default Codex login needs rl config set usage.codex_auth agent.",
+                "capture_invalid", f"Codex session-end capture is invalid: {exc}"
             ),
         )
-    if run.mode is ReportMode.CACHED:
-        return _cached(run, query)
-    if not (Path(home) / "auth.json").is_file():
-        return _result(
-            run,
-            "subscription",
-            "not_configured",
-            diagnostic=Diagnostic("not_signed_in", "This Codex profile is not signed in."),
-        )
+    if capture is None:
+        return None, None
+    captured_at, plan_type, windows, issues = capture
+    age = (now - datetime.fromisoformat(captured_at)).total_seconds()
+    return (
+        replace(
+            _ok(run, "subscription", SubscriptionData(plan_type, None, windows), captured_at),
+            cached=True,
+            stale=age > codex_limits.DEFAULT_TTL_SECONDS,
+            diagnostic=Diagnostic("capture_partial", " ".join(issues)) if issues else None,
+        ),
+        None,
+    )
+
+
+def _codex_cached(
+    run: _Run,
+    best: ProviderResult | None,
+    capture_error: ProviderResult | None,
+    cache_error: ProviderResult | None,
+    opt_in: Diagnostic | None,
+) -> ProviderResult:
+    if best is not None:
+        return best
+    if capture_error is not None:
+        return capture_error
+    if cache_error is not None:
+        return cache_error
+    if opt_in is not None:
+        return _result(run, "subscription", "not_configured", diagnostic=opt_in)
+    return _result(run, "subscription", "uncached", diagnostic=CACHE_MISS)
+
+
+def _codex(run: _Run) -> ProviderResult:
+    account, home = run.account, run.account.home
+    if home is None:
+        return _result(run, "subscription", "error", diagnostic=INVALID_PAYLOAD)
+    now = run.clock()
+    query = AccountQuery(account.id, "codex", "subscription")
+    snapshot: ProviderResult | None = None
+    cache_error: ProviderResult | None = None
     try:
-        snapshot = run.cache.latest_for(
-            query, now=run.clock(), cache_seconds=run.config.usage_cache_seconds
+        found = run.cache.latest_for(query, now=now, cache_seconds=run.config.usage_cache_seconds)
+        if found is not None:
+            snapshot = _with_account(run, found)
+    except CacheError as exc:
+        cache_error = _result(run, "subscription", "error", diagnostic=exc.diagnostic)
+    capture_result, capture_error = _codex_capture(run, now)
+    best = _newer_result(snapshot, capture_result)
+    opt_in = (
+        Diagnostic(
+            "opt_in_required",
+            "Reading the default Codex login needs rl config set usage.codex_auth agent.",
         )
-    except CacheError:
-        snapshot = None
+        if account.origin == "detected" and run.config.usage_codex_auth != "agent"
+        else None
+    )
+    if run.mode is ReportMode.CACHED:
+        return _codex_cached(run, best, capture_error, cache_error, opt_in)
+    if opt_in is not None:
+        return _codex_cached(run, best, capture_error, None, opt_in)
+    if not (Path(home) / "auth.json").is_file():
+        return _stale(
+            _result(
+                run,
+                "subscription",
+                "not_configured",
+                diagnostic=Diagnostic("not_signed_in", "This Codex profile is not signed in."),
+            ),
+            best,
+        )
     if (
         run.mode is ReportMode.DEFAULT
         and run.config.usage_cache_seconds
-        and snapshot is not None
-        and snapshot.status == "ok"
-        and not snapshot.stale
+        and best is not None
+        and best.status == "ok"
+        and not best.stale
     ):
-        return _with_account(run, snapshot)
-    return _codex_locked(run, home, snapshot)
+        return best
+    return _codex_locked(run, home, best)
 
 
 def _codex_locked(run: _Run, home: str, snapshot: ProviderResult | None) -> ProviderResult:

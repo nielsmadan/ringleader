@@ -140,6 +140,23 @@ hold the status line open:
 printf '%s' "$payload" | rl usage capture antigravity >/dev/null 2>&1 &
 ```
 
+## `rl usage capture codex`
+
+```sh
+rl usage capture codex [--state-dir DIR]    # a Codex SessionEnd payload on stdin
+```
+
+Saves the newest rate-limit snapshot from the rollout named by `transcript_path` into
+`codex-limits.json`, which `rl usage limits` reads without enabling `usage.codex_auth`. Nothing else
+is stored ([rules](../tech/json-contract.md#codex-session-end-capture)). `rl session sweep
+--from-hook` (and the legacy `session_end.sh`) already runs this for every ended Codex session,
+so most users need no separate hook.
+
+Only rollouts under the default Codex home (`~/.codex`) are captured; sessions from another
+`CODEX_HOME` are ignored because rollouts name no account. Excluded sessions are never opened.
+The command prints nothing, gives up after about half a second and exits 0 whether or not it saved
+anything; 2 means bad arguments.
+
 ## Starting a fresh session
 
 ```sh
